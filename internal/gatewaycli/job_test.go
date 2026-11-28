@@ -597,3 +597,26 @@ func TestJobSubmitTwoGPUOptions(t *testing.T) {
 		t.Fatalf("%d %s", code, errs)
 	}
 }
+
+// A job that ended before it was seen running: its kept output comes
+// first, then that it is done — as it would have, followed live.
+func TestJobSubmitWaitEndedBeforeSeen(t *testing.T) {
+	saved := waitPoll
+	waitPoll = 20 * time.Millisecond
+	t.Cleanup(func() { waitPoll = saved })
+	f := newFakeAPI(t)
+	f.routes["POST /api/clusters/st/jobs"] = map[string]any{"id": "abc12", "cluster": "st", "phase": "Queued", "nodes": 1}
+	f.dyn["GET /api/jobs/abc12"] = func() any {
+		return map[string]any{"id": "abc12", "cluster": "st", "phase": "Succeeded", "nodes": 1, "ranks": []any{map[string]any{"rank": 0, "node": "g1", "exitCode": 0}}}
+	}
+	f.raw["GET /api/jobs/abc12/logs?rank=0"] = "hello\n"
+	argv, _ := Split("job submit --gpus 1 -- true")
+	var both syncBuffer // output and what is said of the job, in the order written
+	code := Run(&Env{Ctx: context.Background(), Session: context.Background(), User: "alice", API: NewAPI(f.srv.URL, "k3y"), Out: &both, Err: &both, Origin: origin,
+		Now: func() time.Time { return time.Date(2026, 11, 27, 4, 0, 0, 0, time.UTC) }}, argv)
+	got := both.String()
+	out, done := strings.Index(got, "hello"), strings.Index(got, "job st/abc12: done")
+	if code != 0 || out < 0 || done < 0 || out > done {
+		t.Fatalf("%d, its output after it was said done:\n%s", code, got)
+	}
+}

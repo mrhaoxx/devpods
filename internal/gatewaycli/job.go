@@ -716,14 +716,18 @@ func waitJob(e *Env, ref, id string, nodes int, attach string) int {
 		}
 		if err == nil {
 			if json.Unmarshal(raw, &j) == nil {
+				ended := j.Phase == "Succeeded" || j.Phase == "Failed" || j.Phase == "TimedOut" || j.Phase == "Cancelled"
+				if ended && !following {
+					// ended before it was seen running: what it wrote first,
+					// then how it ended — as when it is followed
+					kept(j)
+				}
 				if s := waitState(j, e.Now()); s != said {
 					fmt.Fprintf(e.Err, "job %s: %s\n", ref, s)
 					said = s
 				}
-				ended := j.Phase == "Succeeded" || j.Phase == "Failed" || j.Phase == "TimedOut" || j.Phase == "Cancelled"
 				switch {
 				case ended && !following:
-					kept(j)
 					return jobExit(j)
 				case ended:
 					done := make(chan struct{})
