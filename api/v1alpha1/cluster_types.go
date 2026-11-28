@@ -54,6 +54,13 @@ type ClusterSpec struct {
 	//
 	// +optional
 	PartialReservations bool `json:"partialReservations,omitempty"`
+
+	// Partitions: the partitions this cluster is in. A partition is the
+	// clusters that name it; a job submitted to one starts in whichever of
+	// them has room first.
+	//
+	// +optional
+	Partitions []string `json:"partitions,omitempty"`
 }
 
 // ClusterStatus is what the console last heard from the cluster's agent.

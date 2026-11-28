@@ -8,17 +8,14 @@ import (
 	"cmp"
 	"context"
 	"log/slog"
-	"maps"
 	"net/http"
 	"reflect"
 	"slices"
-	"strconv"
 	"strings"
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
-	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -71,240 +68,6 @@ func (s *Server) RunQueue(ctx context.Context, leads func() bool) {
 		case <-t.C:
 		case <-nudged:
 		}
-	}
-}
-
-// QueueRound is one round over every cluster that takes jobs; ended jobs
-// kept longer than KeepEnded go.
-func (s *Server) QueueRound(ctx context.Context) {
-	if s.Queue == nil {
-		return
-	}
-	now := s.Queue.now()
-	var all devpodv1alpha1.JobList
-	if err := s.Reader.List(ctx, &all); err != nil {
-		slog.Warn("queue", "err", err)
-		return
-	}
-	byCluster := map[string][]*devpodv1alpha1.Job{}
-	endedIn := map[string][]*devpodv1alpha1.Job{}
-	for i := range all.Items {
-		j := &all.Items[i]
-		if j.DeletionTimestamp != nil {
-			continue
-		}
-		if jobEnded(j.Status.Phase) {
-			if j.Status.FinishedAt != nil && now.Sub(j.Status.FinishedAt.Time) > s.Queue.KeepEnded {
-				// long ended (its cluster away all along, say): kept as it
-				// is, or — nowhere to keep it — let go
-				if s.Audit != nil && s.Audit.Store != nil {
-					s.keepJob(ctx, j)
-				} else if err := s.Client.Delete(ctx, j); err != nil && !apierrors.IsNotFound(err) {
-					slog.Warn("queue_prune", "job", j.Name, "err", err)
-				}
-				continue
-			}
-			endedIn[j.Spec.Cluster] = append(endedIn[j.Spec.Cluster], j)
-			continue
-		}
-		byCluster[j.Spec.Cluster] = append(byCluster[j.Spec.Cluster], j)
-	}
-	// every cluster: DevPods wait in line in each, whether or not its
-	// controller runs jobs (whose jobs wait for one that does)
-	visit := map[string]bool{}
-	for cluster := range byCluster {
-		visit[cluster] = true
-	}
-	for cluster := range endedIn {
-		visit[cluster] = true
-	}
-	for _, cluster := range s.knownClusters(ctx) {
-		visit[cluster] = true
-	}
-	for cluster := range visit {
-		jobs, ended := byCluster[cluster], endedIn[cluster]
-		if !s.takesJobs(ctx, cluster) {
-			jobs, ended = nil, nil
-		}
-		s.queueIn(ctx, cluster, jobs, ended, now)
-	}
-}
-
-// queueIn is one round in cluster (away: skipped — its jobs keep as they
-// are, and are judged when it is back). ended are its jobs that have
-// ended: ranks of theirs still there are cleaned up.
-func (s *Server) queueIn(ctx context.Context, cluster string, jobs, ended []*devpodv1alpha1.Job, now time.Time) {
-	cc := s.clientsOf(cluster)
-	if cc == nil {
-		return
-	}
-	ctx = s.in(ctx, cc)
-	byID := map[string]*devpodv1alpha1.Job{}
-	for _, j := range append(slices.Clone(jobs), ended...) {
-		byID[j.Name] = j
-	}
-	live, all, err := s.rankDevPods(ctx, cc, byID)
-	if err != nil {
-		slog.Warn("queue", "cluster", cluster, "err", err)
-		return
-	}
-	for _, j := range ended {
-		if len(all[j.Name]) > 0 {
-			s.cleanUpJob(ctx, cc, j)
-			continue
-		}
-		// its ranks gone and their output kept: kept, and out of the cluster
-		if _, cleaning := s.queueCleaning.Load(j.Name); !cleaning {
-			s.keepJob(ctx, j)
-		}
-	}
-	var active, queued []*devpodv1alpha1.Job
-	for _, j := range jobs {
-		switch j.Status.Phase {
-		case devpodv1alpha1.JobStarting, devpodv1alpha1.JobRunning:
-			s.followJob(ctx, cc, j, live[j.Name], now)
-			if j.Status.Phase == devpodv1alpha1.JobStarting || j.Status.Phase == devpodv1alpha1.JobRunning {
-				active = append(active, j)
-			}
-		default:
-			if j.Spec.Cancelled != nil {
-				s.endJob(ctx, cc, j, devpodv1alpha1.JobCancelled, "cancelled", nil, now)
-				continue
-			}
-			if j.Spec.Held {
-				s.holdJob(ctx, j)
-				continue
-			}
-			// a former start's ranks still going (being deleted, their
-			// Pods in their grace): it waits for them to be gone, or its
-			// new ranks would be taken for them
-			if leftover(j, all[j.Name]) {
-				continue
-			}
-			queued = append(queued, j)
-		}
-	}
-	// the DevPods waiting in line: in the cache, as a round reads them
-	var dps devpodv1alpha1.DevPodList
-	if err := cc.Client.List(ctx, &dps, client.InNamespace(s.NS)); err != nil {
-		slog.Warn("queue", "cluster", cluster, "err", err)
-		return
-	}
-	var pods corev1.PodList
-	if err := cc.Client.List(ctx, &pods, client.InNamespace(s.NS)); err != nil {
-		slog.Warn("queue", "cluster", cluster, "err", err)
-		return
-	}
-	podOf := map[string]*corev1.Pod{}
-	for i := range pods.Items {
-		podOf[pods.Items[i].Name] = &pods.Items[i]
-	}
-	s.sweepAutoPins(ctx, cc, dps.Items, podOf, now)
-	var waiting []qEntry
-	for i := range dps.Items {
-		dp := &dps.Items[i]
-		since, inLine := queuedAt(dp)
-		if !inLine || dp.Spec.Running || dp.DeletionTimestamp != nil || dp.Spec.Pod == nil {
-			continue
-		}
-		// pinned inside its owner's reservation begun meanwhile: that room
-		// is theirs, not the line's
-		if s.startInOwnReservation(ctx, cc, dp) {
-			continue
-		}
-		if e, ok := s.lineEntry(ctx, cc, dp, since, now); ok {
-			waiting = append(waiting, e)
-		}
-	}
-	if len(queued) == 0 && len(waiting) == 0 {
-		return
-	}
-	entries := make([]qEntry, 0, len(queued)+len(waiting))
-	for _, j := range queued {
-		entries = append(entries, jobEntry(j))
-	}
-	entries = append(entries, waiting...)
-	v, nodes, err := s.queueViewFor(ctx, cc, active, entries, now)
-	if err != nil {
-		slog.Warn("queue", "cluster", cluster, "err", err)
-		return
-	}
-	plan := planQueue(v)
-	for _, victim := range plan.Preempt {
-		s.recordJob(ctx, systemEvent("system:queue"), victim, "preempted", "for "+preemptedFor(plan, victim.Name))
-		s.stopForOthers(ctx, cc, victim, "preempted")
-	}
-	// the port blocks running jobs have, by machine
-	ports := map[string]map[int32]bool{}
-	for _, j := range active {
-		lo, _ := jobPortsOf(j)
-		for _, r := range j.Status.Ranks {
-			if ports[r.Node] == nil {
-				ports[r.Node] = map[int32]bool{}
-			}
-			ports[r.Node][lo] = true
-		}
-	}
-	if s.queueBeforeStarts != nil {
-		s.queueBeforeStarts()
-	}
-	// what runs while the jobs start: not the jobs stopped for others, and
-	// each started one from its start on
-	runs := slices.DeleteFunc(slices.Clone(v.Running), func(r qRun) bool {
-		return slices.ContainsFunc(plan.Preempt, func(p *devpodv1alpha1.Job) bool { return p.Name == r.Key })
-	})
-	for _, st := range plan.Starts {
-		if st.Entry.DevPod != nil {
-			s.startQueuedDevPod(ctx, cc, st.Entry.DevPod, st.Machines[0], st.ClearsAt)
-			continue
-		}
-		j := st.Entry.Job
-		if !s.startJob(ctx, cc, j, st.Machines, nodes, ports, v.Room, now) {
-			continue
-		}
-		// a job that may not be stopped, once it has said it starts, looks
-		// at the reservations afresh: one made since the plan was read
-		// (whose own look did not see this job yet) is given way to
-		if !j.Spec.Preemptible && s.Reservations != nil {
-			if fresh, err := s.nodeReservations(ctx); err == nil && !keptBesideReservations(v, st, fresh, s.resCluster(ctx), runs) {
-				s.requeueJob(ctx, cc, j, "reserved")
-				continue
-			}
-		}
-		runs = append(runs, qRun{Key: st.Entry.Key, Job: j, Machines: st.Machines, Ask: st.Entry.Ask, Until: now.Add(st.Entry.Limit),
-			Preemptible: st.Entry.Preemptible, Priority: st.Entry.Priority, Started: now})
-	}
-	// where each waiting DevPod stands, written only when it changed (on
-	// the copy the round read: changed meanwhile, the next round writes it)
-	for _, e := range waiting {
-		w, ok := plan.Waits[e.Key]
-		if !ok {
-			continue
-		}
-		cp := e.DevPod.DeepCopy()
-		if !setQueueState(cp, queueState{Position: w.Position, Reason: w.Reason, Detail: w.Detail, Expected: w.Expected}) {
-			continue
-		}
-		if err := cc.Client.Update(ctx, cp); err != nil && !apierrors.IsConflict(err) {
-			slog.Warn("queue_devpod_state", "devpod", cp.Name, "err", err)
-		}
-	}
-	for _, j := range queued {
-		w, ok := plan.Waits[j.Name]
-		if !ok {
-			continue
-		}
-		var exp *metav1.Time
-		if w.Expected != nil {
-			t := metav1.NewTime(*w.Expected)
-			exp = &t
-		}
-		if j.Status.Phase == devpodv1alpha1.JobQueued && j.Status.Position == w.Position && j.Status.Reason == w.Reason &&
-			maps.Equal(j.Status.Detail, w.Detail) && reflect.DeepEqual(timeOf(j.Status.ExpectedStart), timeOf(exp)) {
-			continue
-		}
-		j.Status.Phase, j.Status.Position, j.Status.Reason, j.Status.Detail, j.Status.ExpectedStart = devpodv1alpha1.JobQueued, w.Position, w.Reason, w.Detail, exp
-		s.writeJobStatus(ctx, j)
 	}
 }
 
@@ -435,14 +198,36 @@ func (s *Server) followJob(ctx context.Context, cc *clusters.ClusterClients, j *
 
 // deleteRanks deletes every rank DevPod of j; false when one could not be.
 func (s *Server) deleteRanks(ctx context.Context, cc *clusters.ClusterClients, j *devpodv1alpha1.Job) bool {
+	all := true
 	for r := int32(0); r < j.Spec.Ranks(); r++ {
+		rctx, rcc := s.rankIn(ctx, cc, j, r)
+		if rcc == nil {
+			all = false // its cluster away: deleted by a round once it is back
+			continue
+		}
 		dp := &devpodv1alpha1.DevPod{ObjectMeta: metav1.ObjectMeta{Name: rankName(j.Spec.Owner, j.Name, r), Namespace: s.NS}}
-		if err := cc.Client.Delete(ctx, dp); err != nil && !apierrors.IsNotFound(err) {
+		if err := rcc.Client.Delete(rctx, dp); err != nil && !apierrors.IsNotFound(err) {
 			slog.Warn("queue_delete_rank", "job", j.Name, "devpod", dp.Name, "err", err)
-			return false
+			all = false
 		}
 	}
-	return true
+	return all
+}
+
+// rankIn: where rank r of j is reached — in its own cluster (a job
+// across clusters: that cluster's clients, ctx in it; none while it is
+// away), else in cc, the job's.
+func (s *Server) rankIn(ctx context.Context, cc *clusters.ClusterClients, j *devpodv1alpha1.Job, r int32) (context.Context, *clusters.ClusterClients) {
+	for _, rk := range j.Status.Ranks {
+		if rk.Rank == r && rk.Cluster != "" {
+			rcc := s.clientsOf(rk.Cluster)
+			if rcc == nil {
+				return ctx, nil
+			}
+			return s.in(ctx, rcc), rcc
+		}
+	}
+	return ctx, cc
 }
 
 // endJob ends j as phase (reason, detail); then, off the round, its
@@ -455,7 +240,7 @@ func (s *Server) endJob(ctx context.Context, cc *clusters.ClusterClients, j *dev
 	if s.keepsRankLogs() {
 		for i := range j.Status.Ranks {
 			if rk := &j.Status.Ranks[i]; rk.Log == "" {
-				rk.Log = store.JobLogKey(j.Spec.Cluster, j.Name, rk.Rank)
+				rk.Log = store.JobLogKey(logCluster(j), j.Name, rk.Rank)
 			}
 		}
 	}
@@ -471,7 +256,7 @@ func (s *Server) endJob(ctx context.Context, cc *clusters.ClusterClients, j *dev
 // end, in the background (bounded by jobCleanupTimeout), once at a time
 // per job; a round that finds its ranks still there asks again.
 func (s *Server) cleanUpJob(ctx context.Context, cc *clusters.ClusterClients, j *devpodv1alpha1.Job) {
-	s.stopInBackground(ctx, cc, j, func(r int32) string { return store.JobLogKey(j.Spec.Cluster, j.Name, r) })
+	s.stopInBackground(ctx, cc, j, func(r int32) string { return store.JobLogKey(logCluster(j), j.Name, r) })
 }
 
 // stopInBackground: keepAndStop(j, key), off the round, once at a time
@@ -503,8 +288,12 @@ func (s *Server) stopForOthers(ctx context.Context, cc *clusters.ClusterClients,
 // requeueJob puts j back in the queue, keeping its place (its submission
 // time), and stops its ranks; it starts again once they are gone.
 func (s *Server) requeueJob(ctx context.Context, cc *clusters.ClusterClients, j *devpodv1alpha1.Job, reason string) {
+	was := j.DeepCopy() // where its ranks are, for stopping them
 	j.Status.Phase, j.Status.Reason, j.Status.Detail = devpodv1alpha1.JobQueued, reason, nil
 	j.Status.Ranks, j.Status.AttemptAt, j.Status.StartedAt = nil, nil, nil
+	if j.Spec.Partition != "" {
+		j.Status.Cluster = "" // its next start finds room where it may
+	}
 	if reason == "preempted" {
 		j.Status.Preemptions++
 	}
@@ -517,116 +306,8 @@ func (s *Server) requeueJob(ctx context.Context, cc *clusters.ClusterClients, j 
 	// its ranks go, their output kept as this start's; the job waits for
 	// them to be gone
 	attempt := j.Status.Attempts
-	s.stopInBackground(ctx, cc, j, func(r int32) string { return store.JobAttemptLogKey(j.Spec.Cluster, j.Name, attempt, r) })
+	s.stopInBackground(ctx, cc, was, func(r int32) string { return store.JobAttemptLogKey(logCluster(j), j.Name, attempt, r) })
 	slog.Info("queue_job_requeued", "job", j.Name, "owner", j.Spec.Owner, "reason", reason)
-}
-
-// startJob makes j's ranks on machines and marks it Starting. A rank
-// found made already (a round that did not get to say so) is taken as
-// it is; any other failure takes back what was made.
-func (s *Server) startJob(ctx context.Context, cc *clusters.ClusterClients, j *devpodv1alpha1.Job, machines []string, nodes map[string]*corev1.Node, ports map[string]map[int32]bool, room map[string]int64, now time.Time) bool {
-	// a port block no job on these machines has
-	j.Status.PortBase = pickPorts(j, machines, ports)
-	rank0 := rankName(j.Spec.Owner, j.Name, 0)
-	master := masterAddr(j, rank0, s.NS, j.Spec.Template.Spec.HostNetwork, internalIP(nodes[machines[0]]))
-	ranks := make([]devpodv1alpha1.JobRank, 0, len(machines))
-	var made []*devpodv1alpha1.DevPod
-	undo := func() {
-		for _, dp := range made {
-			if err := cc.Client.Delete(ctx, dp); err != nil && !apierrors.IsNotFound(err) {
-				slog.Warn("queue_start_undo", "job", j.Name, "devpod", dp.Name, "err", err)
-			}
-		}
-	}
-	// each rank's place among the job's on its machine, and how many are there
-	here, local := map[string]int{}, make([]int, len(machines))
-	for r, m := range machines {
-		local[r] = here[m]
-		here[m]++
-	}
-	// each rank's cores asked of Kubernetes: what other pods (and all else
-	// there) leave it, when that is less than its cores — its limit stays
-	// its cores, all of which it may use
-	cores := j.Spec.CPUsPerNode.MilliValue()
-	request := map[string]int64{}
-	for m, k := range here {
-		request[m] = cores
-		if left, ok := room[m]; ok && left > 0 && left/int64(k) < cores {
-			request[m] = left / int64(k)
-		}
-	}
-	for r, m := range machines {
-		dp := rankDevPod(j, int32(r), m, s.NS, master)
-		c := &dp.Spec.Pod.Spec.Containers[0]
-		c.Env = append(c.Env, corev1.EnvVar{Name: "DEVPOD_LOCAL_TASK", Value: strconv.Itoa(local[r])},
-			corev1.EnvVar{Name: "DEVPOD_TASKS_HERE", Value: strconv.Itoa(here[m])})
-		if req := request[m]; req < cores && c.Resources.Requests != nil {
-			c.Resources.Requests[corev1.ResourceCPU] = *resource.NewMilliQuantity(req, resource.DecimalSI)
-		}
-		if j.Spec.Attach != "" && s.Queue.GangTimeout > 0 {
-			// it waits for its submitter as long as this start may take (the
-			// others' images may be slow to come) and a little: it is gone
-			// with the start, if that times out
-			c.Env = append(c.Env, corev1.EnvVar{Name: "SUPERVISOR_ATTACH_WAIT", Value: (s.Queue.GangTimeout + time.Minute).String()})
-		}
-		if err := cc.Client.Create(ctx, dp); err != nil {
-			if !apierrors.IsAlreadyExists(err) {
-				slog.Warn("queue_start", "job", j.Name, "rank", r, "err", err)
-				undo()
-				return false
-			}
-			// made already: taken as it is only if it is this start's
-			// (one of a former start is going: this start waits for it)
-			var cur devpodv1alpha1.DevPod
-			if err := cc.Reader.Get(ctx, types.NamespacedName{Namespace: s.NS, Name: dp.Name}, &cur); err != nil ||
-				!isRankOf(&cur, j) || cur.DeletionTimestamp != nil || attemptOf(&cur) != j.Status.Attempts+1 {
-				slog.Info("queue_start_waits", "job", j.Name, "devpod", dp.Name)
-				undo()
-				return false
-			}
-			if pinnedNode(&cur) != "" {
-				m = pinnedNode(&cur)
-			}
-			if r == 0 { // made by a round that did not get to say so: its block is the job's
-				for _, e := range cur.Spec.Pod.Spec.Containers[0].Env {
-					if b, err := strconv.Atoi(e.Value); e.Name == "MASTER_PORT" && err == nil {
-						j.Status.PortBase = int32(b)
-					}
-				}
-			}
-		} else {
-			made = append(made, dp)
-		}
-		ranks = append(ranks, devpodv1alpha1.JobRank{Rank: int32(r), Node: m, DevPod: dp.Name})
-	}
-	t := metav1.NewTime(now)
-	j.Status.Phase, j.Status.AttemptAt, j.Status.Ranks = devpodv1alpha1.JobStarting, &t, ranks
-	j.Status.Attempts++
-	j.Status.Reason, j.Status.Detail, j.Status.Position, j.Status.ExpectedStart, j.Status.StartedAt = "", nil, 0, nil, nil
-	written := s.writeJobStatus(ctx, j)
-	if written {
-		// what the next start this round has left
-		for m, k := range here {
-			if _, ok := room[m]; ok {
-				room[m] -= int64(k) * request[m]
-			}
-		}
-		slog.Info("queue_job_start", "job", j.Name, "owner", j.Spec.Owner, "machines", machines)
-		ev := systemEvent("system:queue")
-		if len(machines) > 0 {
-			ev.Node = machines[0]
-		}
-		s.recordJob(ctx, ev, j, "start", strings.Join(machines, ","))
-	}
-	for _, m := range ranksMachines(ranks) {
-		if ports[m] == nil {
-			ports[m] = map[int32]bool{}
-		}
-		ports[m][j.Status.PortBase] = true
-	}
-	// not written (cancelled meanwhile): its ranks are cleaned up by the
-	// rounds that find them, as an ended job's
-	return written
 }
 
 // writeJobStatus writes j's status, worked out from j as it was read:
@@ -662,7 +343,7 @@ func (s *Server) whyNotStarted(ctx context.Context, cc *clusters.ClusterClients,
 		if d != nil {
 			why = d.Status.Message
 			var pod corev1.Pod
-			if cc.Client.Get(ctx, types.NamespacedName{Namespace: s.NS, Name: render.PodName(d)}, &pod) == nil {
+			if rctx, rcc := s.rankIn(ctx, cc, j, r); rcc != nil && rcc.Client.Get(rctx, types.NamespacedName{Namespace: s.NS, Name: render.PodName(d)}, &pod) == nil {
 				if w := podWaitingFor(&pod); w != "" {
 					why = w
 				}
@@ -775,7 +456,7 @@ func (s *Server) queueViewFor(ctx context.Context, cc *clusters.ClusterClients, 
 	for _, j := range active {
 		var ms []string
 		for _, r := range j.Status.Ranks {
-			if r.Node != "" {
+			if r.Node != "" && rankCluster(j, r.Rank) == cluster { // a job spanning clusters: its ranks here
 				ms = append(ms, r.Node)
 			}
 		}
@@ -831,7 +512,7 @@ func (s *Server) queueViewFor(ctx context.Context, cc *clusters.ClusterClients, 
 	if err := cc.Client.List(ctx, &dps, client.InNamespace(s.NS)); err != nil {
 		return queueView{}, nil, err
 	}
-	quotaOK := func(e qEntry, planned []qEntry) bool {
+	quotaOK := func(e qEntry, planned []qEntry, _ []string) bool {
 		if s.ownerIsAdmin(ctx, e.Owner) {
 			return true
 		}
@@ -891,7 +572,7 @@ func (s *Server) jobsByID(ctx context.Context) map[string]*devpodv1alpha1.Job {
 func (s *Server) jobHolds(ctx context.Context, cluster, node string, now time.Time) []*devpodv1alpha1.NodeReservation {
 	var out []*devpodv1alpha1.NodeReservation
 	for _, j := range s.jobsByID(ctx) {
-		if j.Spec.Cluster != cluster || j.Spec.Preemptible || (j.Status.Phase != devpodv1alpha1.JobStarting && j.Status.Phase != devpodv1alpha1.JobRunning) {
+		if !jobIn(j, cluster) || j.Spec.Preemptible || (j.Status.Phase != devpodv1alpha1.JobStarting && j.Status.Phase != devpodv1alpha1.JobRunning) {
 			continue
 		}
 		since := now
@@ -902,7 +583,7 @@ func (s *Server) jobHolds(ctx context.Context, cluster, node string, now time.Ti
 			since = j.Status.AttemptAt.Time
 		}
 		for _, r := range j.Status.Ranks {
-			if r.Node != node {
+			if r.Node != node || rankCluster(j, r.Rank) != cluster {
 				continue
 			}
 			gpu, cpu := j.Spec.GPUsPerNode, j.Spec.CPUsPerNode.DeepCopy()
@@ -960,7 +641,7 @@ func (s *Server) handleJobsFree(w http.ResponseWriter, r *http.Request) {
 		}
 		var active []*devpodv1alpha1.Job
 		for _, j := range jobs {
-			if j.Spec.Cluster == cluster && (j.Status.Phase == devpodv1alpha1.JobStarting || j.Status.Phase == devpodv1alpha1.JobRunning) {
+			if jobIn(j, cluster) && (j.Status.Phase == devpodv1alpha1.JobStarting || j.Status.Phase == devpodv1alpha1.JobRunning) {
 				active = append(active, j)
 			}
 		}
@@ -1021,7 +702,7 @@ type jobHoldView struct {
 func (s *Server) jobHoldViews(ctx context.Context, cluster, label, user string, show func(node string) bool, now time.Time) []jobHoldView {
 	var out []jobHoldView
 	for _, j := range s.jobsByID(ctx) {
-		if j.Spec.Cluster != cluster || (j.Status.Phase != devpodv1alpha1.JobStarting && j.Status.Phase != devpodv1alpha1.JobRunning) {
+		if !jobIn(j, cluster) || (j.Status.Phase != devpodv1alpha1.JobStarting && j.Status.Phase != devpodv1alpha1.JobRunning) {
 			continue
 		}
 		since := now
@@ -1032,7 +713,7 @@ func (s *Server) jobHoldViews(ctx context.Context, cluster, label, user string, 
 			since = j.Status.AttemptAt.Time
 		}
 		for _, r := range j.Status.Ranks {
-			if r.Node == "" || (j.Spec.Owner != user && !show(r.Node)) {
+			if r.Node == "" || rankCluster(j, r.Rank) != cluster || (j.Spec.Owner != user && !show(r.Node)) {
 				continue
 			}
 			out = append(out, jobHoldView{Cluster: label, ID: j.Name, Title: j.Spec.Title, Owner: j.Spec.Owner, Mine: j.Spec.Owner == user, Rank: r.Rank,

@@ -491,7 +491,7 @@ func httpPortChanges(before, after *devpodv1alpha1.DevPod) string {
 
 // recordJob records action on the queue's job j, as ev says who and how.
 func (s *Server) recordJob(ctx context.Context, ev store.EventRow, j *devpodv1alpha1.Job, action, detail string) {
-	ev.Cluster, ev.Kind, ev.Object, ev.Owner = j.Spec.Cluster, "job", j.Name, j.Spec.Owner
+	ev.Cluster, ev.Kind, ev.Object, ev.Owner = jobCluster(j), "job", j.Name, j.Spec.Owner
 	ev.Action, ev.Detail = action, detail
 	s.record(ctx, ev)
 }

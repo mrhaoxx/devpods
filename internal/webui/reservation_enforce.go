@@ -191,7 +191,7 @@ func (s *Server) clearIn(ctx context.Context, cluster string, all []devpodv1alph
 	for _, ps := range on {
 		for i := range ps {
 			if ps[i].Job != nil {
-				if j := jobs[ps[i].Job.ID]; j != nil && j.Spec.Cluster == cluster && isRankOf(ps[i].DP, j) {
+				if j := jobs[ps[i].Job.ID]; j != nil && jobIn(j, cluster) && isRankOf(ps[i].DP, j) {
 					ps[i].Job.Preemptible = j.Spec.Preemptible
 				} else {
 					ps[i].Job = nil // its job is gone (or it is none of its): as any DevPod
@@ -622,7 +622,7 @@ func (s *Server) closeMachine(ctx context.Context, cc *clusters.ClusterClients, 
 	ev := store.EventRow{Actor: closer, Via: "system", Reason: "machine-closed"}
 	for _, p := range on[n.Name] {
 		if p.Job != nil {
-			if j := jobs[p.Job.ID]; j != nil && j.Spec.Cluster == cluster && isRankOf(p.DP, j) {
+			if j := jobs[p.Job.ID]; j != nil && jobIn(j, cluster) && isRankOf(p.DP, j) {
 				if (j.Status.Phase == devpodv1alpha1.JobStarting || j.Status.Phase == devpodv1alpha1.JobRunning) && !slices.Contains(stopped, j.Name) {
 					s.stopForOthers(ctx, cc, j, "machine-closed")
 					stopped = append(stopped, j.Name)

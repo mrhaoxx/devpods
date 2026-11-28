@@ -7,6 +7,7 @@ package webui_test
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -184,6 +185,23 @@ func TestClusters(t *testing.T) {
 	waitFor(t, func() bool { return s.PartialReservationsForTest(context.Background(), "mulan") })
 	if s.PartialReservationsForTest(context.Background(), "") {
 		t.Fatal("a console's own cluster without an object allows partial reservations")
+	}
+
+	// partitions: names of sets of clusters, never a cluster's own name
+	if code, out := call("PATCH", "/api/admin/clusters/mulan", admin, `{"partitions":["gpu","a100"]}`); code != http.StatusOK {
+		t.Fatalf("partitions: %d %v", code, out)
+	}
+	waitFor(t, func() bool {
+		ps, _ := find(admin, "/api/admin/clusters")["partitions"].([]any)
+		return len(ps) == 2 && ps[0] == "a100" && ps[1] == "gpu"
+	})
+	for _, bad := range []string{`{"partitions":["mulan"]}`, `{"partitions":["Bad_Name"]}`} {
+		if code, out := call("PATCH", "/api/admin/clusters/mulan", admin, bad); code != http.StatusBadRequest {
+			t.Fatalf("%s: %d %v", bad, code, out)
+		}
+	}
+	if code, out := call("GET", "/api/partitions", admin, ""); code != http.StatusOK || fmt.Sprint(out["items"]) != "[map[clusters:[mulan] name:a100] map[clusters:[mulan] name:gpu]]" {
+		t.Fatalf("the partitions: %d %v", code, out)
 	}
 
 	// edit: a quota for the cluster, a new display name

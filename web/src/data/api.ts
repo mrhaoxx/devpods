@@ -729,9 +729,15 @@ export const deleteRegistry = (host: string) => req<void>("DELETE", `/api/me/reg
 // The queue (design 2026-11-26): jobs that wait for the reservable
 // machines' unreserved capacity and run as one DevPod per rank.
 export type JobPhase = "Queued" | "Starting" | "Running" | "Succeeded" | "Failed" | "TimedOut" | "Cancelled";
-export type JobRank = { rank: number; node?: string; devpod?: string; phase?: string; exitCode?: number; log?: string };
+/** cluster: a job across clusters says each rank's own */
+export type JobRank = { rank: number; cluster?: string; node?: string; devpod?: string; phase?: string; exitCode?: number; log?: string };
 export type Job = {
+  /** where it runs (a partition's job: once it starts) */
   cluster?: string;
+  /** submitted to a partition: it starts in whichever of its clusters has room */
+  partition?: string;
+  /** its ranks may span the partition's clusters */
+  allowCrossCluster?: boolean;
   id: string;
   /** set on a queue row that stands for a DevPod waiting in line: its name ("" not shown) */
   devpod?: string;
@@ -793,6 +799,10 @@ export type JobRequest = {
   requeue?: boolean; // false: stopped for another, it ends (unset: it waits again)
   privileges?: { hostNetwork?: boolean; privileged?: boolean; capAdd?: string[] };
   env?: Record<string, string>;
+  /** a partition of clusters to start in (else the cluster it is posted to) */
+  partition?: string;
+  /** with a partition and the host network: its ranks may span its clusters */
+  allowCrossCluster?: boolean;
   dryRun?: boolean;
 };
 export type JobEstimate = {
@@ -848,3 +858,11 @@ export const putPriorityRules = (items: PriorityRule[]) => req<{ items: Priority
 export type ModelFree = { model: string; gpu: number; total: number; machines: number };
 export type QueueFree = { cluster?: string; gpu: number; cpu: number; maxGPU: number; machines: number; models?: ModelFree[] };
 export const jobsFree = () => req<{ items: QueueFree[] }>("GET", "/api/jobs/free");
+/** Partition: a named set of clusters a job may be submitted to (those of them the caller is shown). */
+export type Partition = { name: string; clusters: string[] };
+/** listPartitions: none from a console of before partitions. */
+export const listPartitions = () =>
+  req<{ items: Partition[] }>("GET", "/api/partitions").catch((e: unknown) => {
+    if (e instanceof ApiFailure && e.status === 404) return { items: [] as Partition[] };
+    throw e;
+  });

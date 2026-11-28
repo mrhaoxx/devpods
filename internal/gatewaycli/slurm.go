@@ -17,8 +17,8 @@ import (
 )
 
 // Slurm's commands, for those who know them and their scripts: sbatch
-// (its common options and #SBATCH lines, -p naming the cluster), squeue,
-// scancel — the queue's job submit, list and cancel underneath. What
+// (its common options and #SBATCH lines, -p naming a cluster or a
+// partition), squeue, sinfo, scancel — the queue's job submit, list and cancel underneath. What
 // Slurm can do and the queue cannot is refused by name.
 
 func slurmCommands() []*command {
@@ -31,6 +31,8 @@ func slurmCommands() []*command {
 			long:  srunLong, run: runSrun},
 		{name: "squeue", raw: true, args: "[--me | -u USER]", short: "the queue, as Slurm's squeue", run: runSqueue},
 		{name: "scancel", raw: true, args: "<jobid>…", short: "cancel jobs, as Slurm's scancel", run: runScancel},
+		{name: "sinfo", raw: true, short: "the partitions and clusters jobs go to (-p), and their free cards, as Slurm's sinfo", run: runPartitions},
+		{name: "partitions", short: "the partitions and clusters jobs go to (-p), and their free cards", run: runPartitions},
 	}
 }
 
@@ -43,7 +45,10 @@ it, alone packed on as few machines as fit), --ntasks-per-node,
 MODEL:N (a100:4, rtx4090:1, s5000:8; job free lists the models) —
 -c/--cpus-per-task (cores per rank), -t/--time, -J/--job-name,
 -o/--output and -e/--error (default slurm-%j.out in the directory it was
-submitted from; %j the job, %x its name), -p/--partition (the cluster),
+submitted from; %j the job, %x its name), -p/--partition (a cluster, or
+a partition — a set of clusters, the job starts in whichever has room;
+sinfo lists them), --allow-cross-cluster (with a partition and
+--host-network: when no one cluster has room, its ranks may span them),
 --export ALL|NONE (the shell's environment, ALL by default),
 --requeue / --no-requeue (stopped for another: wait again, or end), and
 the queue's own --priority N and --preemptible. Anything else (--array,
@@ -55,7 +60,8 @@ ranks write, live (marked by rank when several); your stdin to rank 0;
 Ctrl-C (and closing the terminal) cancels it; its exit code is yours.
 Options as sbatch's (-N, -n, --ntasks-per-node, --gpus-per-task,
 --gpus-per-node, -G, --gres, the GPU options N or MODEL:N, -c, -t, -J,
--p, --export, --requeue / --no-requeue, --priority, --preemptible),
+-p, --allow-cross-cluster, --export, --requeue / --no-requeue, --priority,
+--preemptible),
 and --pty: rank 0
 on a terminal (interactive programs, srun --pty bash) — inside a DevPod,
 from an interactive shell.`
@@ -121,7 +127,7 @@ func parseSlurm(cmd, script string, argv []string) (submitOpts, error) {
 				continue
 			case cmd == "srun" && (name == "output" || name == "error"):
 				return fmt.Errorf("srun: --%s is not supported here: srun's output is your terminal", name)
-			case name == "preemptible":
+			case name == "preemptible" || name == "allow-cross-cluster":
 				bools[name] = true
 				continue
 			case name == "requeue" || name == "no-requeue":
@@ -222,7 +228,7 @@ func parseSlurm(cmd, script string, argv []string) (submitOpts, error) {
 	if o.export = vals["export"]; !validExport(o.export) {
 		return o, fmt.Errorf(cmd+": --export takes ALL or NONE here (not %q)", o.export)
 	}
-	o.preemptible = bools["preemptible"]
+	o.preemptible, o.allowCross = bools["preemptible"], bools["allow-cross-cluster"]
 	o.requeue = requeue
 	if cmd == "srun" {
 		o.pty = bools["pty"]
@@ -360,15 +366,23 @@ func runSqueue(e *Env, a *parsed) int {
 			if j.Phase == "Running" || j.Phase == "Starting" {
 				var nodes []string
 				for _, r := range j.Ranks {
-					if r.Node != "" && !slices.Contains(nodes, r.Node) {
-						nodes = append(nodes, r.Node)
+					n := r.Node
+					if r.Cluster != "" { // across clusters: each machine with its own
+						n = r.Cluster + "/" + n
+					}
+					if r.Node != "" && !slices.Contains(nodes, n) {
+						nodes = append(nodes, n)
 					}
 				}
 				where = strings.Join(nodes, ",")
 			} else {
 				where = squeueReason(j.Reason)
 			}
-			fmt.Fprintf(w, "%s\t%s\t%s\t%s\t%s\t%s\t%d\t%s\n", j.ID, dash(j.Cluster), dash(j.Title), j.Owner, slurmState(j.Phase), ran, j.Nodes, where)
+			part := j.Cluster
+			if j.Partition != "" {
+				part = j.Partition
+			}
+			fmt.Fprintf(w, "%s\t%s\t%s\t%s\t%s\t%s\t%d\t%s\n", j.ID, dash(part), dash(j.Title), j.Owner, slurmState(j.Phase), ran, j.Nodes, where)
 		}
 	})
 	return ExitOK

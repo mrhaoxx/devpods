@@ -47,7 +47,9 @@ func TestListsCoverEveryCluster(t *testing.T) {
 		_ = w.a.Delete(ctx, &corev1.Node{ObjectMeta: metav1.ObjectMeta{Name: "fl-n1"}})
 		_ = w.b.Delete(ctx, &corev1.Node{ObjectMeta: metav1.ObjectMeta{Name: "fl-n1"}})
 	})
-	clustersOf := func(user, path string) string {
+	// the clusters path lists fl-n1 in, once it lists it in want of them
+	// (each cluster's cache fills in its own time)
+	clustersOf := func(user, path string, want int) string {
 		t.Helper()
 		var got []string
 		w.until(path+" lists fl-n1", func() bool {
@@ -64,15 +66,15 @@ func TestListsCoverEveryCluster(t *testing.T) {
 					got = append(got, c)
 				}
 			}
-			return len(got) > 0
+			return len(got) >= want
 		})
 		sort.Strings(got)
 		return strings.Join(got, ",")
 	}
-	if got := clustersOf("gl-alice", "/api/nodes"); got != "a,b" {
+	if got := clustersOf("gl-alice", "/api/nodes", 2); got != "a,b" {
 		t.Fatalf("/api/nodes: fl-n1 in %q, want a,b", got)
 	}
-	if got := clustersOf("gl-alice", "/api/clusters/a/nodes"); got != "a" {
+	if got := clustersOf("gl-alice", "/api/clusters/a/nodes", 1); got != "a" {
 		t.Fatalf("/api/clusters/a/nodes: fl-n1 in %q, want a", got)
 	}
 	// with live data, which covers every cluster at once: still each
@@ -81,7 +83,7 @@ func TestListsCoverEveryCluster(t *testing.T) {
 		return live.NewState(nil).Snapshot((&webui.LiveInputs{S: w.s}).Build(context.Background())), true
 	}}
 	for _, path := range []string{"/api/nodes", "/api/admin/nodes"} {
-		if got := clustersOf("root", path); got != "a,b" {
+		if got := clustersOf("root", path, 2); got != "a,b" {
 			t.Fatalf("%s with live data: fl-n1 in %q, want a,b", path, got)
 		}
 	}

@@ -386,3 +386,54 @@ func taintsTolerated(spec *corev1.PodSpec, cards bool, n *corev1.Node) bool {
 	}
 	return true
 }
+
+// jobCluster: where j runs — its start's cluster (a job of a partition),
+// else the one it was submitted to.
+func jobCluster(j *devpodv1alpha1.Job) string {
+	if j.Status.Cluster != "" {
+		return j.Status.Cluster
+	}
+	return j.Spec.Cluster
+}
+
+// rankCluster: where rank r of j runs — its own cluster, of a job
+// spanning clusters; else the job's.
+func rankCluster(j *devpodv1alpha1.Job, r int32) string {
+	for _, rk := range j.Status.Ranks {
+		if rk.Rank == r && rk.Cluster != "" {
+			return rk.Cluster
+		}
+	}
+	return jobCluster(j)
+}
+
+// logCluster: the name j's kept output goes under — its cluster, or (of
+// a partition, whose starts may each run elsewhere) its partition.
+func logCluster(j *devpodv1alpha1.Job) string {
+	if j.Spec.Cluster == "" && j.Spec.Partition != "" {
+		return "partition:" + j.Spec.Partition
+	}
+	return j.Spec.Cluster
+}
+
+// jobIn: some rank of j runs in cluster (one not started: j is of it).
+func jobIn(j *devpodv1alpha1.Job, cluster string) bool {
+	if len(j.Status.Ranks) == 0 {
+		return jobCluster(j) == cluster
+	}
+	for _, r := range j.Status.Ranks {
+		if rankCluster(j, r.Rank) == cluster {
+			return true
+		}
+	}
+	return false
+}
+
+// jobClustersOf: the clusters j is of — where it runs, or, a partition's
+// not started, the partition's (partitions: each and its clusters).
+func jobClustersOf(j *devpodv1alpha1.Job, partitions map[string][]string) []string {
+	if c := jobCluster(j); c != "" || j.Spec.Partition == "" {
+		return []string{c}
+	}
+	return partitions[j.Spec.Partition]
+}

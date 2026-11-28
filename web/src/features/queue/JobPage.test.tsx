@@ -157,4 +157,22 @@ describe("JobPage", () => {
     await waitFor(() => expect(calls.some((c) => c.method === "POST" && c.url.pathname === "/api/jobs/abc12/resubmit")).toBe(true));
     expect(await screen.findByText(/new77/)).toBeTruthy();
   });
+  it("a job of a partition across clusters: its partition, and each rank's cluster, its DevPod and SSH there", async () => {
+    stubFetch({
+      "/api/jobs/x1": {
+        ...ended, id: "x1", cluster: "a", partition: "gpu", allowCrossCluster: true, phase: "Running", finishedAt: undefined, detail: undefined,
+        ranks: [
+          { rank: 0, cluster: "a", node: "g1", devpod: "u-x1-0", phase: "Running" },
+          { rank: 1, cluster: "b", node: "h1", devpod: "u-x1-1", phase: "Running" },
+        ],
+      },
+      "/api/jobs/x1/logs": () => new Response("", { status: 200, headers: { "Content-Type": "text/plain" } }),
+    });
+    page("/queue/a/x1");
+    expect(await screen.findByText("分区 gpu（可跨集群）")).toBeTruthy();
+    const ranks = within(screen.getByRole("table", { name: "各台" }));
+    expect(ranks.getByText("集群")).toBeTruthy();
+    expect(ranks.getByText("b")).toBeTruthy();
+    expect(ranks.getByRole("link", { name: "u-x1-1" }).getAttribute("href")).toBe("/devpods/b/u-x1-1");
+  });
 });

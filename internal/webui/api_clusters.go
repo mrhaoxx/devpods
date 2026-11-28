@@ -55,8 +55,10 @@ type adminClusterView struct {
 	KubernetesVersion string                    `json:"kubernetesVersion,omitempty"`
 	DefaultQuota      *devpodv1alpha1.UserQuota `json:"defaultQuota,omitempty"`
 	// PartialReservations: reservations here may be of part of a machine.
-	PartialReservations bool      `json:"partialReservations,omitempty"`
-	CreatedAt           time.Time `json:"createdAt"`
+	PartialReservations bool `json:"partialReservations,omitempty"`
+	// Partitions: the partitions the cluster is in.
+	Partitions []string  `json:"partitions,omitempty"`
+	CreatedAt  time.Time `json:"createdAt"`
 	// Link: its agent's link to this console replica (absent: not
 	// connected to this one).
 	Link *tunnel.LinkStats `json:"link,omitempty"`
@@ -86,7 +88,7 @@ func (s *Server) adminClusterView(c *devpodv1alpha1.Cluster) adminClusterView {
 	v := adminClusterView{
 		clusterView: s.clusterView(c), Joined: c.Spec.AgentPublicKey != "",
 		AgentVersion: c.Status.AgentVersion, ControllerVersion: c.Status.ControllerVersion,
-		KubernetesVersion: c.Status.KubernetesVersion, DefaultQuota: c.Spec.DefaultQuota, PartialReservations: c.Spec.PartialReservations,
+		KubernetesVersion: c.Status.KubernetesVersion, DefaultQuota: c.Spec.DefaultQuota, PartialReservations: c.Spec.PartialReservations, Partitions: c.Spec.Partitions,
 		CreatedAt: c.CreationTimestamp.Time,
 	}
 	if in, ok := s.Clusters.Info(c.Name); ok {
@@ -261,6 +263,7 @@ func (s *Server) handlePatchCluster(w http.ResponseWriter, r *http.Request) {
 		DefaultQuota        *quotaPatch `json:"defaultQuota,omitempty"`
 		Gateway             *string     `json:"gateway,omitempty"`
 		PartialReservations *bool       `json:"partialReservations,omitempty"`
+		Partitions          *[]string   `json:"partitions,omitempty"`
 	}
 	if apiErr := decodeStrict(r, &req); apiErr != nil {
 		s.writeServerErr(w, apiErr)
@@ -274,6 +277,14 @@ func (s *Server) handlePatchCluster(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		quota = q
+	}
+	var partitions []string
+	if req.Partitions != nil {
+		var err error
+		if partitions, err = s.validPartitions(r.Context(), *req.Partitions); err != nil {
+			s.writeServerErr(w, badRequest("%s", err.Error()))
+			return
+		}
 	}
 	if req.Gateway != nil && *req.Gateway != "" {
 		var g devpodv1alpha1.Gateway
@@ -294,6 +305,9 @@ func (s *Server) handlePatchCluster(w http.ResponseWriter, r *http.Request) {
 		}
 		if req.PartialReservations != nil {
 			c.Spec.PartialReservations = *req.PartialReservations
+		}
+		if req.Partitions != nil {
+			c.Spec.Partitions = partitions
 		}
 		if req.DefaultQuota != nil {
 			c.Spec.DefaultQuota = quota.DeepCopy() // empty = none of its own

@@ -748,7 +748,7 @@ func (s *Server) handleJobHistory(w http.ResponseWriter, r *http.Request) {
 	may, asAuditor := false, false
 	j, err := s.jobByID(r.Context(), r.PathValue("id")) // in the cluster, or kept
 	if err == nil {
-		may, asAuditor = s.mayReadHistory(r.Context(), sess, j.Spec.Cluster, j.Spec.Owner, nil, ranksMachines(j.Status.Ranks))
+		may, asAuditor = s.mayReadHistory(r.Context(), sess, jobCluster(j), j.Spec.Owner, nil, ranksMachines(j.Status.Ranks))
 	}
 	if !may {
 		s.writeErr(w, http.StatusNotFound, "NOT_FOUND", "no such job", nil)
@@ -759,5 +759,5 @@ func (s *Server) handleJobHistory(w http.ResponseWriter, r *http.Request) {
 		s.writeErr(w, http.StatusBadRequest, "BAD_REQUEST", err.Error(), nil)
 		return
 	}
-	s.answerEvents(w, r, sess, asAuditor, store.EventFilter{Kind: "job", Object: j.Name, Cluster: j.Spec.Cluster, From: from, To: to})
+	s.answerEvents(w, r, sess, asAuditor, store.EventFilter{Kind: "job", Object: j.Name, Cluster: jobCluster(j), From: from, To: to})
 }

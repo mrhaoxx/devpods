@@ -44,6 +44,37 @@ const errText = (e: unknown) => (e instanceof Error ? e.message : String(e));
 
 type Ask = { kind: "pause" | "resume" | "remove" | "reissue"; cluster: AdminCluster };
 
+/** PartitionsInput: a cluster's partitions, names apart by spaces or
+ *  commas, saved when the box is left (or Enter) and changed. */
+function PartitionsInput({ c, onSave }: { c: AdminCluster; onSave: (names: string[]) => void }) {
+  const was = (c.partitions ?? []).join(" ");
+  const [text, setText] = useState(was);
+  const [seen, setSeen] = useState(was);
+  if (was !== seen) {
+    // changed elsewhere (or saved): shown as it is now
+    setSeen(was);
+    setText(was);
+  }
+  const save = () => {
+    const names = text.split(/[\s,，]+/).filter(Boolean);
+    if (names.join(" ") !== was) onSave(names);
+  };
+  return (
+    <Input
+      aria-label={`${c.name} 的分区`}
+      title="分区是一组集群：提交到分区的任务会去其中先有空位的集群。多个用空格或逗号隔开"
+      placeholder="—"
+      value={text}
+      onChange={(e) => setText(e.target.value)}
+      onBlur={save}
+      onKeyDown={(e) => {
+        if (e.key === "Enter") save();
+      }}
+      className="mono !h-7 !w-32 text-xs"
+    />
+  );
+}
+
 export function ClustersPage() {
   const qc = useQueryClient();
   const [every, setEvery] = useAutoRefresh("clusters", 10_000);
@@ -86,6 +117,12 @@ export function ClustersPage() {
     onError: (e) => setError(errText(e)),
     onSettled: refresh,
   });
+  // the partitions it is in
+  const partitions = useMutation({
+    mutationFn: (v: { cluster: string; names: string[] }) => patchCluster(v.cluster, { partitions: v.names }),
+    onError: (e) => setError(errText(e)),
+    onSettled: refresh,
+  });
   if (q.isError) return <EmptyState tone="error" title="无法加载集群" hint={errText(q.error)} />;
   const items = q.data?.items ?? [];
   return (
@@ -113,7 +150,7 @@ export function ClustersPage() {
           <table className="w-full text-left text-xs">
             <thead className="border-b border-line text-muted">
               <tr>
-                {["名称", "显示名", "状态", "连接", "延迟", "流量（收 / 发）", "版本", "能力", "网关", "按卡/核预约", ""].map((h) => (
+                {["名称", "显示名", "状态", "连接", "延迟", "流量（收 / 发）", "版本", "能力", "网关", "按卡/核预约", "分区", ""].map((h) => (
                   <th key={h} className="px-3 py-2 font-medium">
                     {h}
                   </th>
@@ -174,6 +211,9 @@ export function ClustersPage() {
                       checked={!!c.partialReservations}
                       onChange={(e) => partial.mutate({ cluster: c.name, on: e.target.checked })}
                     />
+                  </td>
+                  <td className="px-3 py-2">
+                    <PartitionsInput c={c} onSave={(names) => partitions.mutate({ cluster: c.name, names })} />
                   </td>
                   <td className="px-3 py-2">
                     <span className="flex justify-end gap-1">

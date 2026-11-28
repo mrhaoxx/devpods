@@ -96,7 +96,7 @@ type AttachTo struct {
 // OriginCommands are the commands dp may run from inside a DevPod: the
 // queue's, the reservations' and the harmless — not what touches the
 // owner's DevPods or keys (a DevPod's collaborators can call dp too).
-var OriginCommands = []string{"job", "jobs", "srun", "sbatch", "squeue", "scancel", "reserve", "reservations", "help", "whoami"}
+var OriginCommands = []string{"job", "jobs", "srun", "sbatch", "squeue", "scancel", "sinfo", "partitions", "reserve", "reservations", "help", "whoami"}
 
 type parsed struct {
 	cluster string // --cluster, taken by every command

@@ -41,7 +41,7 @@ func view(ms []qMachine, runs []qRun, queued ...*devpodv1alpha1.Job) queueView {
 		es[i] = jobEntry(j)
 	}
 	return queueView{Now: planNow, Machines: ms, Running: runs, Queued: es, Horizon: 14 * 24 * time.Hour,
-		Allowed: func(qEntry, string) bool { return true }, QuotaOK: func(qEntry, []qEntry) bool { return true }}
+		Allowed: func(qEntry, string) bool { return true }, QuotaOK: func(qEntry, []qEntry, []string) bool { return true }}
 }
 
 func started(p queuePlan, key string) []string {
@@ -134,7 +134,7 @@ func TestPlanPreempt(t *testing.T) {
 // A job over its owner's quota waits, and holds up nobody.
 func TestPlanQuota(t *testing.T) {
 	v := view([]qMachine{machine8("a")}, nil, qjob("q", 10, 1, 4, time.Hour, 0), qjob("r", 0, 1, 4, time.Hour, time.Minute))
-	v.QuotaOK = func(e qEntry, _ []qEntry) bool { return e.Key != "q" }
+	v.QuotaOK = func(e qEntry, _ []qEntry, _ []string) bool { return e.Key != "q" }
 	p := planQueue(v)
 	if p.Waits["q"].Reason != "quota" || started(p, "r") == nil {
 		t.Fatalf("quota: %+v starts %+v", p.Waits["q"], p.Starts)
@@ -179,7 +179,7 @@ func TestPlanBackfillAroundHead(t *testing.T) {
 // The quota counts the jobs the same plan starts before.
 func TestPlanQuotaCountsPlanned(t *testing.T) {
 	v := view([]qMachine{machine8("a"), machine8("b")}, nil, qjob("one", 0, 1, 8, time.Hour, 0), qjob("two", 0, 1, 8, time.Hour, time.Minute))
-	v.QuotaOK = func(_ qEntry, planned []qEntry) bool { return len(planned) == 0 } // room for one
+	v.QuotaOK = func(_ qEntry, planned []qEntry, _ []string) bool { return len(planned) == 0 } // room for one
 	p := planQueue(v)
 	if started(p, "one") == nil || started(p, "two") != nil || p.Waits["two"].Reason != "quota" {
 		t.Fatalf("starts %+v waits %+v", p.Starts, p.Waits)
@@ -516,5 +516,155 @@ func TestPlanOtherPodsCoresNotJobs(t *testing.T) {
 	v.Queued = []qEntry{{Key: "devpod/d", DevPod: &devpodv1alpha1.DevPod{}, Owner: "u", Nodes: 1, Ask: amount{8, 192000}, Since: planNow}}
 	if p := planQueue(v); started(p, "devpod/d") != nil {
 		t.Fatalf("a DevPod of the whole machine beside system pods started: %+v", p.Starts)
+	}
+}
+
+// machineIn: a machine of cluster c with cards, named as a group's view
+// names it (cluster/node).
+func machineIn(c, name string, cards int64) qMachine {
+	return qMachine{Name: c + "/" + name, Cluster: c, Cap: amount{cards, 192000}}
+}
+
+// partitionEntry: job j as an entry of a partition of clusters, in one of
+// them unless cross is allowed.
+func partitionEntry(j *devpodv1alpha1.Job, cross bool, clusters ...string) qEntry {
+	e := jobEntry(j)
+	e.Clusters, e.OneCluster = clusters, !cross
+	return e
+}
+
+func planView(ms []qMachine, runs []qRun, es ...qEntry) queueView {
+	v := view(ms, runs)
+	v.Queued = es
+	return v
+}
+
+// A job of a partition starts in the cluster that has room, all its ranks
+// there; a job of one cluster never takes another's machine.
+func TestPlanPartitionPicksAClusterWithRoom(t *testing.T) {
+	run := qrun("r", 0, false, 8, time.Hour, -time.Minute, "a/g1")
+	ms := []qMachine{machineIn("a", "g1", 8), machineIn("b", "g1", 8)}
+	p := planQueue(planView(ms, []qRun{run}, partitionEntry(qjob("x", 0, 1, 8, time.Hour, 0), false, "a", "b")))
+	if m := started(p, "x"); !slices.Equal(m, []string{"b/g1"}) {
+		t.Fatalf("x on %v", m)
+	}
+	plain := jobEntry(qjob("y", 0, 1, 8, time.Hour, 0))
+	plain.Clusters = []string{"a"}
+	if m := started(planQueue(planView(ms, []qRun{run}, plain)), "y"); m != nil {
+		t.Fatalf("a's job on %v", m)
+	}
+}
+
+// Two ranks, one free machine in each of two clusters: not without
+// crossing clusters; with it, across them.
+func TestPlanCrossClusterWhenNoneAlone(t *testing.T) {
+	ms := []qMachine{machineIn("a", "g1", 8), machineIn("b", "g1", 8)}
+	if m := started(planQueue(planView(ms, nil, partitionEntry(qjob("x", 0, 2, 8, time.Hour, 0), false, "a", "b"))), "x"); m != nil {
+		t.Fatalf("one cluster each, not crossing: %v", m)
+	}
+	m := started(planQueue(planView(ms, nil, partitionEntry(qjob("x", 0, 2, 8, time.Hour, 0), true, "a", "b"))), "x")
+	slices.Sort(m)
+	if !slices.Equal(m, []string{"a/g1", "b/g1"}) {
+		t.Fatalf("crossing: %v", m)
+	}
+}
+
+// Crossing allowed, but one cluster has room for it all: it stays there.
+func TestPlanCrossPrefersOneCluster(t *testing.T) {
+	ms := []qMachine{machineIn("a", "g1", 8), machineIn("b", "g1", 8), machineIn("b", "g2", 8)}
+	m := started(planQueue(planView(ms, nil, partitionEntry(qjob("x", 0, 2, 8, time.Hour, 0), true, "a", "b"))), "x")
+	slices.Sort(m)
+	if !slices.Equal(m, []string{"b/g1", "b/g2"}) {
+		t.Fatalf("x on %v", m)
+	}
+}
+
+// Over its quota in one cluster, a partition job starts in another with
+// room and quota there; what the round started says where (At).
+func TestPlanQuotaPerCluster(t *testing.T) {
+	ms := []qMachine{machineIn("a", "g1", 8), machineIn("b", "g1", 8)}
+	v := planView(ms, nil, partitionEntry(qjob("x", 0, 1, 8, time.Hour, 0), false, "a", "b"), partitionEntry(qjob("y", 0, 1, 8, time.Hour, time.Second), false, "a", "b"))
+	var seen [][]string
+	v.QuotaOK = func(e qEntry, planned []qEntry, at []string) bool {
+		if e.Key == "y" {
+			for _, p := range planned {
+				seen = append(seen, p.At)
+			}
+		}
+		return e.Key != "x" || at[0] != "a/g1"
+	}
+	p := planQueue(v)
+	if m := started(p, "x"); !slices.Equal(m, []string{"b/g1"}) {
+		t.Fatalf("x on %v (%+v)", m, p.Waits["x"])
+	}
+	if m := started(p, "y"); !slices.Equal(m, []string{"a/g1"}) {
+		t.Fatalf("y on %v (%+v)", m, p.Waits["y"])
+	}
+	if len(seen) == 0 || !slices.Equal(seen[0], []string{"b/g1"}) {
+		t.Fatalf("planned said %v", seen)
+	}
+	// over it everywhere: it waits for quota, not for room
+	v.QuotaOK = func(qEntry, []qEntry, []string) bool { return false }
+	if w := planQueue(v).Waits["x"]; w.Reason != "quota" {
+		t.Fatalf("x waits %+v", w)
+	}
+}
+
+// A group's quota: an entry is judged in each cluster its ranks go to,
+// with its ranks there only, beside what the round started there only.
+func TestQuotaAcross(t *testing.T) {
+	asked := map[string][]int{} // cluster: ranks asked, then ranks planned beside
+	quotaIn := func(c string) func(qEntry, []qEntry, []string) bool {
+		return func(e qEntry, planned []qEntry, _ []string) bool {
+			n := []int{int(e.ranks()), int(e.Job.Spec.Ranks())}
+			for _, p := range planned {
+				n = append(n, int(p.ranks()), int(p.Job.Spec.Ranks()))
+			}
+			asked[c] = n
+			return c != "b" || len(planned) == 0
+		}
+	}
+	ok := quotaAcross(quotaIn)
+	x := qjob("x", 0, 3, 8, time.Hour, 0)
+	e := jobEntry(x)
+	if !ok(e, nil, []string{"a/g1", "a/g2", "b/g1"}) {
+		t.Fatal("refused")
+	}
+	if !slices.Equal(asked["a"], []int{2, 2}) || !slices.Equal(asked["b"], []int{1, 1}) || x.Spec.Ranks() != 3 {
+		t.Fatalf("asked %v, x has %d ranks", asked, x.Spec.Ranks())
+	}
+	// one started in a this round counts in a only
+	p := jobEntry(qjob("p", 0, 2, 8, time.Hour, 0))
+	p.At = []string{"a/g3", "a/g4"}
+	clear(asked)
+	if !ok(e, []qEntry{p}, []string{"a/g1", "b/g1", "b/g2"}) {
+		t.Fatal("refused beside p")
+	}
+	if !slices.Equal(asked["a"], []int{1, 1, 2, 2}) || !slices.Equal(asked["b"], []int{2, 2}) {
+		t.Fatalf("asked %v", asked)
+	}
+	p.At = []string{"b/g3"}
+	if ok(e, []qEntry{p}, []string{"a/g1", "b/g1", "b/g2"}) {
+		t.Fatal("over b's quota beside p there, yet allowed")
+	}
+}
+
+// Where a waiting job of a partition may start this round: its clusters
+// here that take jobs — or, its ranks made already by a start never said,
+// only where they are; none: not this round.
+func TestPartitionEntryClusters(t *testing.T) {
+	takes := func(c string) bool { return c != "b" }
+	for _, c := range []struct {
+		members, holders, here, want []string
+	}{
+		{[]string{"a", "b", "c"}, nil, []string{"a", "b"}, []string{"a"}},
+		{[]string{"a", "b", "c"}, nil, []string{"a", "b", "c"}, []string{"a", "c"}},
+		{[]string{"a", "c"}, []string{"c"}, []string{"a", "c"}, []string{"c"}},
+		{[]string{"a", "c"}, []string{"c"}, []string{"a"}, nil},
+		{[]string{"a", "c"}, nil, []string{"b"}, nil},
+	} {
+		if got := partitionEntryClusters(c.members, c.holders, c.here, takes); !slices.Equal(got, c.want) {
+			t.Errorf("%v %v %v: %v, not %v", c.members, c.holders, c.here, got, c.want)
+		}
 	}
 }

@@ -134,4 +134,18 @@ describe("集群 page", () => {
     fireEvent.click(box);
     await waitFor(() => expect(calls.find((c) => c.method === "PATCH")?.body).toBe(JSON.stringify({ partialReservations: true })));
   });
+  it("a cluster's partitions are edited: names apart by spaces or commas, saved when left", async () => {
+    const calls = stubFetch({
+      "GET /api/admin/clusters": { items: [mulan, { ...mulan, name: "st2", displayName: "", partitions: ["gpu"] }] },
+      "PATCH /api/admin/clusters/mulan": { ...mulan, partitions: ["big", "gpu"] },
+    });
+    renderWithProviders(<ClustersPage />);
+    await screen.findByText("st2");
+    expect((within(row("st2")).getByLabelText("st2 的分区") as HTMLInputElement).value).toBe("gpu");
+    const box = within(row("mulan")).getByLabelText("mulan 的分区") as HTMLInputElement;
+    expect(box.value).toBe("");
+    fireEvent.change(box, { target: { value: "gpu, big" } });
+    fireEvent.blur(box);
+    await waitFor(() => expect(calls.find((c) => c.method === "PATCH")?.body).toBe(JSON.stringify({ partitions: ["gpu", "big"] })));
+  });
 });

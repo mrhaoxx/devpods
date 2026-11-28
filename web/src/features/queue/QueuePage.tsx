@@ -170,6 +170,11 @@ export function QueuePage() {
                 ⚡
               </span>
             )}
+            {row.original.partition && !row.original.cluster && (
+              <span title="提交到分区：去其中先有空位的集群" className="shrink-0 rounded border border-line px-1 text-[11px] text-muted">
+                {`分区 ${row.original.partition}`}
+              </span>
+            )}
           </span>
         ),
       },

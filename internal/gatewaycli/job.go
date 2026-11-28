@@ -59,6 +59,10 @@ submit options:
   --no-requeue      stopped for another (preempted, a reservation, its
                     machine closed), it ends instead of waiting again
                     (--requeue, the default, waits again)
+  -p NAME           a cluster, or a partition (a set of clusters: it starts in
+                    whichever has room first; partitions lists them)
+  --allow-cross-cluster   of a partition, with --host-network: when no one
+                    cluster has room, its ranks may span the partition's
   --host-network --privileged --cap-add CAP   what of the host the ranks ask
   --env K=V  --workdir DIR  --title T  --dry-run (where it would stand)
   --no-workdir-warning  say nothing of a working directory the machines may
@@ -82,12 +86,14 @@ func jobCommands() []*command {
 		brief: "[submit|list|show|cancel|logs|ssh …]",
 		short: "the queue: submit jobs, see the queue, cancel, read a job's output",
 		long:  jobLong,
-		vals:  []string{"title", "from-devpod", "from-config", "var", "N", "nodes", "n", "ntasks", "ntasks-per-node", "gpus", "gpus-per-task", "cpus", "t", "time", "priority", "cap-add", "env", "workdir", "script", "rank", "attempt", "export"},
-		bools: []string{"preemptible", "host-network", "privileged", "dry-run", "mine", "ended", "f", "follow", "d", "detach", "requeue", "no-requeue", "no-workdir-warning", "pty"}, run: runJob}}
+		vals:  []string{"title", "from-devpod", "from-config", "var", "N", "nodes", "n", "ntasks", "ntasks-per-node", "gpus", "gpus-per-task", "cpus", "t", "time", "priority", "cap-add", "env", "workdir", "script", "rank", "attempt", "export", "p", "partition"},
+		bools: []string{"preemptible", "allow-cross-cluster", "host-network", "privileged", "dry-run", "mine", "ended", "f", "follow", "d", "detach", "requeue", "no-requeue", "no-workdir-warning", "pty"}, run: runJob}}
 }
 
 type jobView struct {
-	Cluster          string            `json:"cluster"`
+	Cluster          string            `json:"cluster"` // where it runs
+	Partition        string            `json:"partition"`
+	CrossCluster     bool              `json:"allowCrossCluster"`
 	ID               string            `json:"id"`
 	Title            string            `json:"title"`
 	Owner            string            `json:"owner"`
@@ -110,16 +116,10 @@ type jobView struct {
 	Attempts         int               `json:"attempts"`
 	StartedAt        *time.Time        `json:"startedAt"`
 	FinishedAt       *time.Time        `json:"finishedAt"`
-	Ranks            []struct {
-		Rank     int    `json:"rank"`
-		Node     string `json:"node"`
-		DevPod   string `json:"devpod"`
-		Phase    string `json:"phase"`
-		ExitCode *int   `json:"exitCode"`
-	} `json:"ranks"`
-	Command  string   `json:"command"`
-	Workdir  string   `json:"workdir"`
-	Warnings []string `json:"warnings"`
+	Ranks            []jobRank         `json:"ranks"`
+	Command          string            `json:"command"`
+	Workdir          string            `json:"workdir"`
+	Warnings         []string          `json:"warnings"`
 }
 
 func runJob(e *Env, a *parsed) int {
@@ -249,7 +249,8 @@ type submitOpts struct {
 	command                                        []string
 	scriptText                                     string
 	args                                           []string // after the script
-	partition                                      string   // sbatch -p: the cluster
+	partition                                      string   // -p: a cluster, or a partition (no cluster of its name)
+	allowCross                                     bool     // --allow-cross-cluster: its ranks may span the partition's clusters
 	export                                         string   // ALL ("" too) or NONE
 }
 
@@ -349,6 +350,10 @@ func submitOptsOf(a *parsed) (submitOpts, error) {
 		return o, errors.New("--export takes ALL or NONE")
 	}
 	o.preemptible, o.hostNetwork, o.privileged, o.dryRun = a.has["preemptible"], a.has["host-network"], a.has["privileged"], a.has["dry-run"]
+	o.partition, o.allowCross = a.val["partition"], a.has["allow-cross-cluster"]
+	if v := a.val["p"]; v != "" {
+		o.partition = v
+	}
 	o.noWorkdirWarning, o.pty = a.has["no-workdir-warning"], a.has["pty"]
 	switch {
 	case a.has["requeue"] && a.has["no-requeue"]:
@@ -366,9 +371,15 @@ func submitOptsOf(a *parsed) (submitOpts, error) {
 // submitBody: the cluster a job goes to and what is posted (inside a
 // DevPod its source, working directory and cluster default to it).
 func submitBody(e *Env, o submitOpts) (string, map[string]any, error) {
-	cluster := e.Cluster
+	cluster, partition := e.Cluster, ""
 	if o.partition != "" {
-		cluster = o.partition
+		var err error
+		if partition, err = partitionNamed(e, o.partition); err != nil {
+			return "", nil, err
+		}
+		if partition == "" {
+			cluster = o.partition
+		}
 	}
 	from := map[string]any{}
 	switch {
@@ -470,7 +481,47 @@ func submitBody(e *Env, o submitOpts) (string, map[string]any, error) {
 	if o.dryRun {
 		body["dryRun"] = true
 	}
+	if partition != "" {
+		body["partition"] = partition
+	}
+	if o.allowCross {
+		body["allowCrossCluster"] = true
+	}
 	return cluster, body, nil
+}
+
+// partitionNamed: what -p name names — a partition (its name), or a
+// cluster (""): a cluster when one has that name (a partition never
+// does), else a partition, else neither (an error; a console that cannot
+// say: the cluster, as before partitions).
+func partitionNamed(e *Env, name string) (string, error) {
+	type named struct {
+		Name string `json:"name"`
+	}
+	is := func(n named) bool { return n.Name == name }
+	var ps, cs struct {
+		Items []named `json:"items"`
+	}
+	if _, err := call(e, "GET", "/api/partitions", nil, &ps); err != nil {
+		return "", nil
+	}
+	if slices.ContainsFunc(ps.Items, is) {
+		return name, nil
+	}
+	if _, err := call(e, "GET", "/api/clusters", nil, &cs); err == nil && len(cs.Items) > 0 && !slices.ContainsFunc(cs.Items, is) {
+		return "", fmt.Errorf("no cluster or partition named %q (sinfo lists them)", name)
+	}
+	return "", nil
+}
+
+// jobRank: one of a job's ranks, as the console shows it.
+type jobRank struct {
+	Rank     int    `json:"rank"`
+	Cluster  string `json:"cluster"` // a job across clusters: its own
+	Node     string `json:"node"`
+	DevPod   string `json:"devpod"`
+	Phase    string `json:"phase"`
+	ExitCode *int   `json:"exitCode"`
 }
 
 func jobSubmit(e *Env, a *parsed, c *command) int {
@@ -841,7 +892,11 @@ func jobList(e *Env, a *parsed) int {
 	now := e.Now()
 	table(e, "ID\tUSER\tSIZE\tPRIORITY\tLIMIT\tSTATE", func(w io.Writer) {
 		for _, j := range list.Items {
-			id := joinRef(j.Cluster, j.ID)
+			where := j.Cluster
+			if where == "" { // of a partition, not started
+				where = j.Partition
+			}
+			id := joinRef(where, j.ID)
 			if j.Preemptible {
 				id += "⚡"
 			}
@@ -987,6 +1042,9 @@ func jobShow(e *Env, a *parsed, c *command) int {
 	fmt.Fprintf(e.Out, "job:       %s %s\nuser:      %s\nsize:      %s\npriority:  %d%s\nlimit:     %s\nstate:     %s\n",
 		joinRef(j.Cluster, j.ID), j.Title, j.Owner, jobSize(j), j.Priority, map[bool]string{true: " (preemptible)"}[j.Preemptible],
 		fmtDur(time.Duration(j.TimeLimitSeconds)*time.Second), jobState(j, e.Now()))
+	if j.Partition != "" {
+		fmt.Fprintf(e.Out, "partition: %s%s\n", j.Partition, map[bool]string{true: " (across clusters)"}[j.CrossCluster])
+	}
 	if j.Command != "" {
 		fmt.Fprintf(e.Out, "command:   %s\n", j.Command)
 	}
@@ -995,11 +1053,20 @@ func jobShow(e *Env, a *parsed, c *command) int {
 	}
 	if len(j.Ranks) > 0 {
 		fmt.Fprintln(e.Out)
-		table(e, "RANK\tMACHINE\tDEVPOD\tSTATE\tEXIT", func(w io.Writer) {
+		spans := slices.ContainsFunc(j.Ranks, func(r jobRank) bool { return r.Cluster != "" })
+		head := "RANK\tMACHINE\tDEVPOD\tSTATE\tEXIT"
+		if spans {
+			head = "RANK\tCLUSTER\tMACHINE\tDEVPOD\tSTATE\tEXIT"
+		}
+		table(e, head, func(w io.Writer) {
 			for _, r := range j.Ranks {
 				x := "-"
 				if r.ExitCode != nil {
 					x = strconv.Itoa(*r.ExitCode)
+				}
+				if spans {
+					fmt.Fprintf(w, "%d\t%s\t%s\t%s\t%s\t%s\n", r.Rank, dash(r.Cluster), dash(r.Node), dash(r.DevPod), dash(r.Phase), x)
+					continue
 				}
 				fmt.Fprintf(w, "%d\t%s\t%s\t%s\t%s\n", r.Rank, dash(r.Node), dash(r.DevPod), dash(r.Phase), x)
 			}

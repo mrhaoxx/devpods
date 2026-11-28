@@ -32,6 +32,8 @@ type qMachine struct {
 	Rs               []*devpodv1alpha1.NodeReservation
 	Reservable       bool
 	Models           []string // its cards' (gpures.Models)
+	// Cluster: its cluster, in a view of several (Name is cluster/node there)
+	Cluster string
 	// OthersCPU: the cores other pods (not DevPods) hold — counted against
 	// a DevPod (its pod asks for all it says), not against a job (its
 	// ranks ask Kubernetes for what is left: startJob). Their cards are in
@@ -50,6 +52,9 @@ type qEntry struct {
 	Nodes       int32         // fixed: how many machines (a DevPod: 1); 0: packed, Tasks on as few as fit
 	PerMachine  int32         // fixed: ranks on each (0: one); packed: the most on one (0: any)
 	Tasks       int32         // packed: how many ranks
+	Clusters    []string      // the clusters it may run in (nil: any)
+	OneCluster  bool          // all its ranks in one of them
+	At          []string      // started this round: where (each rank's machine)
 	Ask         amount        // each rank's
 	Limit       time.Duration // 0: no end
 	Preemptible bool
@@ -134,8 +139,9 @@ type queueView struct {
 	// ranks run on machine.
 	Allowed func(e qEntry, machine string) bool
 	// QuotaOK: the entry's ranks fit its owner's quota now, beside planned
-	// (what this plan starts before it).
-	QuotaOK func(e qEntry, planned []qEntry) bool
+	// (what this plan starts before it), on machines (where it would go:
+	// their cluster's quota; nil, if it fits nowhere now).
+	QuotaOK func(e qEntry, planned []qEntry, machines []string) bool
 	// Horizon: how far ahead a promise is looked for.
 	Horizon time.Duration
 	// Room: the cores Kubernetes has left on each machine now (its
@@ -173,11 +179,43 @@ func (v queueView) window(e qEntry) time.Duration {
 
 // mayHave: e may be given machine m — the access rules, and its own one
 // machine or the one it avoids.
-func (v queueView) mayHave(e qEntry, m string) bool {
-	if (e.Only != "" && m != e.Only) || (e.Avoid != "" && m == e.Avoid) {
+func (v queueView) mayHave(e qEntry, m qMachine) bool {
+	if len(e.Clusters) > 0 && !slices.Contains(e.Clusters, m.Cluster) {
 		return false
 	}
-	return v.Allowed == nil || v.Allowed(e, m)
+	if (e.Only != "" && m.Name != e.Only) || (e.Avoid != "" && m.Name == e.Avoid) {
+		return false
+	}
+	return v.Allowed == nil || v.Allowed(e, m.Name)
+}
+
+// candidates: the views e is planned in — in a view of several clusters,
+// one of its clusters' machines each (its ranks in one of them) and then,
+// crossing clusters allowed, all of them; else this one.
+func (v queueView) candidates(e qEntry) []queueView {
+	if len(e.Clusters) == 0 {
+		return []queueView{v}
+	}
+	var cs []string
+	for _, m := range v.Machines {
+		if slices.Contains(e.Clusters, m.Cluster) && !slices.Contains(cs, m.Cluster) {
+			cs = append(cs, m.Cluster)
+		}
+	}
+	if len(cs) <= 1 {
+		return []queueView{v}
+	}
+	slices.Sort(cs)
+	out := make([]queueView, 0, len(cs)+1)
+	for _, c := range cs {
+		sub := v
+		sub.Machines = slices.DeleteFunc(slices.Clone(v.Machines), func(m qMachine) bool { return m.Cluster != c })
+		out = append(out, sub)
+	}
+	if !e.OneCluster {
+		out = append(out, v)
+	}
+	return out
 }
 
 // qWait: why a job waits, and its place.
@@ -244,6 +282,7 @@ func planQueue(v queueView) queuePlan {
 			st.ClearsAt = &t
 		}
 		plan.Starts = append(plan.Starts, st)
+		e.At = machines
 		planned = append(planned, e)
 		runs = append(runs, qRun{Key: e.Key, Job: e.Job, Machines: machines, Ask: e.Ask, Until: e.until(v.Now),
 			Preemptible: e.Preemptible, Priority: e.Priority, Started: v.Now})
@@ -261,29 +300,40 @@ func planQueue(v queueView) queuePlan {
 		if j.DevPod != nil {
 			pv = devView
 		}
+		cands := pv.candidates(j) // one cluster each first, then (crossing) all
 		limit := j.Limit
 		clears = nil
-		// where its ranks would go now, on none of exclude — one with no
-		// end, nowhere beside every reservation known: where the first in
-		// its way comes latest
-		place := func(exclude []string) []string {
-			if p := pv.choose(j, runs, v.Now, exclude); p != nil {
-				return p
+		// within its owner's quota where its ranks would go
+		quotaAt := func(at []string) bool { return v.QuotaOK == nil || pv.QuotaOK(j, planned, at) }
+		// where its ranks would go now, on none of exclude (and, quota, in
+		// a cluster whose quota it is within) — one with no end, nowhere
+		// beside every reservation known: where the first in its way comes
+		// latest
+		place := func(exclude []string, quota bool) []string {
+			for _, cv := range cands {
+				if p := cv.choose(j, runs, v.Now, exclude); p != nil && (!quota || quotaAt(p)) {
+					return p
+				}
 			}
-			if j.Limit <= 0 && j.ranks() == 1 {
+			if j.Limit <= 0 && j.ranks() == 1 && len(cands) == 1 {
 				cands, at := pv.soonCleared(j, runs)
 				cands = slices.DeleteFunc(cands, func(m string) bool { return slices.Contains(exclude, m) })
-				if len(cands) > 0 {
+				if len(cands) > 0 && (!quota || quotaAt(cands[:1])) {
 					clears = at
 					return cands[:1]
 				}
 			}
 			return nil
 		}
-		placed := place(held)
-		fits := placed != nil
-		quota := v.QuotaOK == nil || pv.QuotaOK(j, planned)
-		if !fits && !pv.everPossible(j) {
+		// room within its quota; else room only (it waits for its quota)
+		placed := place(held, true)
+		fits, quota := placed != nil, true
+		if !fits {
+			if placed = place(held, false); placed != nil {
+				fits, quota = true, false
+			}
+		}
+		if !fits && !slices.ContainsFunc(cands, func(cv queueView) bool { return cv.everPossible(j) }) {
 			// no machine it may have could ever take it (too big, its
 			// machine gone or cordoned): it waits, holding nobody up
 			wait(j, qWait{Reason: "never"})
@@ -297,7 +347,7 @@ func planQueue(v queueView) queuePlan {
 			anywhere := len(headOn) == 0 || (promised && limit > 0 && !v.Now.Add(limit).After(promise))
 			var away []string
 			if fits && quota && !anywhere {
-				away = place(append(slices.Clone(held), headOn...))
+				away = place(append(slices.Clone(held), headOn...), true)
 			}
 			switch {
 			case fits && quota && anywhere:
@@ -327,7 +377,7 @@ func planQueue(v queueView) queuePlan {
 			// for itself, and is not the head — the next that cannot start is
 			held = append(held, j.Only)
 			w := qWait{Reason: "capacity", Detail: pv.shortfall(j, runs)}
-			if t, _, ok := pv.earliest(j, runs); ok {
+			if t, _, ok := earliestIn(cands, j, runs); ok {
 				w.Expected = &t
 			}
 			wait(j, w)
@@ -338,7 +388,11 @@ func planQueue(v queueView) queuePlan {
 		// it: it may not start this time either
 		victims, on := []qRun(nil), []string(nil)
 		if !j.NoVictims {
-			victims, on = pv.victimsFor(j, runs)
+			for _, cv := range cands { // the fewest stopped, among the views it may take
+				if vs, o := cv.victimsFor(j, runs); len(vs) > 0 && (victims == nil || len(vs) < len(victims)) {
+					victims, on = vs, o
+				}
+			}
 		}
 		if len(victims) > 0 {
 			ids := make([]string, 0, len(victims))
@@ -352,13 +406,13 @@ func planQueue(v queueView) queuePlan {
 			continue
 		}
 		w := qWait{Reason: "capacity", Detail: pv.shortfall(j, runs)}
-		if t, on, ok := pv.earliest(j, runs); ok {
+		if t, on, ok := earliestIn(cands, j, runs); ok {
 			promise, promised, headOn = t, true, on
 			w.Expected = &t
 		} else {
 			// no time in sight (what is in its way has no end): it holds
 			// the machines nearest to taking it all the same
-			headOn = pv.nearest(j, runs)
+			headOn = cands[0].nearest(j, runs)
 		}
 		wait(j, w)
 	}
@@ -380,7 +434,7 @@ func (v queueView) choose(e qEntry, runs []qRun, at time.Time, exclude []string)
 	per := e.perMachine()
 	var cs []cand
 	for _, m := range v.Machines {
-		if !v.mayHave(e, m.Name) || slices.Contains(exclude, m.Name) {
+		if !v.mayHave(e, m) || slices.Contains(exclude, m.Name) {
 			continue
 		}
 		f := freeFor(m, runs, at, v.window(e))
@@ -499,7 +553,7 @@ func (v queueView) victimsFor(j qEntry, runs []qRun) ([]qRun, []string) {
 	}
 	var opts []option
 	for _, m := range v.Machines {
-		if !v.mayHave(j, m.Name) {
+		if !v.mayHave(j, m) {
 			continue
 		}
 		want := per
@@ -655,7 +709,7 @@ func (v queueView) packedVictims(j qEntry, runs []qRun) ([]qRun, []string) {
 	var ms []*machine
 	var total int64
 	for _, m := range v.Machines {
-		if !v.mayHave(j, m.Name) {
+		if !v.mayHave(j, m) {
 			continue
 		}
 		steps := v.victimSteps(j, m, runs, limit)
@@ -725,7 +779,7 @@ func (v queueView) shortfall(j qEntry, runs []qRun) map[string]string {
 	var free amount
 	var fit int64
 	for _, m := range v.Machines {
-		if !v.mayHave(j, m.Name) {
+		if !v.mayHave(j, m) {
 			continue
 		}
 		f := freeFor(m, runs, v.Now, v.window(j))
@@ -760,7 +814,7 @@ func (v queueView) soonCleared(e qEntry, runs []qRun) ([]string, map[string]time
 	}
 	var cs []cand
 	for _, m := range v.Machines {
-		if !v.mayHave(e, m.Name) {
+		if !v.mayHave(e, m) {
 			continue
 		}
 		now := freeFor(m, runs, v.Now, time.Millisecond)
@@ -815,7 +869,7 @@ func (v queueView) nearest(e qEntry, runs []qRun) []string {
 		if per > 0 {
 			hold = min(hold, per)
 		}
-		if !v.mayHave(e, m.Name) || hold == 0 || (e.Nodes > 0 && hold < per) {
+		if !v.mayHave(e, m) || hold == 0 || (e.Nodes > 0 && hold < per) {
 			continue
 		}
 		free := freeFor(m, runs, v.Now, v.window(e)).clamped()
@@ -849,7 +903,7 @@ func (v queueView) everPossible(e qEntry) bool {
 	per := e.perMachine()
 	var machines, ranks int64
 	for _, m := range v.Machines {
-		if !v.mayHave(e, m.Name) {
+		if !v.mayHave(e, m) {
 			continue
 		}
 		n := slots(m.Cap, e.Ask)
@@ -865,4 +919,18 @@ func (v queueView) everPossible(e qEntry) bool {
 		return machines >= int64(e.Nodes)
 	}
 	return ranks >= int64(e.Tasks)
+}
+
+// earliestIn: the earliest of the views' earliest times e would fit, and
+// where.
+func earliestIn(views []queueView, e qEntry, runs []qRun) (time.Time, []string, bool) {
+	var at time.Time
+	var on []string
+	found := false
+	for _, v := range views {
+		if t, o, ok := v.earliest(e, runs); ok && (!found || t.Before(at)) {
+			at, on, found = t, o, true
+		}
+	}
+	return at, on, found
 }

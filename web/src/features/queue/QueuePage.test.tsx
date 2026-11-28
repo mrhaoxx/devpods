@@ -275,4 +275,36 @@ describe("QueuePage", () => {
     const sent = JSON.parse(calls.filter((c) => c.method === "POST" && c.url.pathname === "/api/clusters/b/jobs" && !JSON.parse(c.body ?? "{}").dryRun)[0].body!);
     expect(sent.gpuModel).toBeUndefined();
   });
+  it("submits to a partition, across clusters with the host network; a waiting partition job shows its partition", async () => {
+    const free = (cluster: string, model: string) => ({ cluster, gpu: 4, cpu: 100, maxGPU: 4, machines: 1, models: [{ model, gpu: 4, total: 4, machines: 1 }] });
+    const limits = { maxPriority: 0, unlimitedPriority: false, defaultTimeLimitSeconds: 86400, maxTimeLimitSeconds: 259200 };
+    const calls = stubFetch({
+      "/api/jobs": { items: [{ ...jobs[1], id: "pq1", partition: "gpu" }] },
+      "/api/clusters": { items: [{ name: "a", capabilities: ["jobs"] }, { name: "b", capabilities: ["jobs"] }] },
+      "/api/partitions": { items: [{ name: "gpu", clusters: ["a", "b"] }] },
+      "/api/jobs/free": { items: [free("a", "NVIDIA-A100-80GB-PCIe"), free("b", "NVIDIA-GeForce-RTX-4090")] },
+      "/api/clusters/a/jobs/limits": limits,
+      "/api/devpods": { items: [{ metadata: { name: "u-a" }, cluster: "a", spec: { owner: "u", running: true }, status: {} }] },
+      "/api/configs": { items: [] },
+      "POST /api/clusters/a/jobs": (_u: URL, init?: RequestInit) => (JSON.parse(String(init?.body)).dryRun ? { position: 1, reason: "capacity", cpus: 24 } : { id: "new05", phase: "Queued" }),
+    });
+    page();
+    expect(await screen.findByText("分区 gpu")).toBeTruthy();
+    fireEvent.click(await screen.findByRole("button", { name: "提交任务…" }));
+    const dialog = within(await screen.findByRole("dialog"));
+    await dialog.findByRole("option", { name: /DevPod：u-a/ });
+    fireEvent.change(dialog.getByLabelText("来自"), { target: { value: "devpod:a/u-a" } });
+    fireEvent.change(dialog.getByLabelText("命令"), { target: { value: "true" } });
+    await dialog.findByRole("option", { name: /分区 gpu/ });
+    fireEvent.change(dialog.getByLabelText("运行在"), { target: { value: "gpu" } });
+    // the partition's clusters' models
+    await dialog.findByRole("option", { name: /NVIDIA-GeForce-RTX-4090/ });
+    expect(dialog.getByRole("option", { name: /NVIDIA-A100-80GB-PCIe/ })).toBeTruthy();
+    fireEvent.click(dialog.getByLabelText(/允许跨集群/));
+    expect((dialog.getByLabelText(/^使用主机网络/) as HTMLInputElement).checked).toBe(true);
+    fireEvent.click(dialog.getByRole("button", { name: "提交" }));
+    await waitFor(() => expect(calls.some((c) => c.method === "POST" && c.url.pathname === "/api/clusters/a/jobs" && !JSON.parse(c.body ?? "{}").dryRun)).toBe(true));
+    const sent = JSON.parse(calls.filter((c) => c.method === "POST" && !JSON.parse(c.body ?? "{}").dryRun)[0].body!);
+    expect(sent).toMatchObject({ partition: "gpu", allowCrossCluster: true, privileges: { hostNetwork: true } });
+  });
 });

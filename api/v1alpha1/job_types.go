@@ -46,10 +46,23 @@ type JobSource struct {
 // it in its own cluster and runs it in Cluster as run-to-completion
 // DevPods (one per rank).
 type JobSpec struct {
-	// Cluster: where it runs ("" in a console of one cluster).
+	// Cluster: where it runs ("" in a console of one cluster; and for a
+	// job of a partition, which runs where its start finds room —
+	// status.cluster).
 	//
 	// +optional
 	Cluster string `json:"cluster,omitempty"`
+	// Partition: the partition (clusters) it was submitted to: it starts
+	// in whichever of them has room first.
+	//
+	// +optional
+	// +kubebuilder:validation:MaxLength=63
+	Partition string `json:"partition,omitempty"`
+	// AllowCrossCluster: its ranks may span the partition's clusters, when
+	// no one of them can take it (its ranks on the host network).
+	//
+	// +optional
+	AllowCrossCluster bool `json:"allowCrossCluster,omitempty"`
 	// +kubebuilder:validation:MinLength=1
 	Owner string `json:"owner"`
 	// Title: what it is called, as its owner says.
@@ -150,9 +163,13 @@ type JobSpec struct {
 
 // JobRank is one rank of a job that has been started.
 type JobRank struct {
-	Rank   int32  `json:"rank"`
-	Node   string `json:"node,omitempty"`
-	DevPod string `json:"devpod,omitempty"`
+	Rank int32  `json:"rank"`
+	Node string `json:"node,omitempty"`
+	// Cluster: its cluster, of a job spanning clusters ("": the job's).
+	//
+	// +optional
+	Cluster string `json:"cluster,omitempty"`
+	DevPod  string `json:"devpod,omitempty"`
 	// Phase: its DevPod's.
 	//
 	// +optional
@@ -169,6 +186,11 @@ type JobRank struct {
 type JobStatus struct {
 	// +optional
 	Phase JobPhase `json:"phase,omitempty"`
+	// Cluster: where its start runs, of a job of a partition (rank 0's,
+	// for one spanning clusters); cleared when it waits again.
+	//
+	// +optional
+	Cluster string `json:"cluster,omitempty"`
 	// Reason: why it waits (capacity, behind, quota, preempting) or how
 	// it ended; Detail the numbers and names that go with it.
 	//

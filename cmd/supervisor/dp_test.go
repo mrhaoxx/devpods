@@ -12,6 +12,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -71,6 +72,15 @@ func TestDPArgvAndFiles(t *testing.T) {
 	}
 	if argv, files, err := dpArgs("squeue", []string{"--me"}, "/w", read); err != nil || !reflect.DeepEqual(argv, []string{"squeue", "--me"}) || len(files) != 0 {
 		t.Fatalf("squeue: %v %v %v", argv, files, err)
+	}
+	if _, files, err := dpArgs("sbatch", []string{"-p", "gpu", "--allow-cross-cluster", "train.sh"}, "/w", read); err != nil || len(files) != 1 {
+		t.Fatalf("sbatch --allow-cross-cluster: %v %v", files, err)
+	}
+	if !slices.Contains(dpNames, "sinfo") {
+		t.Fatalf("dp does not answer as sinfo: %v", dpNames)
+	}
+	if argv, _, err := dpArgs("sinfo", nil, "/w", read); err != nil || !reflect.DeepEqual(argv, []string{"sinfo"}) {
+		t.Fatalf("sinfo: %v %v", argv, err)
 	}
 	if _, _, err := dpArgs("sbatch", []string{"missing.sh"}, "/w", read); err == nil {
 		t.Fatal("a script that cannot be read is sent")

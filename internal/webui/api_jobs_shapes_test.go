@@ -12,6 +12,7 @@ import (
 
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/resource"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/util/retry"
 
@@ -168,4 +169,43 @@ func TestSubmitGPUModel(t *testing.T) {
 		t.Fatalf("a model with no cards asked: %d %+v", code, v)
 	}
 	_ = devpodv1alpha1.ReservableNodeLabel
+}
+
+// A job of a partition: one there is no such partition is refused; one
+// whose clusters are all away cannot be had, saying why per cluster;
+// crossing clusters needs a partition and the host network.
+func TestSubmitToPartition(t *testing.T) {
+	p := jobRig(t, "jt", "jt-alice")
+	ctx := context.Background()
+	c := &devpodv1alpha1.Cluster{ObjectMeta: metav1.ObjectMeta{Name: "jt-far"}, Spec: devpodv1alpha1.ClusterSpec{Partitions: []string{"jtgpu"}}}
+	if err := k8sClient.Create(ctx, c); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = k8sClient.Delete(ctx, c) })
+	waitFor(t, func() bool {
+		var got devpodv1alpha1.Cluster
+		return k8sClient.Get(ctx, types.NamespacedName{Name: "jt-far"}, &got) == nil && len(got.Spec.Partitions) == 1
+	})
+	alice := p.as("jt-alice")
+	body := func(extra map[string]any) map[string]any {
+		b := map[string]any{"from": map[string]any{"devpod": "jt-alice-dev1"}, "nodes": 1, "gpus": 1, "cpus": 4, "command": "true"}
+		for k, v := range extra {
+			b[k] = v
+		}
+		return b
+	}
+	for name, c := range map[string]struct {
+		extra map[string]any
+		code  int
+		says  string
+	}{
+		"no such partition":      {map[string]any{"partition": "nope"}, http.StatusBadRequest, "no partition"},
+		"its clusters away":      {map[string]any{"partition": "jtgpu"}, http.StatusConflict, "jt-far: away"},
+		"crossing, no partition": {map[string]any{"allowCrossCluster": true}, http.StatusBadRequest, "partition"},
+		"crossing, no host net":  {map[string]any{"partition": "jtgpu", "allowCrossCluster": true}, http.StatusBadRequest, "host network"},
+	} {
+		if code, v := submitJob(t, p.s, alice, body(c.extra)); code != c.code || !strings.Contains(v.Message, c.says) {
+			t.Errorf("%s: %d %q", name, code, v.Message)
+		}
+	}
 }

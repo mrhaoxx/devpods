@@ -59,6 +59,7 @@ export function JobPage() {
   if (!j) return <EmptyState title="加载中…" />;
   const ended = jobEnded(j);
   const running = j.phase === "Running" || j.phase === "Starting";
+  const spans = (j.ranks ?? []).some((r) => !!r.cluster); // across clusters: each rank says its own
   const meta: [string, string][] = [
     ["规模", sizeText(j) + (j.gpus > 0 ? ` · 每台 ${j.cpus} 核` : "")],
     ["优先级", `${j.priority}${j.preemptible ? " · ⚡ 可被抢占" : ""}`],
@@ -79,6 +80,11 @@ export function JobPage() {
       <header className="flex flex-wrap items-center gap-2">
         <h2 className="mono text-base font-semibold">{`${j.id}${j.title ? ` · ${j.title}` : ""}`}</h2>
         {j.cluster && <span className="rounded border border-line px-1.5 text-[11px] text-muted">{j.cluster}</span>}
+        {j.partition && (
+          <span className="rounded border border-line px-1.5 text-[11px] text-muted" title="提交到分区：去其中先有空位的集群">
+            {`分区 ${j.partition}${j.allowCrossCluster ? "（可跨集群）" : ""}`}
+          </span>
+        )}
         <span className="text-xs">{stateText(j, now)}</span>
         <span className="flex-1" />
         {j.canManage && !ended && (
@@ -145,6 +151,7 @@ export function JobPage() {
               <thead className="text-left text-muted">
                 <tr>
                   <th className="px-3 py-1.5 font-normal">序号</th>
+                  {spans && <th className="px-3 py-1.5 font-normal">集群</th>}
                   <th className="px-3 py-1.5 font-normal">机器</th>
                   <th className="px-3 py-1.5 font-normal">DevPod</th>
                   <th className="px-3 py-1.5 font-normal">状态</th>
@@ -155,13 +162,15 @@ export function JobPage() {
               <tbody>
                 {j.ranks!.map((r) => {
                   const up = running && r.phase !== "Succeeded" && r.phase !== "Failed";
+                  const where = r.cluster ?? j.cluster ?? cluster; // a job across clusters: the rank's own
                   return (
                     <tr key={r.rank} className="border-t border-line">
                       <td className="px-3 py-1.5">{r.rank}</td>
+                      {spans && <td className="mono px-3 py-1.5">{r.cluster ?? "—"}</td>}
                       <td className="mono px-3 py-1.5">{r.node ?? "—"}</td>
                       <td className="mono px-3 py-1.5">
                         {r.devpod && up && j.canManage ? (
-                          <Link to={`/devpods/${clusterSeg(j.cluster ?? cluster)}/${r.devpod}`} className="text-accent hover:underline">
+                          <Link to={`/devpods/${clusterSeg(where)}/${r.devpod}`} className="text-accent hover:underline">
                             {r.devpod}
                           </Link>
                         ) : (
@@ -172,7 +181,7 @@ export function JobPage() {
                       <td className="mono px-3 py-1.5">{r.exitCode ?? "—"}</td>
                       <td className="px-3 py-1.5 text-right">
                         {up && j.canManage && r.devpod && me && (
-                          <Button onClick={() => void copyText(sshCommand(me, j.owner, r.devpod!, j.cluster ?? cluster))} title={sshCommand(me, j.owner, r.devpod, j.cluster ?? cluster)}>
+                          <Button onClick={() => void copyText(sshCommand(me, j.owner, r.devpod!, where))} title={sshCommand(me, j.owner, r.devpod, where)}>
                             复制 SSH
                           </Button>
                         )}

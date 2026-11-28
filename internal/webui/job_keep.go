@@ -62,7 +62,7 @@ func jobRowOf(j *devpodv1alpha1.Job) (store.JobRow, error) {
 	if j.Status.FinishedAt != nil {
 		finished = j.Status.FinishedAt.UTC()
 	}
-	return store.JobRow{ID: j.Name, UID: string(j.UID), Cluster: j.Spec.Cluster, Owner: j.Spec.Owner, Title: j.Spec.Title,
+	return store.JobRow{ID: j.Name, UID: string(j.UID), Cluster: jobCluster(j), Owner: j.Spec.Owner, Title: j.Spec.Title,
 		Phase: string(j.Status.Phase), SubmittedAt: j.CreationTimestamp.UTC(), FinishedAt: finished, Spec: string(spec), Status: string(status)}, nil
 }
 

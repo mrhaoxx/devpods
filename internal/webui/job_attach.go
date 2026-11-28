@@ -91,7 +91,7 @@ func (s *Server) attachRank(w http.ResponseWriter, r *http.Request, j *devpodv1a
 		return
 	}
 	ctx := r.Context()
-	cc := s.clientsOf(j.Spec.Cluster)
+	cc := s.clientsOf(rankCluster(j, int32(rank)))
 	if cc == nil {
 		http.Error(w, "the job's cluster is away", http.StatusServiceUnavailable)
 		return
@@ -106,7 +106,7 @@ func (s *Server) attachRank(w http.ResponseWriter, r *http.Request, j *devpodv1a
 		return
 	}
 	tty := j.Spec.Attach == "tty" && rank == 0
-	kc, err := s.PodAttach(ctx, j.Spec.Cluster, s.NS, pod.Name, container, tty)
+	kc, err := s.PodAttach(ctx, rankCluster(j, int32(rank)), s.NS, pod.Name, container, tty)
 	if err != nil {
 		slog.Warn("job_attach", "job", j.Name, "rank", rank, "err", err)
 		http.Error(w, "attaching to the rank failed: "+err.Error(), http.StatusBadGateway)

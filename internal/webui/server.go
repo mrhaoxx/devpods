@@ -165,6 +165,7 @@ func (s *Server) Routes() http.Handler {
 	mux.HandleFunc("GET /api/admin/clusters", s.handleAdminClusters)
 	mux.HandleFunc("POST /api/admin/clusters", s.handleCreateCluster)
 	mux.HandleFunc("PATCH /api/admin/clusters/{name}", s.handlePatchCluster)
+	mux.HandleFunc("GET /api/partitions", s.handlePartitions)
 	mux.HandleFunc("DELETE /api/admin/clusters/{name}", s.handleDeleteCluster)
 	mux.HandleFunc("POST /api/admin/clusters/{name}/token", s.handleClusterToken)
 	mux.HandleFunc("GET /api/gateways", s.handleGateways)

@@ -33,7 +33,7 @@ import (
 const dpTokenPath = "/etc/devpod/dp-token"
 
 // dpNames: the names the supervisor answers as dp.
-var dpNames = []string{"dp", "srun", "sbatch", "squeue", "scancel"}
+var dpNames = []string{"dp", "srun", "sbatch", "squeue", "scancel", "sinfo"}
 
 // sbatchValueFlags: sbatch's flags that take the next word as their value
 // (so it is not the script).
@@ -43,7 +43,7 @@ var sbatchValueFlags = map[string]bool{"-N": true, "-n": true, "-t": true, "-J":
 	"--ntasks-per-node": true, "--gpus-per-task": true, "--gres": true}
 
 // sbatchBoolFlags: sbatch's flags that take no value.
-var sbatchBoolFlags = map[string]bool{"--preemptible": true}
+var sbatchBoolFlags = map[string]bool{"--preemptible": true, "--allow-cross-cluster": true}
 
 // dpMaxFile bounds a script dp sends.
 const dpMaxFile = 1 << 20

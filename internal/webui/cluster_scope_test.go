@@ -48,6 +48,13 @@ type world struct {
 
 func setupWorld(t *testing.T) *world {
 	t.Helper()
+	return setupWorldWith(t, nil)
+}
+
+// setupWorldWith is setupWorld whose agents say info about their cluster
+// (nil: their name alone).
+func setupWorldWith(t *testing.T, info func(cluster string) agent.Info) *world {
+	t.Helper()
 	setupSuite(t)
 	envB := &envtest.Environment{CRDDirectoryPaths: []string{filepath.Join("..", "..", "config", "crd", "bases")}, ErrorIfCRDPathMissing: true}
 	cfgB, err := envB.Start()
@@ -81,7 +88,11 @@ func setupWorld(t *testing.T) *world {
 	w.h = w.s.Routes()
 
 	run := func(name string, id *agent.Identity, api *rest.Config) context.CancelFunc {
-		a, err := agent.New(agent.Options{Cluster: name, Identity: id, API: api})
+		o := agent.Options{Cluster: name, Identity: id, API: api}
+		if info != nil {
+			o.Info, o.InfoInterval = func(context.Context) agent.Info { return info(name) }, 50*time.Millisecond
+		}
+		a, err := agent.New(o)
 		if err != nil {
 			t.Fatal(err)
 		}

@@ -136,6 +136,12 @@ func TestHandleDPOriginCommands(t *testing.T) {
 	if exitOf(frames) != 2 || !strings.Contains(said(frames, "e"), "not available from inside a DevPod") {
 		t.Fatalf("delete: %v", frames)
 	}
+	// what -p can name, as Slurm's sinfo: read only, there too
+	for _, cmd := range []string{"sinfo", "partitions"} {
+		if _, frames := dpCall(t, s, uids["dpa"], wire.DPToken(s.IngestKey, uids["dpa"]), "", cmd); strings.Contains(said(frames, "e"), "not available from inside a DevPod") {
+			t.Fatalf("%s: %v", cmd, frames)
+		}
+	}
 }
 
 // dp is bound to the DevPod's owner and never carries admin rights, the

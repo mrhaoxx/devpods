@@ -5,7 +5,7 @@ import { useEffect, useMemo, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useNavigate } from "react-router-dom";
 import * as Dialog from "@radix-ui/react-dialog";
-import { ApiFailure, jobLimits, jobsFree, listDevPods, submitJob, type JobEstimate, type JobRequest } from "../../data/api";
+import { ApiFailure, jobLimits, jobsFree, listDevPods, listPartitions, submitJob, type JobEstimate, type JobRequest, type ModelFree } from "../../data/api";
 import { clusterSeg, keyOf } from "../../data/cluster";
 import { useClusterList } from "../../data/clusterFilter";
 import { listConfigs } from "../configs/api";
@@ -51,6 +51,8 @@ export function SubmitDialog({ onClose }: { onClose(): void }) {
   const [preemptible, setPreemptible] = useState(false);
   const [requeue, setRequeue] = useState(true);
   const [hostNetwork, setHostNetwork] = useState(false);
+  const [partition, setPartition] = useState(""); // "": the cluster it is made in
+  const [cross, setCross] = useState(false);
   const [privileged, setPrivileged] = useState(false);
   const [error, setError] = useState("");
 
@@ -62,10 +64,25 @@ export function SubmitDialog({ onClose }: { onClose(): void }) {
   const cluster = kind === "devpod" ? source?.cluster : configCluster || (jobClusters.length === 1 ? jobClusters[0].name : undefined);
 
   const limits = useQuery({ queryKey: ["job-limits", cluster ?? ""], queryFn: () => jobLimits(cluster) });
-  // the GPU models its cluster has (the queue's free cards say them)
+  // the partitions it may go to instead: it starts in whichever of their clusters has room
+  const partitionList = useQuery({ queryKey: ["partitions"], queryFn: listPartitions }).data?.items ?? [];
+  const chosen = partitionList.find((pt) => pt.name === partition);
+  const crossing = !!chosen && cross;
+  // the GPU models where it may run (the queue's free cards say them): its
+  // cluster's, or all its partition's clusters' together
   const free = useQuery({ queryKey: ["jobs-free"], queryFn: jobsFree });
   const freeItems = free.data?.items ?? [];
-  const models = (freeItems.length === 1 ? freeItems[0] : freeItems.find((f) => f.cluster === cluster))?.models ?? [];
+  const models = useMemo((): ModelFree[] => {
+    if (!chosen) return (freeItems.length === 1 ? freeItems[0] : freeItems.find((f) => f.cluster === cluster))?.models ?? [];
+    const by = new Map<string, ModelFree>();
+    for (const f of freeItems.filter((f) => f.cluster && chosen.clusters.includes(f.cluster))) {
+      for (const m of f.models ?? []) {
+        const was = by.get(m.model);
+        by.set(m.model, was ? { ...was, gpu: was.gpu + m.gpu, total: was.total + m.total, machines: was.machines + m.machines } : m);
+      }
+    }
+    return [...by.values()];
+  }, [chosen, freeItems, cluster]);
   // a model chosen is the job's only while its cluster has it (another source, another cluster: none)
   const chosenModel = models.some((m) => m.model === model) ? model : "";
   const lim = limits.data;
@@ -105,7 +122,9 @@ export function SubmitDialog({ onClose }: { onClose(): void }) {
                         ? "优先级超出上限"
                         : kind === "config" && jobClusters.length > 1 && !configCluster
                           ? "选择集群"
-                          : "";
+                          : crossing && !hostNetwork
+                            ? "跨集群需要使用主机网络（高级）"
+                            : "";
 
   const body = useMemo((): JobRequest | undefined => {
     if (!from) return undefined;
@@ -125,8 +144,10 @@ export function SubmitDialog({ onClose }: { onClose(): void }) {
     if (hostNetwork || privileged) b.privileges = { ...(hostNetwork ? { hostNetwork: true } : {}), ...(privileged ? { privileged: true } : {}) };
     if (workdir.trim()) b.workdir = workdir.trim();
     if (title.trim()) b.title = title.trim();
+    if (chosen) b.partition = chosen.name;
+    if (crossing) b.allowCrossCluster = true;
     return b;
-  }, [from, kind, source, ref, vars, command, n, k, g, chosenModel, c, h, p, preemptible, requeue, hostNetwork, privileged, workdir, title]);
+  }, [from, kind, source, ref, vars, command, n, k, g, chosenModel, c, h, p, preemptible, requeue, hostNetwork, privileged, workdir, title, chosen, crossing]);
 
   // where it would stand: asked again a moment after the form settles
   const [estimate, setEstimate] = useState<JobEstimate | undefined>();
@@ -213,6 +234,35 @@ export function SubmitDialog({ onClose }: { onClose(): void }) {
                   ))}
                 </Select>
               </Field>
+            )}
+            {partitionList.length > 0 && (
+              <Field label="运行在" hint="分区是一组集群：任务会去其中先有空位的集群">
+                <Select aria-label="运行在" value={partition} onChange={(e) => setPartition(e.target.value)}>
+                  <option value="">{cluster ? `所在集群（${cluster}）` : "所在集群"}</option>
+                  {partitionList.map((pt) => (
+                    <option key={pt.name} value={pt.name}>
+                      {`分区 ${pt.name}（${pt.clusters.join("、")}）`}
+                    </option>
+                  ))}
+                </Select>
+              </Field>
+            )}
+            {chosen && (
+              <label className="flex items-start gap-2 text-xs">
+                <input
+                  type="checkbox"
+                  className="mt-0.5"
+                  checked={cross}
+                  onChange={(e) => {
+                    setCross(e.target.checked);
+                    if (e.target.checked) setHostNetwork(true);
+                  }}
+                />
+                <span>
+                  允许跨集群
+                  <span className="block text-[11px] text-faint">没有一个集群放得下时，各台可以分在分区里的不同集群；需要使用主机网络（会一并勾选）。</span>
+                </span>
+              </label>
             )}
             {kind === "config" && (
               <Field label="变量（选填）" hint="每行一个 KEY=值">

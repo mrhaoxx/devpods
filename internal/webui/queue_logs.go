@@ -52,7 +52,7 @@ func (s *Server) keepAndStop(ctx context.Context, cc *clusters.ClusterClients, j
 			wg.Add(1)
 			go func() { // opened together: stopping waits for the slowest only
 				defer wg.Done()
-				rc, err := podLogs(ctx, j.Spec.Cluster, s.NS, rankName(j.Spec.Owner, j.Name, r), rankContainer(j), true)
+				rc, err := podLogs(ctx, rankCluster(j, r), s.NS, rankName(j.Spec.Owner, j.Name, r), rankContainer(j), true)
 				if err != nil {
 					slog.Info("queue_logs", "job", j.Name, "rank", r, "err", err)
 					return
@@ -106,13 +106,13 @@ func (s *Server) handleJobLogs(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		if n < int(j.Status.Attempts) || (n == int(j.Status.Attempts) && j.Status.Phase == devpodv1alpha1.JobQueued) {
-			s.keptLog(w, r, store.JobAttemptLogKey(j.Spec.Cluster, j.Name, int32(n), int32(rank)))
+			s.keptLog(w, r, store.JobAttemptLogKey(logCluster(j), j.Name, int32(n), int32(rank)))
 			return
 		}
 	}
 	follow := r.URL.Query().Get("follow") == "1"
 	if !jobEnded(j.Status.Phase) && s.PodLogs != nil {
-		rc, err := s.PodLogs(r.Context(), j.Spec.Cluster, s.NS, rankName(j.Spec.Owner, j.Name, int32(rank)), rankContainer(j), follow)
+		rc, err := s.PodLogs(r.Context(), rankCluster(j, int32(rank)), s.NS, rankName(j.Spec.Owner, j.Name, int32(rank)), rankContainer(j), follow)
 		if err == nil {
 			defer func() { _ = rc.Close() }()
 			if follow {

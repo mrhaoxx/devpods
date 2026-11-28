@@ -60,6 +60,11 @@ spec:
               it in its own cluster and runs it in Cluster as run-to-completion
               DevPods (one per rank).
             properties:
+              allowCrossCluster:
+                description: |-
+                  AllowCrossCluster: its ranks may span the partition's clusters, when
+                  no one of them can take it (its ranks on the host network).
+                type: boolean
               args:
                 items:
                   type: string
@@ -88,7 +93,10 @@ spec:
                 - by
                 type: object
               cluster:
-                description: 'Cluster: where it runs ("" in a console of one cluster).'
+                description: |-
+                  Cluster: where it runs ("" in a console of one cluster; and for a
+                  job of a partition, which runs where its start finds room —
+                  status.cluster).
                 type: string
               command:
                 description: |-
@@ -250,6 +258,12 @@ spec:
                 type: integer
               owner:
                 minLength: 1
+                type: string
+              partition:
+                description: |-
+                  Partition: the partition (clusters) it was submitted to: it starts
+                  in whichever of them has room first.
+                maxLength: 63
                 type: string
               preemptible:
                 description: |-
@@ -8370,6 +8384,11 @@ spec:
               attempts:
                 format: int32
                 type: integer
+              cluster:
+                description: |-
+                  Cluster: where its start runs, of a job of a partition (rank 0's,
+                  for one spanning clusters); cleared when it waits again.
+                type: string
               detail:
                 additionalProperties:
                   type: string
@@ -8418,6 +8437,10 @@ spec:
                 items:
                   description: JobRank is one rank of a job that has been started.
                   properties:
+                    cluster:
+                      description: 'Cluster: its cluster, of a job spanning clusters
+                        ("": the job''s).'
+                      type: string
                     devpod:
                       type: string
                     exitCode:

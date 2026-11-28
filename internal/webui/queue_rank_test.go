@@ -300,3 +300,22 @@ func TestMachineFitsGPUModel(t *testing.T) {
 		t.Fatalf("a100: on the A100 %v, on the 4090 %v", machineFits(j, a100), machineFits(j, rtx))
 	}
 }
+
+// Where a job runs: its start's cluster (status), else the one it was
+// submitted to; a rank of a job spanning clusters, its own; its output is
+// kept under a name that does not change from start to start.
+func TestJobClusterOf(t *testing.T) {
+	j := testJob()
+	j.Spec.Cluster = "a"
+	if jobCluster(j) != "a" || logCluster(j) != "a" {
+		t.Fatalf("a job of a: %q %q", jobCluster(j), logCluster(j))
+	}
+	j.Spec.Cluster, j.Spec.Partition, j.Status.Cluster = "", "gpu", "b"
+	if jobCluster(j) != "b" || logCluster(j) != "partition:gpu" {
+		t.Fatalf("a partition job started in b: %q %q", jobCluster(j), logCluster(j))
+	}
+	j.Status.Ranks = []devpodv1alpha1.JobRank{{Rank: 0, Node: "n1"}, {Rank: 1, Node: "n2", Cluster: "c"}}
+	if rankCluster(j, 0) != "b" || rankCluster(j, 1) != "c" || rankCluster(j, 7) != "b" {
+		t.Fatalf("ranks: %q %q %q", rankCluster(j, 0), rankCluster(j, 1), rankCluster(j, 7))
+	}
+}

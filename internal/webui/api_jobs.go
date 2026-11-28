@@ -47,21 +47,23 @@ type JobRequest struct {
 	Command string   `json:"command"`
 	Args    []string `json:"args"`
 	// Script: a script to run instead of Command (its title is its $0).
-	Script           string                   `json:"script"`
-	Workdir          string                   `json:"workdir"`
-	From             devpodv1alpha1.JobSource `json:"from"`
-	Nodes            int32                    `json:"nodes"`
-	Tasks            int32                    `json:"tasks"`        // ranks in all (nodes 0: packed)
-	TasksPerNode     int32                    `json:"tasksPerNode"` // on each machine (packed: the most on one)
-	GPUs             int32                    `json:"gpus"`         // each rank's
-	GPUModel         string                   `json:"gpuModel"`
-	CPUs             *float64                 `json:"cpus"`
-	TimeLimitSeconds int64                    `json:"timeLimitSeconds"`
-	Priority         int32                    `json:"priority"`
-	Preemptible      bool                     `json:"preemptible"`
-	Requeue          *bool                    `json:"requeue"`
-	Privileges       *JobPrivileges           `json:"privileges"`
-	Env              map[string]string        `json:"env"`
+	Script            string                   `json:"script"`
+	Workdir           string                   `json:"workdir"`
+	From              devpodv1alpha1.JobSource `json:"from"`
+	Nodes             int32                    `json:"nodes"`
+	Tasks             int32                    `json:"tasks"`        // ranks in all (nodes 0: packed)
+	TasksPerNode      int32                    `json:"tasksPerNode"` // on each machine (packed: the most on one)
+	GPUs              int32                    `json:"gpus"`         // each rank's
+	GPUModel          string                   `json:"gpuModel"`
+	Partition         string                   `json:"partition"`         // a partition (its clusters) rather than the request's cluster
+	AllowCrossCluster bool                     `json:"allowCrossCluster"` // its ranks may span the partition's clusters (host network)
+	CPUs              *float64                 `json:"cpus"`
+	TimeLimitSeconds  int64                    `json:"timeLimitSeconds"`
+	Priority          int32                    `json:"priority"`
+	Preemptible       bool                     `json:"preemptible"`
+	Requeue           *bool                    `json:"requeue"`
+	Privileges        *JobPrivileges           `json:"privileges"`
+	Env               map[string]string        `json:"env"`
 	// Attach: its submitter attaches to its ranks (stdin, or tty: rank 0
 	// on a terminal); they wait for the attach to start (job_attach.go)
 	Attach string `json:"attach"`
@@ -80,7 +82,9 @@ type JobPrivileges struct {
 // jobView is a job as the API shows it; what it runs only to its owner
 // and admins.
 type jobView struct {
-	Cluster          string                  `json:"cluster,omitempty"`
+	Cluster          string                  `json:"cluster,omitempty"` // where it runs
+	Partition        string                  `json:"partition,omitempty"`
+	CrossCluster     bool                    `json:"allowCrossCluster,omitempty"`
 	ID               string                  `json:"id"`
 	Title            string                  `json:"title,omitempty"`
 	Owner            string                  `json:"owner"`
@@ -132,7 +136,7 @@ func viewOfJob(j *devpodv1alpha1.Job, me string, admin bool) jobView {
 		TimeLimitSeconds: int64(j.Spec.TimeLimit.Duration / time.Second), Priority: j.Spec.Priority, Preemptible: j.Spec.Preemptible,
 		Requeue: j.Spec.Requeues(), Held: j.Spec.Held, Mine: j.Spec.Owner == me, Submitted: j.CreationTimestamp.Time.UTC(), ExpectedStart: timeOf(j.Status.ExpectedStart),
 		StartedAt: timeOf(j.Status.StartedAt), FinishedAt: timeOf(j.Status.FinishedAt), Attempts: j.Status.Attempts,
-		Preemptions: j.Status.Preemptions, Ranks: j.Status.Ranks,
+		Preemptions: j.Status.Preemptions, Ranks: j.Status.Ranks, Partition: j.Spec.Partition, CrossCluster: j.Spec.AllowCrossCluster,
 	}
 	if v.Phase == "" {
 		v.Phase = devpodv1alpha1.JobQueued
@@ -497,6 +501,22 @@ func (s *Server) buildJob(ctx context.Context, sess Session, req JobRequest) (*d
 	case model != "" && req.GPUs == 0:
 		return nil, badRequest("a GPU model is for ranks that take cards (gpus)")
 	}
+	// a partition: its clusters (those the caller is shown)
+	var members []string
+	if req.Partition != "" {
+		shown := s.clusterGate(ctx, sess)
+		for _, c := range s.partitionClusters(ctx)[req.Partition] {
+			if shown(c) {
+				members = append(members, c)
+			}
+		}
+		if len(members) == 0 {
+			return nil, badRequest("no partition %q here", req.Partition)
+		}
+	}
+	if req.AllowCrossCluster && req.Partition == "" {
+		return nil, badRequest("crossing clusters is within a partition: say one (-p)")
+	}
 	limit := s.Queue.DefaultTimeLimit
 	if req.TimeLimitSeconds < 0 {
 		return nil, badRequest("the time limit must be more than 0")
@@ -505,25 +525,36 @@ func (s *Server) buildJob(ctx context.Context, sess Session, req JobRequest) (*d
 		limit = time.Duration(req.TimeLimitSeconds) * time.Second
 	}
 	cluster := s.resCluster(ctx)
-	if max := s.maxTimeLimit(ctx, cluster); limit > max {
-		return nil, badRequest("a job runs at most %s here", max)
+	judged := []string{cluster} // where its limits are judged: its cluster, or each of its partition's
+	if req.Partition != "" {
+		judged = members
+	}
+	for _, c := range judged {
+		if max := s.maxTimeLimit(ctx, c); limit > max {
+			return nil, badRequest("a job runs at most %s in %s", max, c)
+		}
 	}
 	_, groups, err := s.accessFor(ctx, sess.User)
 	if err != nil {
 		return nil, &serverErr{http.StatusInternalServerError, "INTERNAL", err.Error(), nil}
 	}
-	priorityCap, unlimited, err := s.priorityCap(ctx, sess.User, groups, cluster)
-	if err != nil {
-		return nil, &serverErr{http.StatusInternalServerError, "INTERNAL", err.Error(), nil}
-	}
-	if !unlimited && req.Priority > priorityCap {
-		return nil, &serverErr{http.StatusForbidden, "PRIORITY_TOO_HIGH", fmt.Sprintf("you may give at most priority %d here", priorityCap), map[string]any{"max": priorityCap}}
+	for _, c := range judged {
+		priorityCap, unlimited, err := s.priorityCap(ctx, sess.User, groups, c)
+		if err != nil {
+			return nil, &serverErr{http.StatusInternalServerError, "INTERNAL", err.Error(), nil}
+		}
+		if !unlimited && req.Priority > priorityCap {
+			return nil, &serverErr{http.StatusForbidden, "PRIORITY_TOO_HIGH", fmt.Sprintf("you may give at most priority %d here", priorityCap), map[string]any{"max": priorityCap}}
+		}
 	}
 	tmpl, shell, apiErr := s.resolveTemplate(ctx, sess, req.From)
 	if apiErr != nil {
 		return nil, apiErr
 	}
 	applyPrivileges(&tmpl.Spec, req.Privileges)
+	if req.AllowCrossCluster && !tmpl.Spec.HostNetwork {
+		return nil, badRequest("ranks in other clusters reach rank 0 at its machine's address: crossing clusters needs the host network (--host-network)")
+	}
 	owner := sess.User
 	// where the ranks run (whether the machines share it is the
 	// submitter's to judge: workdirWarnings says, nothing refuses)
@@ -533,78 +564,48 @@ func (s *Server) buildJob(ctx context.Context, sess Session, req JobRequest) (*d
 	if a := req.Attach; a != "" && a != "stdin" && a != "tty" {
 		return nil, badRequest("attach is stdin or tty (it is %q)", a)
 	}
-	machines, usable, err := s.jobMachines(ctx, owner, access.NeedsOf(&tmpl.Spec))
-	if err != nil {
-		return nil, &serverErr{http.StatusServiceUnavailable, "CLUSTER_UNAVAILABLE", err.Error(), nil}
-	}
-	switch {
-	case usable == 0:
-		return nil, &serverErr{http.StatusForbidden, "ACL_DENIED", "the access rules let you use none of this cluster's reservable machines (the queue's)", nil}
-	case len(machines) == 0:
-		return nil, &serverErr{http.StatusForbidden, "PRIVILEGE_DENIED", "the access rules let none of this cluster's reservable machines run these ranks (their privileges)", nil}
-	}
-	// cards: of the kind the ranks ask for (a machine of another kind is
-	// none of theirs)
-	kind := corev1.ResourceName(gpures.NVIDIA)
-	if len(tmpl.Spec.Containers) > 0 {
-		kind = gpuKindOf(&tmpl.Spec.Containers[0])
-	}
-	capFor := func(n *corev1.Node) amount {
-		c := capacityOf(n)
-		q := n.Status.Allocatable[kind]
-		c.GPU = q.Value()
-		return c
-	}
-	if model != "" {
-		var apiErr *serverErr
-		if machines, apiErr = modelMachines(machines, model, kind); apiErr != nil {
+	// where it could run: its cluster — or, of a partition, any of its
+	// clusters (each judged as one; the cores the least share among those
+	// that could hold it)
+	var cpuMilli int64
+	if req.Partition == "" {
+		m, apiErr := s.fitIn(ctx, owner, &tmpl, req, nodes, tasks, per, model, nil)
+		if apiErr != nil {
 			return nil, apiErr
 		}
-	}
-	// cores: as asked, else each machine's share for the cards, the least
-	var cpuMilli int64
-	if req.CPUs != nil {
-		cpuMilli = int64(math.Round(*req.CPUs * 1000))
+		cpuMilli = m
 	} else {
-		if req.GPUs == 0 {
-			return nil, badRequest("say how many cores (cpus) each rank takes")
+		var why []string
+		var total *fitTotal // crossing clusters: what they hold between them
+		if req.AllowCrossCluster {
+			total = &fitTotal{}
 		}
-		for _, n := range machines {
-			c := capFor(&n)
-			if c.GPU < int64(req.GPUs) {
+		for _, c := range members {
+			cctx := s.inCluster(ctx, c)
+			if cctx == nil {
+				why = append(why, c+": away")
 				continue
 			}
-			share := c.CPU * int64(req.GPUs) / c.GPU / 1000 * 1000
-			if cpuMilli == 0 || share < cpuMilli {
-				cpuMilli = share
+			if !s.takesJobs(cctx, c) {
+				why = append(why, c+": takes no jobs")
+				continue
+			}
+			m, apiErr := s.fitIn(cctx, owner, &tmpl, req, nodes, tasks, per, model, total)
+			if apiErr != nil {
+				why = append(why, c+": "+apiErr.Message)
+				continue
+			}
+			if cpuMilli == 0 || m < cpuMilli {
+				cpuMilli = m
 			}
 		}
-	}
-	ask := amount{GPU: int64(req.GPUs), CPU: cpuMilli}
-	// the machines that could ever hold its share (fixed), the ranks they
-	// could hold between them (packed): its own placement and taints let it
-	// on, with the room
-	fitMachines, fitRanks := 0, int64(0)
-	for _, n := range machines {
-		if ask.CPU <= 0 || !placementAdmits(&tmpl.Spec, &n) || !taintsTolerated(&tmpl.Spec, req.GPUs > 0, &n) {
-			continue
+		if total != nil && cpuMilli > 0 && ((nodes > 0 && total.machines < int(nodes)) || (nodes == 0 && total.ranks < int64(tasks))) {
+			why = append(why, fmt.Sprintf("between them %d machine(s), %d rank(s) could ever hold its ranks", total.machines, total.ranks))
+			cpuMilli = 0
 		}
-		k := slots(capFor(&n), ask)
-		if nodes == 0 && per > 0 {
-			k = min(k, int64(per))
+		if cpuMilli == 0 {
+			return nil, &serverErr{http.StatusConflict, "NO_MACHINE", fmt.Sprintf("no cluster of partition %s could ever hold it — %s", req.Partition, strings.Join(why, "; ")), nil}
 		}
-		if nodes > 0 && k >= int64(max(per, 1)) {
-			fitMachines++
-		}
-		fitRanks += k
-	}
-	switch {
-	case nodes > 0 && per <= 1 && fitMachines < int(nodes):
-		return nil, &serverErr{http.StatusConflict, "NO_MACHINE", fmt.Sprintf("only %d machine(s) here could ever hold one rank of %s", fitMachines, ask), map[string]any{"machines": fitMachines}}
-	case nodes > 0 && fitMachines < int(nodes):
-		return nil, &serverErr{http.StatusConflict, "NO_MACHINE", fmt.Sprintf("only %d machine(s) here could ever hold %d ranks of %s", fitMachines, per, ask), map[string]any{"machines": fitMachines}}
-	case nodes == 0 && fitRanks < int64(tasks):
-		return nil, &serverErr{http.StatusConflict, "NO_MACHINE", fmt.Sprintf("the machines here could ever hold %d ranks of %s, not %d", fitRanks, ask, tasks), map[string]any{"ranks": fitRanks}}
 	}
 	if len(rankName(owner, "xxxxx", max(tasks, nodes)-1)) > 22 {
 		return nil, badRequest("the user name is too long for job DevPod names (%s-<job>-<rank>: at most 22 characters)", owner)
@@ -625,11 +626,28 @@ func (s *Server) buildJob(ctx context.Context, sess Session, req JobRequest) (*d
 	sort.Slice(env, func(i, j int) bool { return env[i].Name < env[j].Name })
 	job := &devpodv1alpha1.Job{
 		Spec: devpodv1alpha1.JobSpec{
-			Cluster: cluster, Owner: owner, Title: title, Source: req.From, Template: tmpl, Shell: shell, Attach: req.Attach,
+			Cluster: cluster, Partition: req.Partition, AllowCrossCluster: req.AllowCrossCluster,
+			Owner: owner, Title: title, Source: req.From, Template: tmpl, Shell: shell, Attach: req.Attach,
 			Command: command, Args: req.Args, Workdir: req.Workdir, Env: env, Nodes: nodes, Tasks: tasks, TasksPerNode: per, GPUsPerNode: req.GPUs, GPUModel: model,
 			CPUsPerNode: *resource.NewMilliQuantity(cpuMilli, resource.DecimalSI), TimeLimit: metav1.Duration{Duration: limit},
 			Priority: req.Priority, Preemptible: req.Preemptible, Requeue: req.Requeue,
 		},
+	}
+	if req.Partition != "" {
+		job.Spec.Cluster = "" // where it runs is its start's (status.cluster)
+		// its owner's quota: in one of its clusters at least
+		var last *serverErr
+		for _, c := range members {
+			if cctx := s.inCluster(ctx, c); cctx != nil {
+				if last = s.jobQuota(cctx, job); last == nil {
+					return job, nil
+				}
+			}
+		}
+		if last != nil {
+			return nil, last
+		}
+		return job, nil
 	}
 	if apiErr := s.jobQuota(ctx, job); apiErr != nil {
 		return nil, apiErr
@@ -717,8 +735,67 @@ func (s *Server) jobCountErr(ctx context.Context, owner, cluster string) *server
 }
 
 // estimate: where job would stand if submitted now (a dry run) — the
-// planner run over its cluster's queue with it in.
+// planner run over its cluster's queue with it in; of a partition, over
+// each of its clusters', the soonest start said (and where).
 func (s *Server) estimate(ctx context.Context, job *devpodv1alpha1.Job) map[string]any {
+	if job.Spec.Partition == "" {
+		return s.estimateIn(ctx, job)
+	}
+	var best map[string]any
+	for _, c := range s.judgedIn(ctx, job) {
+		probe := job.DeepCopy()
+		probe.Spec.Cluster, probe.Spec.Partition = c, ""
+		e := s.estimateIn(s.inCluster(ctx, c), probe)
+		e["cluster"] = c
+		if best == nil || sooner(e, best) {
+			best = e
+		}
+	}
+	if best == nil {
+		return map[string]any{"cpus": float64(job.Spec.CPUsPerNode.MilliValue()) / 1000}
+	}
+	return best
+}
+
+// sooner: whether estimate a says a sooner start than b — at once, else
+// the earlier time said, else the nearer place in line.
+func sooner(a, b map[string]any) bool {
+	if a["startsNow"] == true || b["startsNow"] == true {
+		return a["startsNow"] == true && b["startsNow"] != true
+	}
+	ta, aok := a["expectedStart"].(time.Time)
+	tb, bok := b["expectedStart"].(time.Time)
+	if aok != bok {
+		return aok
+	}
+	if aok && !ta.Equal(tb) {
+		return ta.Before(tb)
+	}
+	pa, _ := a["position"].(int32)
+	pb, _ := b["position"].(int32)
+	return pa < pb
+}
+
+// judgedIn: the clusters j's limits are judged in — its own, or each of
+// its partition's here (none: all away).
+func (s *Server) judgedIn(ctx context.Context, j *devpodv1alpha1.Job) []string {
+	if j.Spec.Partition == "" {
+		if s.inCluster(ctx, j.Spec.Cluster) == nil {
+			return nil
+		}
+		return []string{j.Spec.Cluster}
+	}
+	var out []string
+	for _, c := range s.partitionClusters(ctx)[j.Spec.Partition] {
+		if s.inCluster(ctx, c) != nil {
+			out = append(out, c)
+		}
+	}
+	return out
+}
+
+// estimateIn: estimate in job's cluster (ctx in it).
+func (s *Server) estimateIn(ctx context.Context, job *devpodv1alpha1.Job) map[string]any {
 	out := map[string]any{"cpus": float64(job.Spec.CPUsPerNode.MilliValue()) / 1000}
 	var all devpodv1alpha1.JobList
 	if err := s.Reader.List(ctx, &all); err != nil {
@@ -728,9 +805,12 @@ func (s *Server) estimate(ctx context.Context, job *devpodv1alpha1.Job) map[stri
 	for i := range all.Items {
 		o := &all.Items[i]
 		switch {
-		case o.Spec.Cluster != job.Spec.Cluster || o.DeletionTimestamp != nil || jobEnded(o.Status.Phase):
+		case o.DeletionTimestamp != nil || jobEnded(o.Status.Phase):
 		case o.Status.Phase == devpodv1alpha1.JobStarting || o.Status.Phase == devpodv1alpha1.JobRunning:
-			active = append(active, o)
+			if jobIn(o, job.Spec.Cluster) {
+				active = append(active, o)
+			}
+		case jobCluster(o) != job.Spec.Cluster:
 		case o.Spec.Held: // out of the order while held
 		default:
 			queued = append(queued, o)
@@ -797,19 +877,27 @@ func (s *Server) handleListJobs(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	shown := s.clusterGate(r.Context(), sess)
+	partitions := s.partitionClusters(r.Context())
 	items := []jobView{}
+	listed := map[string]bool{}
 	for _, cc := range s.ks(r) {
 		cluster := s.resCluster(s.in(r.Context(), cc))
 		for i := range all.Items {
 			j := &all.Items[i]
-			if j.Spec.Cluster != cluster || j.DeletionTimestamp != nil {
+			// where it runs; of a partition, not started: in the first of its
+			// clusters listed
+			unplaced := jobCluster(j) == "" && j.Spec.Partition != ""
+			if (jobCluster(j) != cluster && (!unplaced || !slices.Contains(partitions[j.Spec.Partition], cluster))) || listed[j.Name] || j.DeletionTimestamp != nil {
 				continue
 			}
 			v := viewOfJob(j, sess.User, sess.Admin)
 			if (mine && !v.Mine) || (!v.CanManage && !shown(cc.Name)) || jobEnded(v.Phase) != ended {
 				continue
 			}
-			v.Cluster = s.clusterLabel(cc)
+			if !unplaced {
+				v.Cluster = s.clusterLabel(cc)
+			}
+			listed[j.Name] = true
 			items = append(items, v)
 		}
 	}
@@ -848,10 +936,10 @@ func (s *Server) handleListJobs(w http.ResponseWriter, r *http.Request) {
 				continue
 			}
 			v := viewOfJob(j, sess.User, sess.Admin)
-			if (mine && !v.Mine) || (!v.CanManage && !shown(j.Spec.Cluster)) {
+			if (mine && !v.Mine) || (!v.CanManage && !slices.ContainsFunc(jobClustersOf(j, partitions), shown)) {
 				continue
 			}
-			v.Cluster = j.Spec.Cluster
+			v.Cluster = jobCluster(j)
 			items = append(items, v)
 		}
 		sort.SliceStable(items, func(i, j int) bool { return finishedOf(items[i]).After(finishedOf(items[j])) })
@@ -950,7 +1038,7 @@ func (s *Server) jobFor(w http.ResponseWriter, r *http.Request, sess Session, ma
 		s.writeErr(w, http.StatusForbidden, "FORBIDDEN", "this is someone else's job", nil)
 		return nil, false
 	}
-	if !own && !s.clusterGate(r.Context(), sess)(j.Spec.Cluster) {
+	if !own && !slices.ContainsFunc(jobClustersOf(j, s.partitionClusters(r.Context())), s.clusterGate(r.Context(), sess)) {
 		s.writeErr(w, http.StatusNotFound, "NOT_FOUND", "no such job", nil)
 		return nil, false
 	}
@@ -968,7 +1056,7 @@ func (s *Server) handleGetJob(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	v := viewOfJob(j, sess.User, sess.Admin)
-	v.Cluster = j.Spec.Cluster
+	v.Cluster = jobCluster(j)
 	s.writeJSON(w, http.StatusOK, v)
 }
 
@@ -1020,11 +1108,12 @@ func (s *Server) handleResubmitJob(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	ctx := s.inCluster(r.Context(), j.Spec.Cluster)
-	if ctx == nil {
+	judged := s.judgedIn(r.Context(), j)
+	if len(judged) == 0 {
 		s.writeErr(w, http.StatusServiceUnavailable, "CLUSTER_OFFLINE", "the job's cluster is away", nil)
 		return
 	}
+	ctx := s.inCluster(r.Context(), judged[0])
 	if !s.queueOK(ctx, w) {
 		return
 	}
@@ -1033,13 +1122,15 @@ func (s *Server) handleResubmitJob(w http.ResponseWriter, r *http.Request) {
 		s.writeErr(w, http.StatusInternalServerError, "INTERNAL", err.Error(), nil)
 		return
 	}
-	if c, unlimited, err := s.priorityCap(ctx, j.Spec.Owner, groups, j.Spec.Cluster); err == nil && !unlimited && j.Spec.Priority > c {
-		s.writeErr(w, http.StatusForbidden, "PRIORITY_TOO_HIGH", fmt.Sprintf("its owner may give at most priority %d here now", c), map[string]any{"max": c})
-		return
-	}
-	if max := s.maxTimeLimit(ctx, j.Spec.Cluster); j.Spec.TimeLimit.Duration > max {
-		s.writeErr(w, http.StatusBadRequest, "BAD_REQUEST", fmt.Sprintf("a job runs at most %s here now", max), nil)
-		return
+	for _, c := range judged {
+		if pc, unlimited, err := s.priorityCap(ctx, j.Spec.Owner, groups, c); err == nil && !unlimited && j.Spec.Priority > pc {
+			s.writeErr(w, http.StatusForbidden, "PRIORITY_TOO_HIGH", fmt.Sprintf("its owner may give at most priority %d here now", pc), map[string]any{"max": pc})
+			return
+		}
+		if max := s.maxTimeLimit(ctx, c); j.Spec.TimeLimit.Duration > max {
+			s.writeErr(w, http.StatusBadRequest, "BAD_REQUEST", fmt.Sprintf("a job runs at most %s here now", max), nil)
+			return
+		}
 	}
 	again := &devpodv1alpha1.Job{Spec: *j.Spec.DeepCopy()}
 	again.Spec.Cancelled, again.Spec.Held, again.Spec.Attach = nil, false, "" // nobody is attached to it
@@ -1090,15 +1181,18 @@ func (s *Server) handlePatchJob(w http.ResponseWriter, r *http.Request) {
 		s.writeErr(w, http.StatusConflict, "JOB_ENDED", errJobEnded.Error(), nil)
 		return
 	}
-	ctx := s.inCluster(r.Context(), j.Spec.Cluster)
-	if ctx == nil {
+	judged := s.judgedIn(r.Context(), j)
+	if len(judged) == 0 {
 		s.writeErr(w, http.StatusServiceUnavailable, "CLUSTER_OFFLINE", "the job's cluster is away", nil)
 		return
 	}
+	ctx := s.inCluster(r.Context(), judged[0])
 	if req.Priority != nil {
-		if apiErr := s.priorityOK(ctx, sess, j.Spec.Owner, j.Spec.Cluster, *req.Priority, j.Spec.Priority); apiErr != nil {
-			s.writeServerErr(w, apiErr)
-			return
+		for _, c := range judged {
+			if apiErr := s.priorityOK(ctx, sess, j.Spec.Owner, c, *req.Priority, j.Spec.Priority); apiErr != nil {
+				s.writeServerErr(w, apiErr)
+				return
+			}
 		}
 	}
 	var before devpodv1alpha1.Job
@@ -1152,7 +1246,7 @@ func (s *Server) handlePatchJob(w http.ResponseWriter, r *http.Request) {
 	}
 	s.nudgeQueue() // planned anew soon
 	v := viewOfJob(j, sess.User, sess.Admin)
-	v.Cluster = j.Spec.Cluster
+	v.Cluster = jobCluster(j)
 	s.writeJSON(w, http.StatusOK, v)
 }
 
@@ -1385,4 +1479,99 @@ func vendorOf(kind corev1.ResourceName) string {
 		}
 	}
 	return string(kind)
+}
+
+// fitIn: whether the cluster ctx is in could ever hold the job req asks
+// for — machines its owner may use, of its model, with the room for its
+// ranks — and each rank's cores there (as asked, or the least share of
+// the cards).
+func (s *Server) fitIn(ctx context.Context, owner string, tmpl *devpodv1alpha1.PodWorkloadSpec, req JobRequest, nodes, tasks, per int32, model string, total *fitTotal) (int64, *serverErr) {
+	machines, usable, err := s.jobMachines(ctx, owner, access.NeedsOf(&tmpl.Spec))
+	if err != nil {
+		return 0, &serverErr{http.StatusServiceUnavailable, "CLUSTER_UNAVAILABLE", err.Error(), nil}
+	}
+	switch {
+	case usable == 0:
+		return 0, &serverErr{http.StatusForbidden, "ACL_DENIED", "the access rules let you use none of this cluster's reservable machines (the queue's)", nil}
+	case len(machines) == 0:
+		return 0, &serverErr{http.StatusForbidden, "PRIVILEGE_DENIED", "the access rules let none of this cluster's reservable machines run these ranks (their privileges)", nil}
+	}
+	// cards: of the kind the ranks ask for (a machine of another kind is
+	// none of theirs)
+	kind := corev1.ResourceName(gpures.NVIDIA)
+	if len(tmpl.Spec.Containers) > 0 {
+		kind = gpuKindOf(&tmpl.Spec.Containers[0])
+	}
+	capFor := func(n *corev1.Node) amount {
+		c := capacityOf(n)
+		q := n.Status.Allocatable[kind]
+		c.GPU = q.Value()
+		return c
+	}
+	if model != "" {
+		var apiErr *serverErr
+		if machines, apiErr = modelMachines(machines, model, kind); apiErr != nil {
+			return 0, apiErr
+		}
+	}
+	// cores: as asked, else each machine's share for the cards, the least
+	var cpuMilli int64
+	if req.CPUs != nil {
+		cpuMilli = int64(math.Round(*req.CPUs * 1000))
+	} else {
+		if req.GPUs == 0 {
+			return 0, badRequest("say how many cores (cpus) each rank takes")
+		}
+		for _, n := range machines {
+			c := capFor(&n)
+			if c.GPU < int64(req.GPUs) {
+				continue
+			}
+			share := c.CPU * int64(req.GPUs) / c.GPU / 1000 * 1000
+			if cpuMilli == 0 || share < cpuMilli {
+				cpuMilli = share
+			}
+		}
+	}
+	ask := amount{GPU: int64(req.GPUs), CPU: cpuMilli}
+	// the machines that could ever hold its share (fixed), the ranks they
+	// could hold between them (packed): its own placement and taints let it
+	// on, with the room
+	fitMachines, fitRanks := 0, int64(0)
+	for _, n := range machines {
+		if ask.CPU <= 0 || !placementAdmits(&tmpl.Spec, &n) || !taintsTolerated(&tmpl.Spec, req.GPUs > 0, &n) {
+			continue
+		}
+		k := slots(capFor(&n), ask)
+		if nodes == 0 && per > 0 {
+			k = min(k, int64(per))
+		}
+		if nodes > 0 && k >= int64(max(per, 1)) {
+			fitMachines++
+		}
+		fitRanks += k
+	}
+	if total != nil { // judged with others' (a job across clusters)
+		if fitRanks == 0 {
+			return 0, &serverErr{http.StatusConflict, "NO_MACHINE", "no machine here could ever hold one of its ranks", nil}
+		}
+		total.machines, total.ranks = total.machines+fitMachines, total.ranks+fitRanks
+		return cpuMilli, nil
+	}
+	switch {
+	case nodes > 0 && per <= 1 && fitMachines < int(nodes):
+		return 0, &serverErr{http.StatusConflict, "NO_MACHINE", fmt.Sprintf("only %d machine(s) here could ever hold one rank of %s", fitMachines, ask), map[string]any{"machines": fitMachines}}
+	case nodes > 0 && fitMachines < int(nodes):
+		return 0, &serverErr{http.StatusConflict, "NO_MACHINE", fmt.Sprintf("only %d machine(s) here could ever hold %d ranks of %s", fitMachines, per, ask), map[string]any{"machines": fitMachines}}
+	case nodes == 0 && fitRanks < int64(tasks):
+		return 0, &serverErr{http.StatusConflict, "NO_MACHINE", fmt.Sprintf("the machines here could ever hold %d ranks of %s, not %d", fitRanks, ask, tasks), map[string]any{"ranks": fitRanks}}
+	}
+	return cpuMilli, nil
+}
+
+// fitTotal: what clusters could ever hold of a job between them (one
+// that may cross them): machines with room for its share, ranks.
+type fitTotal struct {
+	machines int
+	ranks    int64
 }
