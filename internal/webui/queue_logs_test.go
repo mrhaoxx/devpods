@@ -21,8 +21,9 @@ import (
 
 // memObjects: an object store kept in memory.
 type memObjects struct {
-	mu sync.Mutex
-	m  map[string][]byte
+	mu     sync.Mutex
+	m      map[string][]byte
+	ranged int // reads of a piece
 }
 
 func (o *memObjects) Put(_ context.Context, key string, body io.Reader, _ int64) error {

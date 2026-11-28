@@ -437,3 +437,41 @@ func TestS3_EnsureBucketAndLifecycleIdempotent(t *testing.T) {
 		}
 	}
 }
+
+// A piece of an object, and its size, without reading the rest.
+func TestS3_RangeAndSize(t *testing.T) {
+	ctx := context.Background()
+	cfg := testS3(t)
+	cfg.Bucket = fmt.Sprintf("range-%d", time.Now().UnixNano())
+	s, err := NewS3(ctx, cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.EnsureBucket(ctx); err != nil {
+		t.Fatal(err)
+	}
+	body := "0123456789abcdefghij"
+	if err := s.Put(ctx, "jobs/x/rank-0.log", strings.NewReader(body), int64(len(body))); err != nil {
+		t.Fatal(err)
+	}
+	if n, err := s.Size(ctx, "jobs/x/rank-0.log"); err != nil || n != 20 {
+		t.Fatalf("size: %d %v", n, err)
+	}
+	for _, c := range []struct {
+		start, end int64
+		want       string
+	}{{0, 20, body}, {3, 9, "345678"}, {15, 20, "fghij"}, {0, 1, "0"}} {
+		rc, err := s.GetRange(ctx, "jobs/x/rank-0.log", c.start, c.end)
+		if err != nil {
+			t.Fatal(err)
+		}
+		got, _ := io.ReadAll(rc)
+		_ = rc.Close()
+		if string(got) != c.want {
+			t.Errorf("[%d,%d): %q, want %q", c.start, c.end, got, c.want)
+		}
+	}
+	if _, err := s.Size(ctx, "jobs/x/none"); err == nil {
+		t.Fatal("the size of what is not there")
+	}
+}

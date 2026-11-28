@@ -77,6 +77,10 @@ func podLogs(local *rest.Config, reg func() *clusters.Registry) func(ctx context
 		if err != nil {
 			return nil, err
 		}
-		return cs.CoreV1().Pods(ns).GetLogs(pod, &corev1.PodLogOptions{Container: container, Follow: follow}).Stream(ctx)
+		opts := &corev1.PodLogOptions{Container: container, Follow: follow}
+		if n := webui.TailLines(ctx); n > 0 { // its last lines only
+			opts.TailLines = &n
+		}
+		return cs.CoreV1().Pods(ns).GetLogs(pod, opts).Stream(ctx)
 	}
 }

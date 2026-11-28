@@ -110,13 +110,23 @@ func (s *Server) handleJobLogs(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	follow := r.URL.Query().Get("follow") == "1"
+	q := r.URL.Query()
+	follow, grep := q.Get("follow") == "1" && !q.Has("grep"), q.Get("grep")
 	if !jobEnded(j.Status.Phase) && s.PodLogs != nil {
-		rc, err := s.PodLogs(r.Context(), rankCluster(j, int32(rank)), s.NS, rankName(j.Spec.Owner, j.Name, int32(rank)), rankContainer(j), follow)
+		ctx := r.Context()
+		// ?tailLines=N: its last lines only (the page opens at the end)
+		if n, err := strconv.ParseInt(q.Get("tailLines"), 10, 64); err == nil && n > 0 && grep == "" {
+			ctx = WithTailLines(ctx, n)
+		}
+		rc, err := s.PodLogs(ctx, rankCluster(j, int32(rank)), s.NS, rankName(j.Spec.Owner, j.Name, int32(rank)), rankContainer(j), follow)
 		if err == nil {
 			defer func() { _ = rc.Close() }()
+			if grep != "" {
+				s.grepLog(w, rc, grep, true)
+				return
+			}
 			if follow {
-				sseLines(w, rc)
+				sseLines(w, rc, q.Get("cr") == "1")
 				return
 			}
 			w.Header().Set("Content-Type", "text/plain; charset=utf-8")
@@ -133,8 +143,30 @@ func (s *Server) handleJobLogs(w http.ResponseWriter, r *http.Request) {
 	s.keptLog(w, r, key)
 }
 
+// keptOut answers with the kept output at key as the request asks it: a
+// piece, a search, or whole.
+func (s *Server) keptOut(w http.ResponseWriter, r *http.Request, key string) {
+	switch grep := r.URL.Query().Get("grep"); {
+	case grep != "" && key != "" && s.Audit != nil && s.Audit.Objects != nil:
+		rc, err := s.Audit.Objects.Get(r.Context(), key)
+		if err != nil {
+			s.writeErr(w, http.StatusNotFound, "NO_LOGS", "this rank's kept output cannot be read: "+err.Error(), nil)
+			return
+		}
+		defer func() { _ = rc.Close() }()
+		s.grepLog(w, rc, grep, false)
+	case logPieceAsked(r):
+		s.keptLogPiece(w, r, key)
+	default:
+		s.keptLogWhole(w, r, key)
+	}
+}
+
 // keptLog answers with the kept output at key ("": none was kept).
-func (s *Server) keptLog(w http.ResponseWriter, r *http.Request, key string) {
+func (s *Server) keptLog(w http.ResponseWriter, r *http.Request, key string) { s.keptOut(w, r, key) }
+
+// keptLogWhole answers with all of the kept output at key.
+func (s *Server) keptLogWhole(w http.ResponseWriter, r *http.Request, key string) {
 	if key == "" || s.Audit == nil || s.Audit.Objects == nil {
 		s.writeErr(w, http.StatusNotFound, "NO_LOGS", "this rank's output is not there (not running, and none was kept)", nil)
 		return
@@ -156,7 +188,14 @@ const maxEventLine = 64 << 10
 // the caller ends. A line ends at \n, \r\n or a lone \r (a progress bar
 // drawn again); one longer than maxEventLine goes in pieces — neither
 // ends the stream.
-func sseLines(w http.ResponseWriter, rc io.Reader) {
+//
+// marked (the page's ?cr=1): how a line ended is said, so a line drawn
+// again can be drawn in place — a message is a line ended by \n; event cr
+// one ended by \r (what comes next overwrites it); event nl the \n after
+// such a \r (it ends that line as it stands); event part what a line
+// holds so far, sent when nothing more has come (a prompt, a progress bar
+// written without its \r yet) and again as it grows.
+func sseLines(w http.ResponseWriter, rc io.Reader, marked bool) {
 	w.Header().Set("Content-Type", "text/event-stream")
 	w.Header().Set("Cache-Control", "no-cache")
 	w.WriteHeader(http.StatusOK)
@@ -164,22 +203,46 @@ func sseLines(w http.ResponseWriter, rc io.Reader) {
 	br := bufio.NewReaderSize(rc, 64<<10)
 	line := make([]byte, 0, 256)
 	dirty := false // written, not flushed
-	emit := func() bool {
-		_, err := fmt.Fprintf(w, "data: %s\n\n", line)
-		line, dirty = line[:0], true
+	send := func(event string, data []byte) bool {
+		var err error
+		if event != "" {
+			_, err = fmt.Fprintf(w, "event: %s\ndata: %s\n\n", event, data)
+		} else {
+			_, err = fmt.Fprintf(w, "data: %s\n\n", data)
+		}
+		dirty = true
 		return err == nil
+	}
+	emit := func(event string) bool {
+		ok := send(event, line)
+		line = line[:0]
+		return ok
 	}
 	afterCR := false
 	split := false // the line so far went out in pieces: its end sends nothing more
+	parted := -1   // marked: how much of the open line went out as a part
 	for {
-		if dirty && br.Buffered() == 0 && fl != nil {
-			fl.Flush() // what has come is out before waiting for more
-			dirty = false
+		if br.Buffered() == 0 {
+			// nothing more has come: an open line is shown as far as it goes
+			if marked && len(line) > 0 && len(line) != parted {
+				if !send("part", line) {
+					return
+				}
+				parted = len(line)
+			}
+			if dirty && fl != nil {
+				fl.Flush() // what has come is out before waiting for more
+				dirty = false
+			}
 		}
 		b, err := br.ReadByte()
 		if err != nil {
-			if len(line) > 0 {
-				emit()
+			if len(line) > 0 && !(marked && len(line) == parted) {
+				if marked {
+					emit("part")
+				} else {
+					emit("")
+				}
 			}
 			if fl != nil {
 				fl.Flush()
@@ -188,15 +251,22 @@ func sseLines(w http.ResponseWriter, rc io.Reader) {
 		}
 		switch {
 		case b == '\n' && afterCR: // the \n of a \r\n: the line went at the \r
-		case b == '\n' || b == '\r':
-			if (len(line) > 0 || !split) && !emit() {
+			if marked && !send("nl", nil) {
 				return
 			}
-			split = false
+		case b == '\n' || b == '\r':
+			event := ""
+			if marked && b == '\r' {
+				event = "cr"
+			}
+			if (len(line) > 0 || !split || marked) && !emit(event) {
+				return
+			}
+			split, parted = false, -1
 		default:
 			line = append(line, b)
-			if len(line) >= maxEventLine {
-				if !emit() {
+			if len(line) >= maxEventLine && !marked {
+				if !emit("") {
 					return
 				}
 				split = true

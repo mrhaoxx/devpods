@@ -119,6 +119,37 @@ func (s *S3) Get(ctx context.Context, key string) (io.ReadCloser, error) {
 	return out.Body, nil
 }
 
+// RangedObjectStore: an object store that gives a piece of an object and
+// its size without reading the rest (a large log shown a piece at a time).
+type RangedObjectStore interface {
+	// GetRange streams the bytes [start, end) of key.
+	GetRange(ctx context.Context, key string, start, end int64) (io.ReadCloser, error)
+	// Size is how many bytes key holds.
+	Size(ctx context.Context, key string) (int64, error)
+}
+
+// GetRange streams the bytes [start, end) of an object.
+func (s *S3) GetRange(ctx context.Context, key string, start, end int64) (io.ReadCloser, error) {
+	if end <= start {
+		return io.NopCloser(strings.NewReader("")), nil
+	}
+	out, err := s.client.GetObject(ctx, &s3.GetObjectInput{Bucket: aws.String(s.bucket), Key: aws.String(key),
+		Range: aws.String(fmt.Sprintf("bytes=%d-%d", start, end-1))})
+	if err != nil {
+		return nil, fmt.Errorf("s3 get %s [%d,%d): %w", key, start, end, err)
+	}
+	return out.Body, nil
+}
+
+// Size is an object's size in bytes.
+func (s *S3) Size(ctx context.Context, key string) (int64, error) {
+	out, err := s.client.HeadObject(ctx, &s3.HeadObjectInput{Bucket: aws.String(s.bucket), Key: aws.String(key)})
+	if err != nil {
+		return 0, fmt.Errorf("s3 head %s: %w", key, err)
+	}
+	return aws.ToInt64(out.ContentLength), nil
+}
+
 // EnsureBucket creates the bucket when it does not exist.
 func (s *S3) EnsureBucket(ctx context.Context) error {
 	if _, err := s.client.HeadBucket(ctx, &s3.HeadBucketInput{Bucket: aws.String(s.bucket)}); err == nil {
