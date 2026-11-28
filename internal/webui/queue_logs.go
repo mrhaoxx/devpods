@@ -14,6 +14,7 @@ import (
 	"net/http"
 	"strconv"
 	"sync"
+	"time"
 
 	devpodv1alpha1 "github.com/mrhaoxx/devpod/api/v1alpha1"
 	"github.com/mrhaoxx/devpod/internal/audit/store"
@@ -48,17 +49,46 @@ func (s *Server) keepAndStop(ctx context.Context, cc *clusters.ClusterClients, j
 	podLogs, objects := s.PodLogs, store.ObjectStore(nil)
 	if s.keepsRankLogs() {
 		objects = s.Audit.Objects
+		// each is given a while to open, no more: a cluster's link may have
+		// no connection to spare (after the console was rolled, say), and
+		// the ranks — still running, of a job stopped for another — are not
+		// to hold their machines for it
+		wait := 15 * time.Second
+		if s.Queue != nil && s.Queue.LogOpenTimeout > 0 {
+			wait = s.Queue.LogOpenTimeout
+		}
 		var wg sync.WaitGroup
 		for r := int32(0); r < j.Spec.Ranks(); r++ {
 			wg.Add(1)
 			go func() { // opened together: stopping waits for the slowest only
 				defer wg.Done()
-				rc, err := podLogs(ctx, rankCluster(j, r), s.NS, rankName(j.Spec.Owner, j.Name, r), rankContainer(j), true)
-				if err != nil {
-					slog.Info("queue_logs", "job", j.Name, "rank", r, "err", err)
-					return
+				octx, cancel := context.WithCancel(ctx) // the stream's, while it is read
+				type opened struct {
+					rc  io.ReadCloser
+					err error
 				}
-				streams[r] = rc
+				done := make(chan opened, 1)
+				go func() {
+					rc, err := podLogs(octx, rankCluster(j, r), s.NS, rankName(j.Spec.Owner, j.Name, r), rankContainer(j), true)
+					done <- opened{rc, err}
+				}()
+				select {
+				case o := <-done:
+					if o.err != nil {
+						cancel()
+						slog.Info("queue_logs", "job", j.Name, "rank", r, "err", o.err)
+						return
+					}
+					streams[r] = cancelOnClose{o.rc, cancel}
+				case <-time.After(wait):
+					cancel()
+					slog.Warn("queue_logs", "job", j.Name, "rank", r, "err", "its log did not open in "+wait.String()+": left out")
+					go func() { // opened after all: closed
+						if o := <-done; o.rc != nil {
+							_ = o.rc.Close()
+						}
+					}()
+				}
 			}()
 		}
 		wg.Wait()
@@ -346,4 +376,16 @@ func (e *rankEvents) Flush() {
 	if fl, ok := e.w.(http.Flusher); ok {
 		fl.Flush()
 	}
+}
+
+// cancelOnClose: a stream whose context ends when it is closed.
+type cancelOnClose struct {
+	io.ReadCloser
+	cancel context.CancelFunc
+}
+
+func (c cancelOnClose) Close() error {
+	err := c.ReadCloser.Close()
+	c.cancel()
+	return err
 }

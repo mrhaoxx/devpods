@@ -28,10 +28,14 @@ type QueueRules struct {
 	MaxTimeLimit     time.Duration // the longest, unless a Cluster says less
 	GangTimeout      time.Duration // all ranks running within, else requeued
 	PreemptGrace     time.Duration // a stopped rank's time to finish
-	Tick             time.Duration // how often the scheduler goes round
-	KeepEnded        time.Duration // an ended job's object is kept so long
-	MaxJobsPerUser   int           // jobs one person may have waiting or running in a cluster, unless a job rule says (0: no cap; admins none)
-	Now              func() time.Time
+	// LogOpenTimeout: how long stopping a job's ranks waits for each
+	// rank's log to open, to keep it (default 15 s); one that does not
+	// open in time is left out — the ranks are not kept for it.
+	LogOpenTimeout time.Duration
+	Tick           time.Duration // how often the scheduler goes round
+	KeepEnded      time.Duration // an ended job's object is kept so long
+	MaxJobsPerUser int           // jobs one person may have waiting or running in a cluster, unless a job rule says (0: no cap; admins none)
+	Now            func() time.Time
 }
 
 func (q *QueueRules) now() time.Time {

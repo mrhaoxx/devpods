@@ -473,3 +473,26 @@ func TestQueueRankRequestBesideOtherPods(t *testing.T) {
 		t.Fatalf("cpu limit %s request %s", limit.String(), req.String())
 	}
 }
+
+// A rank's log that cannot be opened in time (its cluster's link has no
+// connection to spare) is left out: the ranks still go, at once — a job
+// stopped for another does not hold its machines while the console waits.
+func TestEndJobDoesNotWaitToOpenLogs(t *testing.T) {
+	p, _ := queueRig(t, "qo", "qo-alice")
+	p.s.Audit = &webui.AuditDeps{Store: &fakeAuditStore{}, Objects: &memObjects{}}
+	p.s.Queue.LogOpenTimeout = 200 * time.Millisecond
+	p.s.PodLogs = func(ctx context.Context, _, _, _, _ string, _ bool) (io.ReadCloser, error) {
+		<-ctx.Done() // never opens
+		return nil, ctx.Err()
+	}
+	id := submit(t, p, "qo-alice", 1, 1, nil)
+	roundUntil(t, p, id, devpodv1alpha1.JobStarting)
+	r := ranksBecome(t, id, 1)[0]
+	setRank(t, r.Name, devpodv1alpha1.DevPodRunning, nil)
+	roundUntil(t, p, id, devpodv1alpha1.JobRunning)
+	if rec := doJSON(t, p.s.HandleCancelJobForTest(), "DELETE", "/api/jobs/"+id, map[string]string{"id": id}, p.as("qo-alice"), ""); rec.Code >= 300 {
+		t.Fatalf("cancel: %d %s", rec.Code, rec.Body)
+	}
+	roundUntil(t, p, id, devpodv1alpha1.JobCancelled)
+	ranksBecome(t, id, 0) // within the test's wait, not the cleanup's ten minutes
+}
