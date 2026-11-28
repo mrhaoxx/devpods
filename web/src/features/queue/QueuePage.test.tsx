@@ -159,7 +159,12 @@ describe("QueuePage", () => {
     expect(within(table).getByText("alice")).toBeTruthy();
     expect(screen.queryByRole("button", { name: /操作$/ })).toBeNull();
     expect(screen.queryByLabelText("选择 /mine1")).toBeNull();
-    fireEvent.click(screen.getByText(/run01 · sft/)); // another's: stays
+    // in the line's order: the one under way, then by place — a DevPod in line among the jobs
+    const texts = screen.getAllByRole("row").map((r) => r.textContent ?? "");
+    const at = (t: string) => texts.findIndex((x) => x.includes(t));
+    expect(at("run01")).toBeLessThan(at("mine1"));
+    expect(at("mine1")).toBeLessThan(at("DevPod"));
+        fireEvent.click(screen.getByText(/run01 · sft/)); // another's: stays
     expect(screen.queryByText("job page")).toBeNull();
     fireEvent.click(screen.getByText(/mine1 · eval/));
     expect(await screen.findByText("job page")).toBeTruthy();

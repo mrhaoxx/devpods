@@ -6,6 +6,7 @@ package webui
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"fmt"
 	"io"
@@ -90,6 +91,11 @@ func (s *Server) handleJobLogs(w http.ResponseWriter, r *http.Request) {
 	}
 	j, ok := s.jobFor(w, r, sess, true)
 	if !ok {
+		return
+	}
+	// ?rank=all&follow=1: every rank still there, in one stream
+	if r.URL.Query().Get("rank") == "all" && r.URL.Query().Get("follow") == "1" {
+		s.followRanks(w, r, j)
 		return
 	}
 	rank, err := strconv.Atoi(r.URL.Query().Get("rank"))
@@ -273,5 +279,71 @@ func sseLines(w http.ResponseWriter, rc io.Reader, marked bool) {
 			}
 		}
 		afterCR = b == '\r'
+	}
+}
+
+// followRanks streams the output of all of a job's ranks that are there
+// as one stream of server-sent events, each event named <kind>.<rank>
+// (line, and — with ?cr=1 — cr, nl, part: sseLines), until the ranks'
+// logs or the caller end. ?tailLines=N: from each rank's last lines.
+func (s *Server) followRanks(w http.ResponseWriter, r *http.Request, j *devpodv1alpha1.Job) {
+	q, ctx := r.URL.Query(), r.Context()
+	if n, err := strconv.ParseInt(q.Get("tailLines"), 10, 64); err == nil && n > 0 {
+		ctx = WithTailLines(ctx, n)
+	}
+	w.Header().Set("Content-Type", "text/event-stream")
+	w.Header().Set("Cache-Control", "no-cache")
+	w.WriteHeader(http.StatusOK)
+	if jobEnded(j.Status.Phase) || s.PodLogs == nil {
+		return
+	}
+	var mu sync.Mutex
+	var wg sync.WaitGroup
+	for rank := int32(0); rank < j.Spec.Ranks(); rank++ {
+		rc, err := s.PodLogs(ctx, rankCluster(j, rank), s.NS, rankName(j.Spec.Owner, j.Name, rank), rankContainer(j), true)
+		if err != nil {
+			continue // not there (yet, or any more)
+		}
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			defer func() { _ = rc.Close() }()
+			sseLines(&rankEvents{w: w, mu: &mu, rank: strconv.Itoa(int(rank))}, rc, q.Get("cr") == "1")
+		}()
+	}
+	wg.Wait()
+}
+
+// rankEvents: one rank's share of a stream several ranks write — each of
+// its events named with its rank, written whole.
+type rankEvents struct {
+	w    http.ResponseWriter
+	mu   *sync.Mutex
+	rank string
+}
+
+func (e *rankEvents) Header() http.Header { return http.Header{} } // the stream's are said already
+func (e *rankEvents) WriteHeader(int)     {}
+
+// Write takes one event as sseLines writes it ("event: kind\ndata: …" or
+// "data: …") and names it kind.rank (line.rank).
+func (e *rankEvents) Write(p []byte) (int, error) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	var err error
+	if rest, ok := bytes.CutPrefix(p, []byte("event: ")); ok {
+		kind, data, _ := bytes.Cut(rest, []byte("\n"))
+		_, err = fmt.Fprintf(e.w, "event: %s.%s\n%s", kind, e.rank, data)
+	} else {
+		_, err = fmt.Fprintf(e.w, "event: line.%s\n%s", e.rank, p)
+	}
+	return len(p), err
+}
+
+func (e *rankEvents) Flush() {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if fl, ok := e.w.(http.Flusher); ok {
+		fl.Flush()
 	}
 }

@@ -79,6 +79,9 @@ func TestKeptLogInPieces(t *testing.T) {
 	keptWithLog(t, st, "lpten", "lp-alice", "k/ten")
 	keptWithLog(t, st, "lpemp", "lp-alice", "k/empty")
 	keptWithLog(t, st, "lplng", "lp-alice", "k/long")
+	// a progress bar's worth of one line, then a short last line
+	objs.m["k/bar"] = append(append(bytes.Repeat([]byte("x"), 100), '\n'), []byte("Done\n")...)
+	keptWithLog(t, st, "lpbar", "lp-alice", "k/bar")
 	for name, c := range map[string]struct {
 		id, query        string
 		body             string
@@ -91,6 +94,10 @@ func TestKeptLogInPieces(t *testing.T) {
 		"smaller than the piece asked": {"lpten", "&tail=1000", lines.String(), "80", "0", "80"},
 		"empty":                        {"lpemp", "&tail=10", "", "0", "0", "0"},
 		"a line never ended, as it is": {"lplng", "&tail=10", "xxxxxxxxxx", "100", "90", "100"},
+		// cutting at the line's start would drop most of the piece: it is given as it is
+		"mostly one long line": {"lpbar", "&tail=50", strings.Repeat("x", 44) + "\nDone\n", "106", "56", "106"},
+		// the piece before a line's start ends in that line's newline: never empty, never the same place again
+		"the long line before": {"lpbar", "&before=101&bytes=50", strings.Repeat("x", 49) + "\n", "106", "51", "101"},
 	} {
 		rec := getLogs(t, p, "lp-alice", c.id, c.query)
 		h := rec.Header()
@@ -116,6 +123,13 @@ func TestKeptLogInPieces(t *testing.T) {
 	rec := getLogs(t, p, "lp-alice", "lpten", "&grep=LINE-07")
 	if json.Unmarshal(rec.Body.Bytes(), &found) != nil || len(found.Matches) != 1 || found.Matches[0].At != 56 || found.Matches[0].Line != "line-07" || found.More {
 		t.Fatalf("grep: %d %s", rec.Code, rec.Body)
+	}
+	// a log drawn with carriage returns only: searched a redraw at a time, not as one line held whole
+	objs.m["k/cr"] = []byte(strings.Repeat("step 1/9\r", 20000) + "final needle\r")
+	keptWithLog(t, st, "lpcr", "lp-alice", "k/cr")
+	rec = getLogs(t, p, "lp-alice", "lpcr", "&grep=needle")
+	if json.Unmarshal(rec.Body.Bytes(), &found) != nil || len(found.Matches) != 1 || found.Matches[0].Line != "final needle" || found.Matches[0].At != 180000 {
+		t.Fatalf("grep over carriage returns: %d %s", rec.Code, rec.Body)
 	}
 	// another's job: not its output
 	if rec := getLogs(t, p, "lp-bob", "lpten", "&tail=20"); rec.Code != http.StatusForbidden && rec.Code != http.StatusNotFound {
@@ -164,4 +178,32 @@ func TestRunningLogTailAndRedrawnLines(t *testing.T) {
 		t.Fatalf("grep a running rank: %d %s", rec.Code, rec.Body)
 	}
 	_ = store.JobLogKey
+}
+
+// All of a running job's ranks are followed in one stream, each event
+// saying its rank (a page of many ranks holds one connection, not one each).
+func TestFollowAllRanksInOneStream(t *testing.T) {
+	p, _ := queueRig(t, "lm", "lm-alice")
+	p.s.PodLogs = func(_ context.Context, _, _, pod, _ string, follow bool) (io.ReadCloser, error) {
+		if !follow {
+			return nil, errors.New("asked without follow")
+		}
+		return io.NopCloser(strings.NewReader("from " + pod[len(pod)-1:] + "\nbar\rdone")), nil
+	}
+	id := submit(t, p, "lm-alice", 1, 1, map[string]any{"tasksPerNode": 2}) // two ranks on the rig's one machine
+	roundUntil(t, p, id, devpodv1alpha1.JobStarting)
+	rec := doJSON(t, p.s.HandleJobLogsForTest(), "GET", "/api/jobs/"+id+"/logs?rank=all&follow=1&cr=1", map[string]string{"id": id}, p.as("lm-alice"), "")
+	got := rec.Body.String()
+	for _, want := range []string{
+		"event: line.0\ndata: from 0\n\n", "event: line.1\ndata: from 1\n\n",
+		"event: cr.0\ndata: bar\n\n", "event: cr.1\ndata: bar\n\n",
+		"event: part.0\ndata: done\n\n", "event: part.1\ndata: done\n\n",
+	} {
+		if !strings.Contains(got, want) {
+			t.Fatalf("no %q in\n%s", want, got)
+		}
+	}
+	if rec.Header().Get("Content-Type") != "text/event-stream" {
+		t.Fatalf("content type %q", rec.Header().Get("Content-Type"))
+	}
 }

@@ -7,6 +7,7 @@ package webui_test
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"slices"
 	"sync/atomic"
@@ -146,4 +147,24 @@ func TestJobListFilteredCountedPaged(t *testing.T) {
 		c := listJobsFull(t, p.s, bob, "?mine=1&state=Cancelled")
 		return len(c.Items) == 1 && c.Counts["Cancelled"] == 1 && c.Counts["Queued"] == 0
 	})
+}
+
+// The audit store down: the jobs under way are still listed (counted
+// from the cache); only asking for the ended fails.
+func TestJobListWithoutTheAuditStore(t *testing.T) {
+	p, _ := queueRig(t, "jd", "jd-alice")
+	st := &fakeAuditStore{jobErr: errors.New("clickhouse is down")}
+	p.s.Audit = &webui.AuditDeps{Store: st, Objects: fakeObjects{}}
+	id := submit(t, p, "jd-alice", 1, 4, nil)
+	var l jobList
+	waitFor(t, func() bool {
+		l = listJobsFull(t, p.s, p.as("jd-alice"), "?mine=1&state=active")
+		return len(l.Items) == 1
+	})
+	if l.Items[0].ID != id || l.Counts["Queued"] < 1 { // the job, and any DevPod of hers in line
+		t.Fatalf("active with the store down: %+v %v", idsOf(l), l.Counts)
+	}
+	if rec := doJSON(t, p.s.HandleListJobsForTest(), "GET", "/api/jobs?mine=1&state=Succeeded", nil, p.as("jd-alice"), ""); rec.Code < 500 {
+		t.Fatalf("ended with the store down: %d", rec.Code)
+	}
 }

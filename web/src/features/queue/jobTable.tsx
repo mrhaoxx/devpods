@@ -35,6 +35,16 @@ export const devpodRow = (d: QueuedDevPod): Job => ({
 });
 
 export const isDevPod = (j: Job) => j.devpod !== undefined;
+
+/** inLine: jobs under way and DevPods waiting in line as one list, in the line's order —
+ *  those running first, then the waiting by place (those with none, held, last). */
+export function inLine(items: Job[], devpods: QueuedDevPod[] | undefined): Job[] {
+  const rank = (j: Job) => (j.phase === "Running" || j.phase === "Starting" ? 0 : j.position ? 1 : 2);
+  return [...items, ...(devpods ?? []).map(devpodRow)]
+    .map((j, i) => ({ j, i }))
+    .sort((a, b) => rank(a.j) - rank(b.j) || (rank(a.j) === 1 ? (a.j.position ?? 0) - (b.j.position ?? 0) : 0) || a.i - b.i)
+    .map((x) => x.j);
+}
 export const rowId = (j: Job) => `${j.cluster ?? ""}/${j.id}`;
 
 /** where: the cluster a job runs in (and its machines), or the partition it waits in. */

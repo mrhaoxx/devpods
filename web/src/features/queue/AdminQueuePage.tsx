@@ -16,7 +16,8 @@ import { RefreshControl } from "../../design/RefreshControl";
 import { useAutoRefresh } from "../../lib/autoRefresh";
 import { useNow } from "../../lib/useNow";
 import { endOf } from "../audit/common";
-import { devpodRow, failure, isDevPod, rowId, useJobTable } from "./jobTable";
+import { failure, inLine, isDevPod, rowId, useJobTable } from "./jobTable";
+import { jobEnded } from "./jobs";
 import { PriorityRulesPanel } from "./PriorityRulesPanel";
 
 // the state chips: what each asks for (held waits with 排队, starting runs with 运行中)
@@ -70,7 +71,14 @@ export function AdminQueuePage() {
   });
   const counts = list.data?.pages[0]?.counts;
   const rows = useMemo(
-    (): Job[] => (states.length === 0 ? [] : [...(list.data?.pages[0]?.items ?? []), ...(list.data?.pages[0]?.devpods ?? []).map(devpodRow), ...(list.data?.pages.slice(1).flatMap((p) => p.items) ?? [])]),
+    (): Job[] => {
+      if (states.length === 0) return [];
+      // the first page: those under way (DevPods in line among them, by place), then the ended
+      const first = list.data?.pages[0];
+      const active = (first?.items ?? []).filter((j) => !jobEnded(j));
+      const ended = (first?.items ?? []).filter((j) => jobEnded(j));
+      return [...inLine(active, first?.devpods), ...ended, ...(list.data?.pages.slice(1).flatMap((p) => p.items) ?? [])];
+    },
     // eslint-disable-next-line react-hooks/exhaustive-deps
     [list.data, states.length],
   );

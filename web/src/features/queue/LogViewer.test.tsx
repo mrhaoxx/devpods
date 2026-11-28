@@ -18,8 +18,13 @@ class FakeES {
   addEventListener(kind: string, fn: (m: { data: string }) => void) {
     (this.on[kind] ??= []).push(fn);
   }
+  onerror: (() => void) | null = null;
   close() {
     this.closed = true;
+  }
+  /** the stream ended, or the connection dropped */
+  fail() {
+    this.onerror?.();
   }
   say(kind: string, data: string) {
     if (kind === "line") this.onmessage?.({ data });
@@ -53,12 +58,12 @@ describe("LogViewer", () => {
     expect(first.url.searchParams.get("tail")).toBe(String(256 << 10));
     expect(first.url.searchParams.get("rank")).toBe("0");
     expect(screen.getByText("red").style.color).toBe("rgb(255, 123, 114)"); // coloured, the code not shown
-    expect(screen.getByText(/往上滚动加载更早的输出/)).toBeTruthy();
+    expect(screen.getByRole("button", { name: /加载更早的输出/ })).toBeTruthy();
     expect(screen.queryByText("early one")).toBeNull();
     fireEvent.scroll(log(), { target: { scrollTop: 0 } });
     expect(await screen.findByText("early one")).toBeTruthy();
     expect(calls.some((c) => c.url.searchParams.get("before") === "4000")).toBe(true);
-    expect(screen.queryByText(/往上滚动加载更早的输出/)).toBeNull(); // its start is loaded
+    expect(screen.queryByRole("button", { name: /加载更早的输出/ })).toBeNull(); // its start is loaded
     expect(screen.getByRole("link", { name: "下载" }).getAttribute("href")).toBe("/api/jobs/abc12/logs?rank=0");
   });
 
@@ -83,6 +88,38 @@ describe("LogViewer", () => {
     await waitFor(() => expect(FakeES.all.length).toBe(2));
     expect(FakeES.all[0].closed).toBe(true);
     expect(FakeES.all[1].url).toBe("/api/jobs/abc12/logs?rank=0&follow=1&cr=1");
+  });
+
+  it("the earlier output is loaded by its button too (a short last piece gives nothing to scroll)", async () => {
+    stubFetch({ "/api/jobs/abc12/logs": (u: URL) => (u.searchParams.has("before") ? piece("the long bar\n", 0, 5000) : piece("Done\n", 4995, 5000)) });
+    renderWithProviders(<LogViewer job={job()} rank={0} attempt={1} />);
+    await screen.findByText("Done");
+    fireEvent.click(screen.getByRole("button", { name: /加载更早的输出/ }));
+    expect(await screen.findByText("the long bar")).toBeTruthy();
+  });
+
+  it("a running job's ranks are followed in one stream; opened again, it does not say its lines twice", async () => {
+    stubFetch({});
+    const running = job({ phase: "Running", ranks: [{ rank: 0, node: "g1", phase: "Running" }, { rank: 1, node: "g2", phase: "Succeeded" }] });
+    renderWithProviders(<LogViewer job={running} rank="all" attempt={1} />);
+    await waitFor(() => expect(FakeES.all.length).toBe(1));
+    expect(FakeES.all[0].url).toBe("/api/jobs/abc12/logs?rank=all&follow=1&cr=1&tailLines=5000");
+    const rows = () => Array.from(log().querySelectorAll("[data-line]")).map((r) => r.textContent);
+    act(() => {
+      FakeES.all[0].say("line.0", "zero");
+      FakeES.all[0].say("line.1", "one, ended already");
+    });
+    await waitFor(() => expect(rows()).toEqual(["0│ zero", "1│ one, ended already"]));
+    // the stream ends (a rank's log did): it is opened again, and replays
+    act(() => FakeES.all[0].fail());
+    expect(FakeES.all[0].closed).toBe(true);
+    await waitFor(() => expect(FakeES.all.length).toBe(2), { timeout: 3000 });
+    await waitFor(() => expect(rows()).toEqual([])); // what was shown goes as it opens
+    act(() => {
+      FakeES.all[1].say("line.0", "zero");
+      FakeES.all[1].say("line.0", "zero again");
+    });
+    await waitFor(() => expect(rows()).toEqual(["0│ zero", "0│ zero again"]));
   });
 
   it("all ranks together: each line says its rank; an ended job's ranks come one after another", async () => {

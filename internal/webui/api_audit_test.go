@@ -52,6 +52,7 @@ type fakeAuditStore struct {
 	calls     int                         // event writes made
 	jobs      []store.JobRow              // ended jobs kept
 	jobF      store.JobFilter             // the last search of them
+	jobErr    error                       // searching and counting them fails so
 	jobErrs   int                         // the next so many job writes fail
 	eventF    store.EventFilter
 }
@@ -124,6 +125,9 @@ func (f *fakeAuditStore) SearchJobs(_ context.Context, jf store.JobFilter) ([]st
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.jobF = jf
+	if f.jobErr != nil {
+		return nil, "", f.jobErr
+	}
 	var all []store.JobRow
 	for i := len(f.jobs) - 1; i >= 0; i-- {
 		if jobMatches(f.jobs[i], jf, true) {
@@ -141,6 +145,9 @@ func (f *fakeAuditStore) SearchJobs(_ context.Context, jf store.JobFilter) ([]st
 func (f *fakeAuditStore) CountJobs(_ context.Context, jf store.JobFilter) (map[string]int, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	if f.jobErr != nil {
+		return nil, f.jobErr
+	}
 	out := map[string]int{}
 	for _, r := range f.jobs {
 		if jobMatches(r, jf, false) {

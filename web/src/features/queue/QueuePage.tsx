@@ -14,7 +14,7 @@ import { Input, Notice } from "../../design/Form";
 import { useNow } from "../../lib/useNow";
 import { endOf } from "../audit/common";
 import { FreeCards } from "./FreeCards";
-import { devpodRow, failure, isDevPod, rowId, useJobTable, type JobColumn } from "./jobTable";
+import { failure, inLine, isDevPod, rowId, useJobTable, type JobColumn } from "./jobTable";
 import { SubmitDialog } from "./SubmitDialog";
 
 type Tab = "active" | "ended" | "line";
@@ -70,7 +70,7 @@ export function QueuePage() {
   const rows = useMemo((): Job[] => {
     if (tab === "ended") return past.data?.pages.flatMap((p) => p.items) ?? [];
     const d = tab === "line" ? line.data : active.data;
-    return [...(d?.items ?? []), ...(d?.devpods ?? []).map(devpodRow)];
+    return inLine(d?.items ?? [], d?.devpods);
   }, [tab, active.data, past.data, line.data]);
 
   const cols: JobColumn[] = tab === "line" ? ["position", "job", "owner", "state", "cluster", "size", "priority", "limit"] : ["job", "state", "where", "size", "priority", "limit", "submitted", "actions"];

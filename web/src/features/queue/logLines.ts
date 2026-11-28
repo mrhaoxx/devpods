@@ -99,7 +99,8 @@ function render(raw: string, style: Style): { spans: Span[]; text: string; style
       let j = i + 2;
       while (j < raw.length && raw[j] !== "\x07" && !(raw[j] === "\x1b" && raw[j + 1] === "\\")) j++;
       i = raw[j] === "\x1b" ? j + 1 : j;
-    } else i++; // a two-byte escape
+    } else if (next === "(" || next === ")") i += 2; // a character set chosen (tput sgr0's ESC ( B)
+    else i++; // a two-byte escape
   }
   flush();
   return { spans, text, style: cur };
@@ -230,6 +231,13 @@ export class LineBuffer {
     const older = b.lines.map((l, i) => ({ ...l, id: -(this.nextId + i) }));
     this.nextId += older.length;
     this.lines = [...older, ...this.lines];
+    this.version++;
+  }
+
+  /** clearRank: rank's lines go (its stream begins again: what it says is said anew). */
+  clearRank(rank: number) {
+    this.lines = this.lines.filter((l) => l.rank !== rank);
+    this.open.delete(rank);
     this.version++;
   }
 

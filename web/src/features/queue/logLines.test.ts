@@ -82,6 +82,22 @@ describe("LineBuffer", () => {
     expect(b.dropped).toBe(2);
   });
 
+  it("a rank's lines go when its stream begins again; the others' stay", () => {
+    const b = new LineBuffer();
+    b.push(0, "a\nopen");
+    b.push(1, "b\n");
+    b.clearRank(0);
+    expect(b.lines.map((l) => `${l.rank}:${l.text}`)).toEqual(["1:b"]);
+    b.push(0, "anew\n");
+    expect(b.lines.map((l) => `${l.rank}:${l.text}`)).toEqual(["1:b", "0:anew"]);
+  });
+
+  it("tput sgr0's character-set sequence leaves nothing on the line", () => {
+    const b = new LineBuffer();
+    b.push(0, "\x1b[1mbold\x1b(B\x1b[m plain\n");
+    expect(b.lines[0].text).toBe("bold plain");
+  });
+
   it("an earlier piece is put before what is there", () => {
     const b = new LineBuffer();
     b.push(0, "c\nd\n");

@@ -5,6 +5,7 @@
 package webui
 
 import (
+	"log/slog"
 	"net/http"
 	"slices"
 	"sort"
@@ -141,8 +142,12 @@ func (s *Server) listJobsFiltered(w http.ResponseWriter, r *http.Request, sess S
 		if wa != wb {
 			return !wa
 		}
-		if pa, pb := ja.Status.Position, jb.Status.Position; wa && pa != pb && pa > 0 && pb > 0 {
-			return pa < pb
+		// those with a place in line by it, before those with none (held)
+		if pa, pb := ja.Status.Position, jb.Status.Position; wa && pa != pb {
+			if pa > 0 && pb > 0 {
+				return pa < pb
+			}
+			return pa > 0
 		}
 		return ja.CreationTimestamp.Time.Before(jb.CreationTimestamp.Time)
 	})
@@ -192,10 +197,11 @@ func (s *Server) listJobsFiltered(w http.ResponseWriter, r *http.Request, sess S
 	}
 	kept := map[string]bool{} // of those ended here, the ones the store has too
 	if st != nil {
+		// the store away: the jobs under way are still listed and counted
+		// (from the cache); only a list of the ended fails, below
 		n, err := st.CountJobs(ctx, f)
 		if err != nil {
-			s.auditStoreErr(w, err)
-			return
+			slog.Warn("job_counts", "err", err)
 		}
 		for p, k := range n {
 			counts[p] += k

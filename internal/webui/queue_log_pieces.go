@@ -69,7 +69,8 @@ func (s *Server) keptLogPiece(w http.ResponseWriter, r *http.Request, key string
 		return n, true
 	}
 	size, body, err := s.keptLogBytes(r.Context(), key, func(size int64) (int64, int64, bool) {
-		end, n := size, int64(logPieceDefault)
+		end := size
+		var n int64
 		var ok bool
 		if q.Has("before") {
 			if end, ok = num("before", size); !ok {
@@ -92,12 +93,13 @@ func (s *Server) keptLogPiece(w http.ResponseWriter, r *http.Request, key string
 	}
 	start, end := body.start, body.start+int64(len(body.b))
 	// from a line's start: what is before the first line's end belongs to
-	// the piece before (unless no line ends here)
+	// the piece before — unless that is most of this piece (a line longer
+	// than half of it: a progress bar's), which is then given as it is.
+	// A piece asked for is never empty while the log has more before it:
+	// the next asking would be for the same place again.
 	if start > 0 {
-		if i := bytes.IndexByte(body.b, '\n'); i >= 0 && i+1 < len(body.b) {
+		if i := bytes.IndexByte(body.b, '\n'); i >= 0 && i+1 < len(body.b) && i+1 <= len(body.b)/2 {
 			body.b, start = body.b[i+1:], start+int64(i)+1
-		} else if i >= 0 && i+1 == len(body.b) {
-			body.b, start = nil, end
 		}
 	}
 	h := w.Header()
@@ -164,30 +166,39 @@ type grepMatch struct {
 // byLine: places are line numbers, not offsets.
 func (s *Server) grepLog(w http.ResponseWriter, rc io.Reader, text string, byLine bool) {
 	needle := []byte(strings.ToLower(text))
+	// read at most a buffer at a time: a line (or a log drawn with carriage
+	// returns only) longer than that is searched in pieces, never held whole
 	br := bufio.NewReaderSize(rc, 64<<10)
 	matches, more := []grepMatch{}, false
 	var offset, n int64
+read:
 	for {
-		line, err := br.ReadBytes('\n')
-		if len(line) > 0 {
-			if bytes.Contains(bytes.ToLower(line), needle) {
+		seg, err := br.ReadSlice('\n')
+		// each drawing of a line redrawn is searched by itself
+		for at := offset; len(seg) > 0; {
+			part := seg
+			if i := bytes.IndexByte(seg, '\r'); i >= 0 {
+				part = seg[:i+1]
+			}
+			if bytes.Contains(bytes.ToLower(part), needle) {
 				if len(matches) >= grepMax {
 					more = true
-					break
+					break read
 				}
-				at := offset
+				place := at
 				if byLine {
-					at = n
+					place = n
 				}
-				text := bytes.TrimRight(line, "\r\n")
-				if i := bytes.LastIndexByte(text, '\r'); i >= 0 { // a line redrawn: as it was left
-					text = text[i+1:]
-				}
-				matches = append(matches, grepMatch{At: at, Line: string(text[:min(len(text), grepLineMax)])})
+				shown := bytes.TrimRight(part, "\r\n")
+				matches = append(matches, grepMatch{At: place, Line: string(shown[:min(len(shown), grepLineMax)])})
 			}
-			offset, n = offset+int64(len(line)), n+1
+			at += int64(len(part))
+			seg = seg[len(part):]
+			offset = at
 		}
-		if err != nil {
+		if err == nil {
+			n++ // a line ended
+		} else if err != bufio.ErrBufferFull {
 			break
 		}
 	}

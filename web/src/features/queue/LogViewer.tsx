@@ -14,6 +14,7 @@ const PIECE = 256 << 10; // a piece of a kept log
 const TAIL_LINES = 5000; // of a running rank, when opened
 const LINE_H = 18;
 const WRAPPED_MAX = 2000; // wrapped lines are not windowed: only the last so many
+const RECONNECT_MS = 1000; // a followed stream that ended is opened again after this
 const RANK_COLOURS = ["#58a6ff", "#3fb950", "#d29922", "#bc8cff", "#39c5cf", "#ffa198", "#e3b341", "#d2a8ff"];
 
 type Found = { at: number; line: string };
@@ -105,27 +106,56 @@ export function LogViewer({ job, rank, attempt }: { job: Job; rank: number | "al
     bump();
     let alive = true;
     if (live && typeof EventSource !== "undefined") {
-      const sources = ranks.filter(rankLive).map((r) => {
-        const es = new EventSource(`${url(r)}&follow=1&cr=1${fromStart ? "" : `&tailLines=${TAIL_LINES}`}`);
-        const on = (kind: LineEvent) => (m: MessageEvent<string>) => {
+      // one stream: a rank's own, or — several ranks — all of them in one
+      // (each event named with its rank), so a job of many ranks holds one
+      // connection. It replays from the ranks' last lines each time it is
+      // opened: opened again (it ended, the connection dropped), what was
+      // shown of it goes first.
+      const tail = fromStart ? "" : `&tailLines=${TAIL_LINES}`;
+      const many = ranks.length > 1;
+      const src = many ? `/api/jobs/${job.id}/logs?rank=all&follow=1&cr=1${tail}` : `${url(ranks[0])}&follow=1&cr=1${tail}`;
+      let es: EventSource | undefined;
+      let again = 0;
+      let opened = 0;
+      const open = () => {
+        es = new EventSource(src);
+        const on = (r: number, kind: LineEvent) => (m: MessageEvent<string>) => {
           b.event(r, kind, m.data);
           bump();
         };
-        es.onopen = () => setLoaded(true);
-        es.onmessage = on("line");
-        for (const k of ["cr", "nl", "part"] as const) es.addEventListener(k, on(k) as EventListener);
-        return es;
-      });
+        es.onopen = () => {
+          if (opened++ > 0) {
+            for (const r of ranks) b.clearRank(r);
+            bump();
+          }
+          setLoaded(true);
+        };
+        if (many) {
+          for (const r of ranks) for (const k of ["line", "cr", "nl", "part"] as const) es.addEventListener(`${k}.${r}`, on(r, k) as EventListener);
+        } else {
+          es.onmessage = on(ranks[0], "line");
+          for (const k of ["cr", "nl", "part"] as const) es.addEventListener(k, on(ranks[0], k) as EventListener);
+        }
+        // ended or dropped: not the browser's own retry (it would not say
+        // so), ours — while this is still what is shown
+        es.onerror = () => {
+          es?.close();
+          if (alive) again = window.setTimeout(open, RECONNECT_MS);
+        };
+      };
+      open();
       return () => {
         alive = false;
-        sources.forEach((es) => es.close());
+        window.clearTimeout(again);
+        es?.close();
       };
     }
     // kept: each rank's end, the ranks one after another
     void (async () => {
       for (const r of ranks) {
         try {
-          const res = await fetch(`${url(r)}&tail=${PIECE}`);
+          // (a rank that ended while its job still runs is read from its Pod: its last lines)
+          const res = await fetch(`${url(r)}&tail=${PIECE}&tailLines=${TAIL_LINES}`);
           if (!alive) return;
           if (!res.ok) {
             const body = (await res.json().catch(() => ({}))) as { message?: string };
@@ -158,18 +188,25 @@ export function LogViewer({ job, rank, attempt }: { job: Job; rank: number | "al
   useEffect(() => {
     if (follow && box.current) box.current.scrollTop = box.current.scrollHeight;
   });
+  // what is loaded does not fill the box (nothing to scroll): the piece before is loaded too
+  useEffect(() => {
+    const el = box.current;
+    if (el && el.clientHeight > 0 && el.scrollHeight <= el.clientHeight && part && part.start > 0) void loadEarlier();
+  });
 
   // an earlier piece of a kept log, when its top comes in sight
   const loadEarlier = useCallback(async () => {
     if (single === null || !part || part.start <= 0 || loadingEarlier.current) return;
     loadingEarlier.current = true;
+    const b = buf.current;
     try {
       const res = await fetch(`${url(single)}&before=${part.start}&bytes=${PIECE}`);
       if (!res.ok) return;
       const text = await res.text();
-      const before = buf.current.lines.length;
-      buf.current.prepend(single, text);
-      const added = buf.current.lines.length - before;
+      if (buf.current !== b) return; // another rank or start is shown now
+      const before = b.lines.length;
+      b.prepend(single, text);
+      const added = b.lines.length - before;
       setPart({ start: Number(res.headers.get("X-Log-Start") ?? 0), size: part.size });
       if (box.current) box.current.scrollTop += added * LINE_H; // what was in sight stays
       bump();
@@ -209,17 +246,20 @@ export function LogViewer({ job, rank, attempt }: { job: Job; rank: number | "al
   const partial = (part !== null && part.start > 0) || buf.current.dropped > 0 || (live && !fromStart);
   const searchAll = async () => {
     if (single === null || !query) return;
+    const b = buf.current;
     const res = await fetch(`${url(single)}&grep=${encodeURIComponent(query)}`);
     if (!res.ok) return;
     const body = (await res.json()) as { matches: Found[]; more: boolean };
-    setFound({ query, ...body });
+    if (buf.current === b) setFound({ query, ...body });
   };
   // a found line of a kept log: the piece around it
   const jump = async (m: Found) => {
     if (single === null || !part) return;
+    const was = buf.current;
     const res = await fetch(`${url(single)}&before=${Math.min(part.size, m.at + PIECE / 2)}&bytes=${PIECE}`);
     if (!res.ok) return;
     const text = await res.text();
+    if (buf.current !== was) return; // another rank or start is shown now
     const b = new LineBuffer();
     b.push(single, text);
     buf.current = b;
@@ -316,7 +356,11 @@ export function LogViewer({ job, rank, attempt }: { job: Job; rank: number | "al
           className="mono relative min-h-24 flex-1 overflow-auto px-3 py-2 text-[11.5px]"
           style={{ background: "#0d1117", color: "#d1d7e0", lineHeight: `${LINE_H}px` }}
         >
-          {part && part.start > 0 && <div style={{ color: "#6e7681", height: LINE_H }}>── 往上滚动加载更早的输出（还有 {fmtBytes(part.start)}）──</div>}
+          {part && part.start > 0 && (
+            <button type="button" onClick={() => void loadEarlier()} style={{ color: "#58a6ff", height: LINE_H }} className="block hover:underline">
+              ── 加载更早的输出（还有 {fmtBytes(part.start)}；往上滚动也会加载）──
+            </button>
+          )}
           {live && !fromStart && loaded && (
             <button type="button" onClick={() => setFromStart(true)} style={{ color: "#58a6ff", height: LINE_H }} className="block hover:underline">
               ── 显示的是最后 {TAIL_LINES} 行起的输出：点这里从头加载 ──
