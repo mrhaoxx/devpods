@@ -65,10 +65,14 @@ func TestDevPodMigrateAndRedeploy(t *testing.T) {
 			}
 			time.Sleep(100 * time.Millisecond)
 		}
-		// read back through the cache, which may trail the write a moment
-		waitFor(t, func() bool { return selector()["kubernetes.io/hostname"] == "mg-node-1" })
+		if got := selector()["kubernetes.io/hostname"]; got != "mg-node-1" {
+			t.Fatalf("node selector %v", selector())
+		}
+		// at once, before the cache has the pin: it is still undone
 		patch(root, `{"node":""}`, http.StatusOK) // back to the scheduler's choice
-		waitFor(t, func() bool { _, pinned := selector()["kubernetes.io/hostname"]; return !pinned })
+		if _, pinned := selector()["kubernetes.io/hostname"]; pinned {
+			t.Fatalf("still pinned: %v", selector())
+		}
 	})
 
 	t.Run("redeploy deletes the Pod; without one it is 409", func(t *testing.T) {

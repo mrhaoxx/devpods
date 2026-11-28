@@ -881,8 +881,22 @@ func (s *Server) handlePatchDevPod(w http.ResponseWriter, r *http.Request) {
 		s.writeErr(w, http.StatusBadRequest, "BAD_REQUEST", "malformed request body: "+err.Error(), nil)
 		return
 	}
-	// The cached copy can trail the controller's status writes; on a
-	// version conflict re-read from the API server and apply again.
+	// The change is applied to the DevPod as the API server has it, not
+	// the cached copy: that can trail a change made a moment ago, and
+	// undoing such a change would look like nothing to do (answered 200,
+	// nothing written).
+	fresh := &devpodv1alpha1.DevPod{}
+	if err := s.k(r).Reader.Get(r.Context(), client.ObjectKeyFromObject(dp), fresh); err != nil {
+		if apierrors.IsNotFound(err) {
+			s.writeErr(w, http.StatusNotFound, "NOT_FOUND", "devpod not found", nil)
+			return
+		}
+		s.writeErr(w, http.StatusInternalServerError, "INTERNAL", err.Error(), nil)
+		return
+	}
+	dp = fresh
+	// On a version conflict (the controller's status writes) it is read
+	// again and applied again.
 	for attempt := 0; ; attempt++ {
 		resp, apiErr := s.patchDevPod(r, sess, dp, &req)
 		if apiErr == nil {
