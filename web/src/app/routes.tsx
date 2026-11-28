@@ -21,6 +21,7 @@ import { HttpAuthPage } from "../features/devpods/HttpAuthPage";
 import { ReservationsPage } from "../features/reservations/ReservationsPage";
 import { QueuePage } from "../features/queue/QueuePage";
 import { JobPage } from "../features/queue/JobPage";
+import { AdminQueuePage } from "../features/queue/AdminQueuePage";
 import { AccessPage } from "../features/access/AccessPage";
 import { GroupsPage } from "../features/access/GroupsPage";
 import { AdminReservationsPage } from "../features/reservations/AdminReservationsPage";
@@ -85,6 +86,7 @@ export function AppRoutes() {
           <Route path="admin/images" element={<ImagesPage everyone />} />
           <Route path="admin/configs" element={<ConfigsPage everyone />} />
           <Route path="admin/reservations" element={<AdminReservationsPage />} />
+          <Route path="admin/queue" element={<AdminQueuePage />} />
           <Route path="admin/access" element={<AccessPage />} />
           <Route path="admin/groups" element={<GroupsPage />} />
         </Route>

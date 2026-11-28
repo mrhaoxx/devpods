@@ -70,7 +70,7 @@ export function Sidebar({ me, onNavigate }: { me: Me; onNavigate?: () => void })
     ...(me.features.snapshots ? [{ to: "/images", label: "我的镜像", icon: "◫" }] : []),
     { to: "/configs", label: "配置", icon: "▧" },
     ...(me.features.reservations ? [{ to: "/reservations", label: "节点预约", icon: "▥" }] : []),
-    ...(me.features.queue ? [{ to: "/queue", label: "队列", icon: "☰" }] : []),
+    ...(me.features.queue ? [{ to: "/queue", label: "我的任务", icon: "☰" }] : []),
     ...(audit ? [{ to: "/sessions", label: "我的会话", icon: "◷" }] : []),
   ];
   const settings: Item[] = [{ to: "/settings", label: "密钥与凭证", icon: "⚙", hint: "SSH 公钥、访问令牌、镜像仓库凭证" }];
@@ -84,6 +84,7 @@ export function Sidebar({ me, onNavigate }: { me: Me; onNavigate?: () => void })
     ...(me.features.snapshots ? [{ to: "/admin/images", label: "全部镜像", icon: "◫" }] : []),
     { to: "/admin/configs", label: "全部配置", icon: "▧" },
     ...(me.features.reservations ? [{ to: "/admin/reservations", label: "预约管理", icon: "◷" }] : []),
+    ...(me.features.queue ? [{ to: "/admin/queue", label: "全部任务", icon: "☰" }] : []),
     { to: "/admin/access", label: "访问控制", icon: "⚿" },
     { to: "/admin/groups", label: "用户组", icon: "☷" },
   ];

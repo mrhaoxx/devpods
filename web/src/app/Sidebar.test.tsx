@@ -26,14 +26,19 @@ describe("Sidebar", () => {
     expect(screen.queryByRole("link", { name: /我管理的机器/ })).toBeNull();
   });
 
-  it("队列 only where the queue is on", async () => {
+  it("我的任务 only where the queue is on; 全部任务 for admins there", async () => {
     stubFetch({});
     const off = stubMe();
-    const { unmount } = renderWithProviders(<Sidebar me={off} />, { me: off });
-    expect(screen.queryByRole("link", { name: /队列/ })).toBeNull();
-    unmount();
+    const first = renderWithProviders(<Sidebar me={off} />, { me: off });
+    expect(screen.queryByRole("link", { name: /任务/ })).toBeNull();
+    first.unmount();
     const on = stubMe({ features: { ...stubMe().features, queue: true } });
-    renderWithProviders(<Sidebar me={on} />, { me: on });
-    expect(screen.getByRole("link", { name: /队列/ })).toBeTruthy();
+    const second = renderWithProviders(<Sidebar me={on} />, { me: on });
+    expect(screen.getByRole("link", { name: /我的任务/ }).getAttribute("href")).toBe("/queue");
+    expect(screen.queryByRole("link", { name: /全部任务/ })).toBeNull();
+    second.unmount();
+    const admin = stubMe({ admin: true, features: { ...stubMe().features, queue: true } });
+    renderWithProviders(<Sidebar me={admin} />, { me: admin });
+    expect(screen.getByRole("link", { name: /全部任务/ }).getAttribute("href")).toBe("/admin/queue");
   });
 });
