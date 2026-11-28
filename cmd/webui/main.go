@@ -265,8 +265,9 @@ func main() {
 		os.Exit(1)
 	}
 	if srv.Queue != nil {
-		srv.PodLogs = podLogs(restCfg, srv.Clusters)
-		srv.PodAttach = podAttach(restCfg, srv.Clusters)
+		// the registry is made below: asked for when a log is read
+		srv.PodLogs = podLogs(restCfg, srv.ClusterRegistry)
+		srv.PodAttach = podAttach(restCfg, srv.ClusterRegistry)
 	}
 	if srv.Snapshots, err = snf.build(restCfg); err != nil {
 		slog.Error("snapshots", "err", err)

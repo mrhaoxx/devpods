@@ -52,25 +52,28 @@ func (f *queueFlags) build() (*webui.QueueRules, error) {
 
 // podAttach attaches to a Pod's container: in the console's own cluster
 // ("") through its own config, in another through that cluster's agent.
-func podAttach(local *rest.Config, reg *clusters.Registry) webui.PodAttacher {
+func podAttach(local *rest.Config, reg func() *clusters.Registry) webui.PodAttacher {
 	return func(ctx context.Context, cluster, ns, pod, container string, tty bool) (*kattach.Conn, error) {
-		cfg := local
-		if cluster != "" && reg != nil {
-			cfg = reg.RESTConfig(cluster)
-		}
-		return kattach.Dial(ctx, cfg, ns, pod, container, tty)
+		return kattach.Dial(ctx, clusterConfig(local, reg, cluster), ns, pod, container, tty)
 	}
+}
+
+// clusterConfig: how cluster's API server is reached for what the cached
+// clients cannot do (a Pod's log, attach) — the console's own ("", or a
+// console of one) through local, another through its agent. reg says the
+// registry as it is when asked: it is made after these readers are.
+func clusterConfig(local *rest.Config, reg func() *clusters.Registry, cluster string) *rest.Config {
+	if r := reg(); cluster != "" && r != nil {
+		return r.RESTConfig(cluster)
+	}
+	return local
 }
 
 // podLogs reads a Pod's log: in the console's own cluster ("") through
 // its own config, in another through that cluster's agent.
-func podLogs(local *rest.Config, reg *clusters.Registry) func(ctx context.Context, cluster, ns, pod, container string, follow bool) (io.ReadCloser, error) {
+func podLogs(local *rest.Config, reg func() *clusters.Registry) func(ctx context.Context, cluster, ns, pod, container string, follow bool) (io.ReadCloser, error) {
 	return func(ctx context.Context, cluster, ns, pod, container string, follow bool) (io.ReadCloser, error) {
-		cfg := local
-		if cluster != "" && reg != nil {
-			cfg = reg.RESTConfig(cluster)
-		}
-		cs, err := kubernetes.NewForConfig(cfg)
+		cs, err := kubernetes.NewForConfig(clusterConfig(local, reg, cluster))
 		if err != nil {
 			return nil, err
 		}

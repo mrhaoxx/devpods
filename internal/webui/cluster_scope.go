@@ -433,3 +433,7 @@ func (s *Server) clusterLabel(cc *clusters.ClusterClients) string {
 	}
 	return cc.Name
 }
+
+// ClusterRegistry: the registry of clusters as it is now (nil in a
+// console of one) — for what is set up before the registry is made.
+func (s *Server) ClusterRegistry() *clusters.Registry { return s.Clusters }
