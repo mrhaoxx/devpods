@@ -9,6 +9,7 @@ import (
 	"io"
 	"net/http"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -23,6 +24,7 @@ import (
 	devpodv1alpha1 "github.com/mrhaoxx/devpod/api/v1alpha1"
 	"github.com/mrhaoxx/devpod/internal/agent"
 	"github.com/mrhaoxx/devpod/internal/gpures"
+	"github.com/mrhaoxx/devpod/internal/webui"
 )
 
 // A job of a partition of two clusters starts in the one with room — its
@@ -397,5 +399,52 @@ func TestSubmitCrossClusterBesideAClusterOfSmallerCards(t *testing.T) {
 	})
 	if code != http.StatusOK {
 		t.Fatalf("dry run: %d %v", code, out)
+	}
+}
+
+// countingReader counts the reads of the reservations it passes on.
+type countingReader struct {
+	client.Reader
+	reservationLists *atomic.Int32
+}
+
+func (c countingReader) List(ctx context.Context, list client.ObjectList, opts ...client.ListOption) error {
+	if _, ok := list.(*devpodv1alpha1.NodeReservationList); ok {
+		c.reservationLists.Add(1)
+	}
+	return c.Reader.List(ctx, list, opts...)
+}
+
+// One request for the free cards reads the reservations once, however
+// many clusters it covers (they are read from the API server, not a
+// cache); so does a round of the queue with nothing to start.
+func TestReservationsReadOncePerRequest(t *testing.T) {
+	w := partitionWorld(t, "pr", map[string]int64{"pr-a1": 8}, map[string]int64{"pr-b1": 8})
+	w.s.Reservations = &webui.ReservationRules{}
+	var n atomic.Int32
+	w.s.Reader = countingReader{Reader: w.s.Reader, reservationLists: &n}
+	var items []any
+	w.until("both clusters say their free cards", func() bool {
+		n.Store(0)
+		code, out, _ := w.call("pr-alice", "GET", "/api/jobs/free", "")
+		items, _ = out["items"].([]any)
+		return code == http.StatusOK && len(items) == 2
+	})
+	if got := n.Load(); got != 1 {
+		t.Fatalf("the free cards of %d clusters read the reservations %d times", len(items), got)
+	}
+	// a job waiting (a's cards are held by other pods): the round plans
+	// both clusters as one
+	w.s.SetOtherUsageForTest(func(c string) map[string]agent.NodeUsage {
+		if c == "a" {
+			return map[string]agent.NodeUsage{"pr-a1": {GPU: 8}}
+		}
+		return nil
+	})
+	submitTo(t, w, "pr", `"nodes":2,"gpus":8,"cpus":4,"command":"true","allowCrossCluster":true,"privileges":{"hostNetwork":true}`)
+	n.Store(0)
+	w.s.QueueRound(context.Background())
+	if got := n.Load(); got != 1 {
+		t.Fatalf("a round over 2 clusters read the reservations %d times", got)
 	}
 }

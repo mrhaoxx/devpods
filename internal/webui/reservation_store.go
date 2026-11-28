@@ -8,7 +8,9 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
+	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -28,9 +30,42 @@ import (
 // resCluster: the cluster the request is about, as reservations name it.
 func (s *Server) resCluster(ctx context.Context) string { return s.kc(ctx).Name }
 
+// reservationsOnce: what one request that only reads (or one round of
+// the queue) has read of the reservations — read from the API server
+// once for all the clusters it goes over, not once for each.
+type reservationsOnce struct {
+	once sync.Once
+	all  []devpodv1alpha1.NodeReservation
+	err  error
+}
+
+type reservationsOnceKey struct{}
+
+// readReservationsOnce: ctx in which the reservations are read at most
+// once (at the first asking). For what only reads: something that makes
+// or changes a reservation reads them afresh each time.
+func readReservationsOnce(ctx context.Context) context.Context {
+	return context.WithValue(ctx, reservationsOnceKey{}, &reservationsOnce{})
+}
+
+// readReservationsAfresh: ctx in which they are read anew at each asking,
+// whatever ctx had read.
+func readReservationsAfresh(ctx context.Context) context.Context {
+	return context.WithValue(ctx, reservationsOnceKey{}, (*reservationsOnce)(nil))
+}
+
 // nodeReservations: every reservation the console keeps (of all its
-// clusters), not being deleted.
+// clusters), not being deleted — as ctx has read them already
+// (readReservationsOnce), else afresh. The slice is the caller's own.
 func (s *Server) nodeReservations(ctx context.Context) ([]devpodv1alpha1.NodeReservation, error) {
+	if m, _ := ctx.Value(reservationsOnceKey{}).(*reservationsOnce); m != nil {
+		m.once.Do(func() { m.all, m.err = s.listReservations(ctx) })
+		return slices.Clone(m.all), m.err
+	}
+	return s.listReservations(ctx)
+}
+
+func (s *Server) listReservations(ctx context.Context) ([]devpodv1alpha1.NodeReservation, error) {
 	var list devpodv1alpha1.NodeReservationList
 	if err := s.Reader.List(ctx, &list); err != nil {
 		return nil, err

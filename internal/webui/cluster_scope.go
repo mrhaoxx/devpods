@@ -221,6 +221,11 @@ func (s *Server) withCluster(next http.Handler) http.Handler {
 			next.ServeHTTP(w, r)
 			return
 		}
+		// a request that only reads goes over the reservations once,
+		// however many clusters it covers
+		if r.Method == http.MethodGet {
+			r = r.WithContext(readReservationsOnce(r.Context()))
+		}
 		// /api/clusters/{cluster}/<path> → /api/<path>, in that cluster
 		name := ""
 		if rest, ok := strings.CutPrefix(r.URL.Path, "/api/clusters/"); ok {

@@ -37,6 +37,7 @@ func (s *Server) QueueRound(ctx context.Context) {
 		return
 	}
 	now := s.Queue.now()
+	ctx = readReservationsOnce(ctx) // one look at the reservations for all its clusters
 	var all devpodv1alpha1.JobList
 	if err := s.Reader.List(ctx, &all); err != nil {
 		slog.Warn("queue", "err", err)
@@ -537,7 +538,7 @@ func (s *Server) queueGroup(ctx context.Context, group []string, jobsOf, endedOf
 		// at the reservations afresh: one made since the plan was read
 		// (whose own look did not see this job yet) is given way to
 		if !j.Spec.Preemptible && s.Reservations != nil {
-			if fresh, err := s.nodeReservations(ctx); err == nil {
+			if fresh, err := s.nodeReservations(readReservationsAfresh(ctx)); err == nil {
 				kept := true
 				for _, c := range viewed {
 					local := st
