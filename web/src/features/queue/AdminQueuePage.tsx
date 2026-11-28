@@ -97,9 +97,9 @@ export function AdminQueuePage() {
             {label}
           </Chip>
         ))}
-        <Input aria-label="按用户过滤" placeholder="用户" value={user} onChange={(e) => set({ user: e.target.value })} className="mono !h-7 w-28 text-xs" />
-        <Input aria-label="按集群或分区过滤" placeholder="集群 / 分区" value={where} onChange={(e) => set({ where: e.target.value })} className="mono !h-7 w-32 text-xs" />
-        <Input aria-label="按名称或 ID 过滤" placeholder="名称或 ID" value={q} onChange={(e) => set({ q: e.target.value })} className="!h-7 w-36 text-xs" />
+        <Input aria-label="按用户过滤" placeholder="用户" value={user} onChange={(e) => set({ user: e.target.value })} className="mono !h-7 !w-28 text-xs" />
+        <Input aria-label="按集群或分区过滤" placeholder="集群 / 分区" value={where} onChange={(e) => set({ where: e.target.value })} className="mono !h-7 !w-32 text-xs" />
+        <Input aria-label="按名称或 ID 过滤" placeholder="名称或 ID" value={q} onChange={(e) => set({ q: e.target.value })} className="!h-7 !w-36 text-xs" />
         <span className="flex-1" />
         <Button onClick={() => setRules(true)}>优先级规则…</Button>
         <RefreshControl every={every} onEvery={setEvery} onRefresh={() => void list.refetch()} busy={list.isFetching} />

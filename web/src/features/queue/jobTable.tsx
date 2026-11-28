@@ -57,7 +57,7 @@ export function whereText(j: Job): string {
 
 const at = (t: string) => new Date(t).toLocaleString("zh-CN", { month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit", hour12: false });
 
-export type JobColumn = "position" | "job" | "owner" | "state" | "where" | "cluster" | "size" | "priority" | "limit" | "submitted" | "actions";
+export type JobColumn = "position" | "job" | "owner" | "state" | "where" | "cluster" | "size" | "priority" | "limit" | "submitted" | "finished" | "actions";
 
 /** useJobTable: the columns asked for, what may be done to rows (readOnly: nothing), and the dialogs to render. */
 export function useJobTable(opts: { columns: JobColumn[]; now: number; readOnly?: boolean; onError(msg: string): void }) {
@@ -143,6 +143,7 @@ export function useJobTable(opts: { columns: JobColumn[]; now: number; readOnly?
       priority: { id: "priority", header: "优先级", meta: { priority: 2, width: 64 }, cell: ({ row }) => row.original.priority },
       limit: { id: "limit", header: "时长上限", meta: { priority: 2, width: 80 }, cell: ({ row }) => (isDevPod(row.original) ? "—" : fmtHours(row.original.timeLimitSeconds * 1000)) },
       submitted: { id: "submitted", header: "提交于", meta: { priority: 3, width: 110 }, cell: ({ row }) => <span className="text-muted">{at(row.original.submitted)}</span> },
+      finished: { id: "finished", header: "结束于", meta: { priority: 2, width: 110 }, cell: ({ row }) => <span className="text-muted">{row.original.finishedAt ? at(row.original.finishedAt) : "—"}</span> },
       actions: {
         id: "actions",
         header: "",

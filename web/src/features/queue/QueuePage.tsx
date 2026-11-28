@@ -73,7 +73,11 @@ export function QueuePage() {
     return inLine(d?.items ?? [], d?.devpods);
   }, [tab, active.data, past.data, line.data]);
 
-  const cols: JobColumn[] = tab === "line" ? ["position", "job", "owner", "state", "cluster", "size", "priority", "limit"] : ["job", "state", "where", "size", "priority", "limit", "submitted", "actions"];
+  // the ended are in the order they ended: that is the time shown
+  const cols: JobColumn[] =
+    tab === "line"
+      ? ["position", "job", "owner", "state", "cluster", "size", "priority", "limit"]
+      : ["job", "state", "where", "size", "priority", "limit", tab === "ended" ? "finished" : "submitted", "actions"];
   const table = useJobTable({ columns: cols, now, readOnly: tab === "line", onError: setActionError });
   const cur = tab === "ended" ? past : tab === "line" ? line : active;
   const loaded = tab === "ended" ? !!past.data : tab === "line" ? !!line.data : !!active.data;
