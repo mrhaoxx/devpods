@@ -816,6 +816,24 @@ export type JobEstimate = {
   warnings?: string[];
 };
 export type JobLimits = { maxPriority: number; unlimitedPriority: boolean; defaultTimeLimitSeconds: number; maxTimeLimitSeconds: number };
+/** The states a job list is asked for: active (waiting, starting, running) or a phase. */
+export type JobState = "active" | JobPhase;
+export type JobQuery = { mine?: boolean; states?: JobState[]; owner?: string; cluster?: string; partition?: string; q?: string; cursor?: string; limit?: number };
+export type JobPage = { items: Job[]; devpods?: QueuedDevPod[]; next?: string; counts?: Partial<Record<JobPhase, number>> };
+/** searchJobs: the job list as the pages ask it — the jobs under way first, in the line's order (all of them),
+ *  then the ended, the last to end first, a page from cursor; counts by state under the same filter but for the states. */
+export const searchJobs = (q: JobQuery) => {
+  const p = new URLSearchParams();
+  if (q.mine) p.set("mine", "1");
+  for (const s of q.states ?? []) p.append("state", s);
+  if (q.owner) p.set("owner", q.owner);
+  if (q.cluster) p.set("cluster", q.cluster);
+  if (q.partition) p.set("partition", q.partition);
+  if (q.q) p.set("q", q.q);
+  if (q.cursor) p.set("cursor", q.cursor);
+  p.set("limit", String(q.limit ?? 50));
+  return req<JobPage>("GET", `/api/jobs?${p.toString()}`);
+};
 /** listJobs: the queues — or, ended, the jobs that have ended (kept in the audit store), the last to end first, a page at a time (next: the next page's cursor). */
 export const listJobs = (q: { mine?: boolean; ended?: boolean; cursor?: string } = {}) => {
   const p = new URLSearchParams();

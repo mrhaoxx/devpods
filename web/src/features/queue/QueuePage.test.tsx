@@ -24,32 +24,47 @@ describe("QueuePage", () => {
     vi.useRealTimers();
   });
 
-  it("lists the queue: place, job, user, size, priority, limit, state; 我的 filters; a row opens the job", async () => {
+  it("my jobs in progress: what each is doing and where; the tabs say how many; no help paragraph", async () => {
     vi.useFakeTimers({ toFake: ["Date"] });
     vi.setSystemTime(new Date("2026-11-27T04:00:00Z"));
-    const calls = stubFetch({ "/api/jobs": { items: jobs }, "/api/jobs/free": { items: [{ gpu: 4, cpu: 188, maxGPU: 4, machines: 1 }] } });
+    const running = { ...jobs[0], owner: "u", mine: true, canManage: true, cluster: "st", ranks: [{ rank: 0, node: "g1" }, { rank: 1, node: "g2" }] };
+    const calls = stubFetch({
+      "/api/jobs": { items: [running, jobs[1]], counts: { Running: 1, Queued: 1, Succeeded: 1280, Failed: 4 } },
+      "/api/jobs/free": { items: [{ gpu: 4, cpu: 188, maxGPU: 4, machines: 1 }] },
+    });
     page();
-    expect(await screen.findByText("队列现在可用：4 卡 · 188 核（单台最多 4 卡）")).toBeTruthy();
-    expect(screen.getByText("dp job submit")).toBeTruthy(); // inside a DevPod it is dp's
     await screen.findByText(/run01 · sft/);
+    const first = calls.find((c) => c.url.pathname === "/api/jobs")!;
+    expect(first.url.searchParams.get("mine")).toBe("1");
+    expect(first.url.searchParams.getAll("state")).toEqual(["active"]);
+    expect(within(screen.getByRole("button", { name: /进行中/ })).getByText("2")).toBeTruthy();
+    expect(within(screen.getByRole("button", { name: /已结束/ })).getByText("1284")).toBeTruthy();
     const table = screen.getByRole("table");
-    for (const h of ["排位", "任务", "用户", "规模", "优先级", "时长上限", "状态"]) expect(within(table).getByText(h)).toBeTruthy();
-    expect(within(table).getByText(/run01 · sft/)).toBeTruthy();
-    expect(within(table).getByText("⚡")).toBeTruthy();
-    expect(within(table).getByText("2 台 × 8 卡")).toBeTruthy();
+    for (const h of ["任务", "状态", "在哪", "规模"]) expect(within(table).getByText(h)).toBeTruthy();
+    expect(within(table).queryByText("用户")).toBeNull(); // they are all mine
+    expect(within(table).getByText("st · g1、g2")).toBeTruthy();
     expect(within(table).getByText("● 运行中 · 已 3h，最多再 9h")).toBeTruthy();
     expect(within(table).getByText("○ 等待 · 排在 run01 后")).toBeTruthy();
-    fireEvent.click(screen.getByRole("button", { name: "我的" }));
-    await waitFor(() => expect(calls.some((c) => c.url.pathname === "/api/jobs" && c.url.searchParams.get("mine") === "1")).toBe(true));
-    // 全部 clears both at once
-    fireEvent.click(screen.getByRole("button", { name: "已结束" }));
-    await waitFor(() => expect(screen.getByRole("button", { name: "已结束" }).getAttribute("aria-pressed")).toBe("true"));
-    fireEvent.click(screen.getByRole("button", { name: "全部" }));
-    await waitFor(() => expect(screen.getByRole("button", { name: "全部" }).getAttribute("aria-pressed")).toBe("true"));
-    expect(screen.getByRole("button", { name: "我的" }).getAttribute("aria-pressed")).toBe("false");
-    expect(screen.getByRole("button", { name: "已结束" }).getAttribute("aria-pressed")).toBe("false");
+    expect(screen.queryByText(/任务排队等开放预约的机器/)).toBeNull();
     fireEvent.click(await screen.findByText(/run01 · sft/));
     expect(await screen.findByText("job page")).toBeTruthy();
+  });
+
+  it("the cards free now: a card for each cluster with some and each partition, the rest folded", async () => {
+    const free = (cluster: string, gpu: number, total: number) => ({ cluster, gpu, cpu: 10, maxGPU: gpu, machines: 1, models: total ? [{ model: "A100", gpu, total, machines: 1 }] : [] });
+    stubFetch({
+      "/api/jobs": { items: [] },
+      "/api/jobs/free": { items: [free("mulan", 16, 64), free("st", 0, 32), free("yc", 0, 0)] },
+      "/api/partitions": { items: [{ name: "gpu", clusters: ["mulan", "st"] }] },
+    });
+    page();
+    const mulan = within(await screen.findByRole("group", { name: "mulan 空闲" }));
+    expect(mulan.getByText("16")).toBeTruthy();
+    expect(mulan.getByText("/ 64 卡")).toBeTruthy();
+    expect(within(await screen.findByRole("group", { name: "分区 gpu（mulan、st） 空闲" })).getByText("/ 96 卡")).toBeTruthy();
+    expect(screen.queryByRole("group", { name: "st 空闲" })).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: /另 2 个集群没有空卡/ }));
+    expect(screen.getByRole("group", { name: "st 空闲" })).toBeTruthy();
   });
 
   it("a failed refresh keeps what was shown, saying so", async () => {
@@ -64,25 +79,10 @@ describe("QueuePage", () => {
     expect(screen.getByText(/run01 · sft/)).toBeTruthy();
   });
 
-  it("DevPods waiting in line are listed in it, marked so, in their place", async () => {
-    const waiting = { ...jobs[0], id: "qq111", title: "", phase: "Queued", position: 1, reason: "capacity", ranks: undefined, startedAt: undefined };
-    stubFetch({
-      "/api/jobs": { items: [waiting], devpods: [{ name: "u-dev", owner: "u", mine: true, priority: 0, position: 2, reason: "behind", detail: { head: "qq111" }, queuedAt: "2026-11-27T01:00:00Z", gpus: 1, cpus: 4 }] },
-      "/api/jobs/free": { items: [] },
-    });
-    page();
-    expect(await screen.findByText(/DevPod u-dev/)).toBeTruthy();
-    const rows = screen.getAllByRole("row").map((r) => r.textContent ?? "");
-    const job = rows.findIndex((t) => t.includes("qq111") && t.includes("#1"));
-    const devpod = rows.findIndex((t) => t.includes("DevPod u-dev") && t.includes("#2"));
-    expect(job).toBeGreaterThan(0);
-    expect(devpod).toBeGreaterThan(job);
-  });
-
-  it("one's own jobs and DevPods in line are managed from the list: a row's menu, or several picked at once", async () => {
+  it("my jobs and my DevPods in line are managed from the list: a row's menu, or several picked at once", async () => {
     const mine2 = { ...jobs[1], id: "mine2", position: 2 };
     const calls = stubFetch({
-      "/api/jobs": { items: [...jobs, mine2], devpods: [{ name: "u-dev", owner: "u", mine: true, priority: 0, position: 3, reason: "behind", queuedAt: "2026-11-27T01:00:00Z", gpus: 1, cpus: 4 }] },
+      "/api/jobs": { items: [jobs[1], mine2], devpods: [{ name: "u-dev", owner: "u", mine: true, priority: 0, position: 3, reason: "behind", queuedAt: "2026-11-27T01:00:00Z", gpus: 1, cpus: 4 }] },
       "/api/jobs/free": { items: [] },
       "PATCH /api/jobs/mine1": jobs[1],
       "PATCH /api/jobs/mine2": mine2,
@@ -90,9 +90,6 @@ describe("QueuePage", () => {
     });
     page();
     await screen.findByText(/DevPod u-dev/);
-    // another's running job: nothing to pick, no menu
-    expect(screen.queryByLabelText("选择 /run01")).toBeNull();
-    expect(screen.queryByRole("button", { name: "run01 操作" })).toBeNull();
     fireEvent.keyDown(screen.getByRole("button", { name: "mine1 操作" }), { key: "Enter" });
     for (const a of ["改优先级…", "暂停", "取消任务…"]) expect(await screen.findByRole("menuitem", { name: a })).toBeTruthy();
     fireEvent.keyDown(screen.getByRole("menu"), { key: "Escape" });
@@ -108,15 +105,12 @@ describe("QueuePage", () => {
     await waitFor(() => expect(calls.some((c) => c.method === "PATCH" && c.url.pathname === "/api/devpods/u-dev" && c.body === JSON.stringify({ running: false }))).toBe(true));
   });
 
-  it("已结束 lists the ended jobs, the last to end first, a page at a time", async () => {
+  it("已结束 lists my ended jobs, the last to end first, a page at a time; the search is the server's", async () => {
     const old = (id: string, finishedAt: string) => ({ ...jobs[1], id, phase: "Succeeded", position: undefined, reason: undefined, detail: undefined, finishedAt });
+    const ended = (u: URL) => u.searchParams.getAll("state").includes("Succeeded");
     const calls = stubFetch({
       "/api/jobs": (u: URL) =>
-        u.searchParams.get("ended") !== "1"
-          ? { items: jobs }
-          : u.searchParams.get("cursor") === "c2"
-            ? { items: [old("old02", "2026-11-26T01:00:00Z")], next: "" }
-            : { items: [old("old01", "2026-11-27T01:00:00Z")], next: "c2" },
+        !ended(u) ? { items: [jobs[1]], counts: { Queued: 1, Succeeded: 2 } } : u.searchParams.get("cursor") === "c2" ? { items: [old("old02", "2026-11-26T01:00:00Z")], next: "" } : { items: [old("old01", "2026-11-27T01:00:00Z")], next: "c2" },
       "/api/jobs/free": { items: [] },
     });
     // the table's box has a height (jsdom gives none): its end is in sight
@@ -130,14 +124,45 @@ describe("QueuePage", () => {
     try {
       page();
       await screen.findByText(/mine1/);
-      fireEvent.click(screen.getByRole("button", { name: "已结束" }));
+      fireEvent.click(screen.getByRole("button", { name: /已结束/ }));
       expect(await screen.findByText(/old01/)).toBeTruthy();
       expect(await screen.findByText(/old02/)).toBeTruthy();
-      expect(calls.some((c) => c.url.searchParams.get("ended") === "1" && c.url.searchParams.get("cursor") === "c2")).toBe(true);
+      const pages = calls.filter((c) => c.url.pathname === "/api/jobs" && ended(c.url));
+      expect(pages[0].url.searchParams.getAll("state")).toEqual(["Succeeded", "Failed", "TimedOut", "Cancelled"]);
+      expect(pages[0].url.searchParams.get("mine")).toBe("1");
+      expect(pages.some((c) => c.url.searchParams.get("cursor") === "c2")).toBe(true);
+      fireEvent.change(screen.getByLabelText("搜索名称或 ID"), { target: { value: "sft" } });
+      await waitFor(() => expect(calls.some((c) => c.url.pathname === "/api/jobs" && ended(c.url) && c.url.searchParams.get("q") === "sft")).toBe(true));
     } finally {
       if (own) Object.defineProperty(HTMLElement.prototype, "clientHeight", own);
       else delete (HTMLElement.prototype as { clientHeight?: number }).clientHeight;
     }
+  });
+
+  it("队列 shows the line as everyone sees it, read only: others' rows have no menu and do not open, mine are marked and open", async () => {
+    const calls = stubFetch({
+      "/api/jobs": (u: URL) =>
+        u.searchParams.get("mine") === "1"
+          ? { items: [jobs[1]], counts: { Queued: 1 } }
+          : { items: [{ ...jobs[0], position: undefined }, { ...jobs[1], position: 1 }], devpods: [{ owner: "carol", mine: false, priority: 0, position: 2, reason: "capacity", queuedAt: "2026-11-27T01:00:00Z", gpus: 1, cpus: 4 }] },
+      "/api/jobs/free": { items: [] },
+    });
+    page();
+    await screen.findByText(/mine1/);
+    fireEvent.click(screen.getByRole("button", { name: "队列" }));
+    await screen.findByText(/run01 · sft/);
+    const lineCall = calls.find((c) => c.url.pathname === "/api/jobs" && c.url.searchParams.get("mine") !== "1")!;
+    expect(lineCall.url.searchParams.getAll("state")).toEqual(["active"]);
+    const table = screen.getByRole("table");
+    for (const h of ["排位", "任务", "用户", "状态", "规模"]) expect(within(table).getByText(h)).toBeTruthy();
+    expect(within(table).getByText("u（我）")).toBeTruthy();
+    expect(within(table).getByText("alice")).toBeTruthy();
+    expect(screen.queryByRole("button", { name: /操作$/ })).toBeNull();
+    expect(screen.queryByLabelText("选择 /mine1")).toBeNull();
+    fireEvent.click(screen.getByText(/run01 · sft/)); // another's: stays
+    expect(screen.queryByText("job page")).toBeNull();
+    fireEvent.click(screen.getByText(/mine1 · eval/));
+    expect(await screen.findByText("job page")).toBeTruthy();
   });
 
   it("a working directory the machines may not share is warned of, not refused", async () => {
