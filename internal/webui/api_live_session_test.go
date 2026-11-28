@@ -213,6 +213,7 @@ func TestLiveSessionAPI(t *testing.T) {
 func TestAuditDisconnect(t *testing.T) {
 	setupSuite(t)
 	_ = k8sClient.Create(context.Background(), &devpodv1alpha1.User{ObjectMeta: metav1.ObjectMeta{Name: "gl-root"}, Spec: devpodv1alpha1.UserSpec{Admin: true}})
+	waitUser(t, "gl-root") // an admin only once the console's cache has them
 	t0 := time.Unix(1794210460, 0).UTC()
 	rig := func(t *testing.T, gwStatus int, closed bool) (*webui.Server, *webui.SessionManager, *fakeAuditStore, *[]string) {
 		s, sm := newServer(t)

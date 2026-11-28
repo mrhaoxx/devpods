@@ -11,9 +11,9 @@ import (
 	corev1 "k8s.io/api/core/v1"
 )
 
-// The cluster takes queue jobs only where its controller, the one
-// running, says it runs them; where homes are shared is the controller's
-// to say too.
+// The cluster takes queue jobs only where its controller says it runs
+// them; where homes are shared is the controller's to say too. Its word
+// is taken whatever version said it.
 func TestControllerCaps(t *testing.T) {
 	cm := func(version, features, homes string) *corev1.ConfigMap {
 		d := map[string]string{"version": version, "features": features}
@@ -23,28 +23,22 @@ func TestControllerCaps(t *testing.T) {
 		return &corev1.ConfigMap{Data: d}
 	}
 	chart := []string{"snapshots", "jobs", "telemetry"}
-	if caps, homes := ControllerCaps(chart, "v0.9.48", cm("v0.9.48", "jobs", "/home")); !slices.Equal(caps, chart) || homes != "/home" {
-		t.Errorf("the running controller runs jobs: %v %q", caps, homes)
+	// a CI-built controller says its commit, its image is tagged otherwise:
+	// its word is still taken
+	if caps, homes := ControllerCaps(chart, cm("7783e5fcc08adc89cfb2aa291b4b1eda380a5f57", "jobs", "/home")); !slices.Equal(caps, chart) || homes != "/home" {
+		t.Errorf("a controller whose version is not its tag: %v %q", caps, homes)
 	}
-	for name, c := range map[string]struct {
-		deployed string
-		cm       *corev1.ConfigMap
-	}{
-		"no word from the controller (an older one)": {"v0.5.4", nil},
-		"word from another version (a downgrade)":    {"v0.5.4", cm("v0.9.48", "jobs", "/home")},
-		"a controller that does not run jobs":        {"v0.9.48", cm("v0.9.48", "", "")},
+	for name, c := range map[string]*corev1.ConfigMap{
+		"no word from the controller (an older one)": nil,
+		"a controller that does not run jobs":        cm("v0.9.48", "", ""),
 	} {
-		caps, homes := ControllerCaps(chart, c.deployed, c.cm)
+		caps, homes := ControllerCaps(chart, c)
 		if slices.Contains(caps, "jobs") || !slices.Contains(caps, "snapshots") || homes != "" {
 			t.Errorf("%s: %v %q", name, caps, homes)
 		}
 	}
-	// the deployed version unknown: its word is taken
-	if caps, _ := ControllerCaps(chart, "", cm("v0.9.48", "jobs", "")); !slices.Contains(caps, "jobs") {
-		t.Errorf("unknown deployed version: %v", caps)
-	}
 	// not asked of the chart: not given
-	if caps, _ := ControllerCaps([]string{"snapshots"}, "v0.9.48", cm("v0.9.48", "jobs", "")); slices.Contains(caps, "jobs") {
+	if caps, _ := ControllerCaps([]string{"snapshots"}, cm("v0.9.48", "jobs", "")); slices.Contains(caps, "jobs") {
 		t.Errorf("not enabled: %v", caps)
 	}
 }

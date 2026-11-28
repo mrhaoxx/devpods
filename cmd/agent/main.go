@@ -181,7 +181,7 @@ func main() {
 			if err != nil {
 				cm = nil
 			}
-			in.Capabilities, in.SharedHomes = agent.ControllerCaps(caps, in.ControllerVersion, cm)
+			in.Capabilities, in.SharedHomes = agent.ControllerCaps(caps, cm)
 			return in
 		},
 	})

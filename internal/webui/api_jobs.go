@@ -193,7 +193,7 @@ func (s *Server) controllerSays(ctx context.Context, cluster string) (jobs bool,
 		in, ok := s.Clusters.Info(cluster)
 		return ok && slices.Contains(in.Capabilities, agent.CapJobs), in.SharedHomes
 	}
-	caps, homes := agent.ControllerCaps([]string{agent.CapJobs}, "", s.localControllerWord(ctx))
+	caps, homes := agent.ControllerCaps([]string{agent.CapJobs}, s.localControllerWord(ctx))
 	return slices.Contains(caps, agent.CapJobs), homes
 }
 

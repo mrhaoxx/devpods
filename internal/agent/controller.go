@@ -16,11 +16,11 @@ import (
 // ControllerCaps: of chart (the capabilities the agent was given), what
 // the cluster offers given what its controller says it can do (cm, its
 // devpod-controller ConfigMap; nil: nothing) — "jobs" only where the
-// controller running (deployed: its image's tag, "" unknown) said it runs
-// job ranks — and where it says owners' homes are shared.
-func ControllerCaps(chart []string, deployed string, cm *corev1.ConfigMap) (caps []string, sharedHomes string) {
+// controller said it runs job ranks — and where it says owners' homes are
+// shared. Its word is taken as written, whatever version said it.
+func ControllerCaps(chart []string, cm *corev1.ConfigMap) (caps []string, sharedHomes string) {
 	var features []string
-	if cm != nil && (deployed == "" || cm.Data[devpodv1alpha1.ControllerVersionKey] == deployed) {
+	if cm != nil {
 		for _, f := range strings.Split(cm.Data[devpodv1alpha1.ControllerFeaturesKey], ",") {
 			features = append(features, strings.TrimSpace(f))
 		}
