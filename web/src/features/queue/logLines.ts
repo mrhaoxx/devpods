@@ -120,6 +120,7 @@ function incompleteEscape(s: string): number {
 type Open = {
   line?: Line; // its open line, in lines
   style: Style; // at that line's start
+  mid?: Style; // at the last carriage return on it: what is drawn over the line starts so
   raw: string; // push: the text since the last line end or carriage return
   afterCR: boolean; // push: the last byte was a carriage return
 };
@@ -146,7 +147,7 @@ export class LineBuffer {
 
   /** set the rank's open line to raw (making one if it has none). */
   private setOpen(rank: number, o: Open, raw: string): Style {
-    const r = render(raw, o.style);
+    const r = render(raw, o.mid ?? o.style);
     if (o.line) {
       const i = this.lines.lastIndexOf(o.line);
       o.line = { ...o.line, text: r.text, spans: r.spans };
@@ -167,15 +168,16 @@ export class LineBuffer {
     switch (kind) {
       case "line":
         o.style = this.setOpen(rank, o, data);
-        o.line = undefined;
+        o.line = o.mid = undefined;
         break;
       case "nl":
         if (!o.line) this.setOpen(rank, o, "");
-        o.line = undefined;
+        if (o.mid) o.style = o.mid;
+        o.line = o.mid = undefined;
         break;
       case "cr":
         // a return before any text of the redrawn line: what is shown stays
-        if (data !== "" || !o.line) this.setOpen(rank, o, data);
+        if (data !== "" || !o.line) o.mid = this.setOpen(rank, o, data);
         break;
       case "part":
         this.setOpen(rank, o, data);
@@ -193,19 +195,20 @@ export class LineBuffer {
     const end = (text: string) => {
       style = this.setOpen(rank, o, text);
       o.style = style;
-      o.line = undefined;
+      o.line = o.mid = undefined;
     };
     for (let i = 0; i < chunk.length; i++) {
       const ch = chunk[i];
       if (ch === "\n") {
         if (o.afterCR) {
           if (!o.line) this.setOpen(rank, o, "");
-          o.line = undefined;
+          if (o.mid) o.style = o.mid;
+          o.line = o.mid = undefined;
         } else end(raw);
         raw = "";
         o.afterCR = false;
       } else if (ch === "\r") {
-        if (raw !== "" || !o.line) this.setOpen(rank, o, raw);
+        if (raw !== "" || !o.line) o.mid = this.setOpen(rank, o, raw);
         raw = "";
         o.afterCR = true;
       } else {

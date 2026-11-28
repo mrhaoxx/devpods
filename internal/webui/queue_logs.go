@@ -301,11 +301,13 @@ func sseLines(w http.ResponseWriter, rc io.Reader, marked bool) {
 			split, parted = false, -1
 		default:
 			line = append(line, b)
-			if len(line) >= maxEventLine && !marked {
+			if len(line) >= maxEventLine {
+				// a line that never ends: out in pieces (marked: each a line
+				// of its own — it is not held, nor sent again as it grows)
 				if !emit("") {
 					return
 				}
-				split = true
+				split, parted = !marked, -1
 			}
 		}
 		afterCR = b == '\r'

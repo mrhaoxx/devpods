@@ -6,6 +6,7 @@ import { keepPreviousData, useInfiniteQuery, useQuery } from "@tanstack/react-qu
 import { useNavigate, useSearchParams } from "react-router-dom";
 import { listPartitions, searchJobs, type Job, type JobPhase, type JobState } from "../../data/api";
 import { clusterSeg } from "../../data/cluster";
+import { useClusterFilter } from "../../data/clusterFilter";
 import { Button } from "../../design/Button";
 import { Chip } from "../../design/Chip";
 import { DataTable } from "../../design/DataTable";
@@ -58,11 +59,12 @@ export function AdminQueuePage() {
   // 集群 / 分区: a partition's name asks for the partition, any other for the cluster
   const partitions = useQuery({ queryKey: ["partitions"], queryFn: listPartitions, staleTime: 60_000 }).data?.items ?? [];
   const isPartition = partitions.some((p) => p.name === where);
+  const topCluster = useClusterFilter().filter; // the top bar's choice, when the page names none
   const states: JobState[] = CHIPS.filter(([id]) => on.includes(id)).flatMap(([, , phases]) => phases);
   const list = useInfiniteQuery({
-    queryKey: ["jobs", "all", on.join(","), user, where, isPartition, q],
+    queryKey: ["jobs", "all", on.join(","), user, where, isPartition, q, topCluster],
     queryFn: ({ pageParam }) =>
-      searchJobs({ states, owner: user || undefined, cluster: !isPartition && where ? where : undefined, partition: isPartition ? where : undefined, q: q || undefined, cursor: pageParam || undefined }),
+      searchJobs({ states, owner: user || undefined, cluster: !isPartition && where ? where : topCluster || undefined, partition: isPartition ? where : undefined, q: q || undefined, cursor: pageParam || undefined }),
     initialPageParam: "",
     getNextPageParam: (last) => last.next || undefined,
     refetchInterval: every || false,
@@ -141,7 +143,7 @@ export function AdminQueuePage() {
           onRowClick={(j) => {
             if (isDevPod(j)) {
               if (j.devpod) navigate(`/devpods/${clusterSeg(j.cluster)}/${j.devpod}`);
-            } else navigate(`/queue/${clusterSeg(j.cluster)}/${j.id}`);
+            } else navigate(`/queue/${clusterSeg(j.cluster)}/${j.id}?from=all`);
           }}
         />
       )}

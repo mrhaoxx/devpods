@@ -164,6 +164,12 @@ describe("JobPage", () => {
     await waitFor(() => expect(calls.some((c) => c.method === "POST" && c.url.pathname === "/api/jobs/abc12/resubmit")).toBe(true));
     expect(await screen.findByText(/new77/)).toBeTruthy();
   });
+  it("opened from 全部任务, it goes back there", async () => {
+    stubFetch({ "/api/jobs/abc12": ended, "/api/jobs/abc12/logs": () => new Response("", { status: 200 }) });
+    page("/queue/st/abc12?from=all");
+    expect((await screen.findByRole("link", { name: "← 全部任务" })).getAttribute("href")).toBe("/admin/queue");
+  });
+
   it("a job of a partition across clusters: its partition, and each rank's cluster, its DevPod and SSH there", async () => {
     stubFetch({
       "/api/jobs/x1": {

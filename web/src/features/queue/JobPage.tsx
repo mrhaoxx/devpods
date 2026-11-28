@@ -4,7 +4,7 @@
 // rest of the page: all ranks together or one (LogViewer).
 import { Fragment, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { Link, useNavigate, useParams } from "react-router-dom";
+import { Link, useNavigate, useParams, useSearchParams } from "react-router-dom";
 import { ApiFailure, cancelJob, getJob, getJobHistory, patchJob, resubmitJob, sshCommand } from "../../data/api";
 import { LogViewer } from "./LogViewer";
 import { PriorityDialog } from "./PriorityDialog";
@@ -27,6 +27,7 @@ export function JobPage() {
   const { cluster: seg, id = "" } = useParams();
   const cluster = segCluster(seg);
   const nav = useNavigate();
+  const fromAll = useSearchParams()[0].get("from") === "all"; // opened from 全部任务
   const qc = useQueryClient();
   const me = useMe().data;
   const now = useNow(30_000).getTime();
@@ -82,8 +83,8 @@ export function JobPage() {
   return (
     <div className="flex h-full min-h-0 flex-col">
       <header className="flex flex-wrap items-center gap-2 border-b border-line px-3 py-2">
-        <Link to="/queue" className="text-xs text-accent hover:underline">
-          ← 我的任务
+        <Link to={fromAll ? "/admin/queue" : "/queue"} className="text-xs text-accent hover:underline">
+          {fromAll ? "← 全部任务" : "← 我的任务"}
         </Link>
         <h2 className="mono text-base font-semibold">{`${j.id}${j.title ? ` · ${j.title}` : ""}`}</h2>
         {j.cluster && <span className="rounded border border-line px-1.5 text-[11px] text-muted">{j.cluster}</span>}

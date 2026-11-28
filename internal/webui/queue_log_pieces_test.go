@@ -166,6 +166,11 @@ func TestRunningLogTailAndRedrawnLines(t *testing.T) {
 	if got := getLogs(t, p, "lr-alice", id, "&follow=1&cr=1").Body.String(); got != want {
 		t.Fatalf("follow, cr=1:\n%q\nwant\n%q", got, want)
 	}
+	// a line that never ends is bounded there too: it goes in pieces
+	out = strings.Repeat("x", 70000)
+	if got := getLogs(t, p, "lr-alice", id, "&follow=1&cr=1").Body.String(); !strings.HasPrefix(got, "data: "+strings.Repeat("x", 64<<10)+"\n\n") || strings.Count(got, "x") != 70000 {
+		t.Fatalf("a long open line, cr=1: %d bytes, begins %q", len(got), got[:40])
+	}
 	out = "one\ntwo needle\nthree\nNeedle four\n"
 	var found struct {
 		Matches []struct {

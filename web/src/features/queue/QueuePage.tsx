@@ -6,6 +6,8 @@ import { keepPreviousData, useInfiniteQuery, useQuery } from "@tanstack/react-qu
 import { useNavigate, useSearchParams } from "react-router-dom";
 import { searchJobs, type Job, type JobState } from "../../data/api";
 import { clusterSeg } from "../../data/cluster";
+import { useClusterFilter } from "../../data/clusterFilter";
+import { useMe } from "../../data/queries";
 import { Button } from "../../design/Button";
 import { Chip } from "../../design/Chip";
 import { DataTable } from "../../design/DataTable";
@@ -42,26 +44,28 @@ export function QueuePage() {
   const [submitting, setSubmitting] = useState(false);
   const [actionError, setActionError] = useState("");
   const now = useNow(30_000).getTime();
+  const cluster = useClusterFilter().filter || undefined; // the top bar's choice
+  const kept = !!useMe().data?.features.audit; // ended jobs are kept (and paged) in the audit store
 
   // mine in progress (and the counts of all my states), live
   const active = useQuery({
-    queryKey: ["jobs", "mine", "active", q],
-    queryFn: () => searchJobs({ mine: true, states: ["active"], q }),
+    queryKey: ["jobs", "mine", "active", q, cluster],
+    queryFn: () => searchJobs({ mine: true, states: ["active"], q, cluster }),
     refetchInterval: 5_000,
     placeholderData: keepPreviousData,
   });
   // mine ended, a page at a time
   const past = useInfiniteQuery({
-    queryKey: ["jobs", "mine", "ended", q],
-    queryFn: ({ pageParam }) => searchJobs({ mine: true, states: ENDED, q, cursor: pageParam || undefined }),
+    queryKey: ["jobs", "mine", "ended", q, cluster],
+    queryFn: ({ pageParam }) => searchJobs({ mine: true, states: ENDED, q, cluster, cursor: pageParam || undefined }),
     initialPageParam: "",
     getNextPageParam: (last) => last.next || undefined,
     enabled: tab === "ended",
   });
   // the line, as everyone shown these clusters sees it
   const line = useQuery({
-    queryKey: ["jobs", "line"],
-    queryFn: () => searchJobs({ states: ["active"] }),
+    queryKey: ["jobs", "line", cluster],
+    queryFn: () => searchJobs({ states: ["active"], cluster }),
     refetchInterval: 5_000,
     placeholderData: keepPreviousData,
     enabled: tab === "line",
@@ -105,6 +109,7 @@ export function QueuePage() {
           提交任务…
         </Button>
       </div>
+      {tab === "ended" && !kept && <p className="border-b border-line px-3 py-1.5 text-[11px] text-muted">这个控制台没有保留历史任务：这里只有刚结束、还在集群里的任务。</p>}
       {actionError && (
         <div className="border-b border-line px-3 py-1.5">
           <Notice>{actionError}</Notice>

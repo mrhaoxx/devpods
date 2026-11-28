@@ -91,6 +91,7 @@ export function LogViewer({ job, rank, attempt }: { job: Job; rank: number | "al
   const [fromStart, setFromStart] = useState(false); // a running rank read from its start
   const [found, setFound] = useState<{ query: string; matches: Found[]; more: boolean } | null>(null);
   const loadingEarlier = useRef(false);
+  const keep = useRef(0); // how far to scroll down after lines were put before
   const single = rank === "all" ? null : rank;
   const rankKey = ranks.join(",");
 
@@ -184,6 +185,12 @@ export function LogViewer({ job, rank, attempt }: { job: Job; rank: number | "al
   const all = buf.current.lines;
   const lines = wrap && all.length > WRAPPED_MAX ? all.slice(all.length - WRAPPED_MAX) : all;
 
+  useEffect(() => {
+    if (keep.current && box.current) {
+      box.current.scrollTop += keep.current;
+      keep.current = 0;
+    }
+  });
   // following: the newest line stays in sight
   useEffect(() => {
     if (follow && box.current) box.current.scrollTop = box.current.scrollHeight;
@@ -208,8 +215,8 @@ export function LogViewer({ job, rank, attempt }: { job: Job; rank: number | "al
       b.prepend(single, text);
       const added = b.lines.length - before;
       setPart({ start: Number(res.headers.get("X-Log-Start") ?? 0), size: part.size });
-      if (box.current) box.current.scrollTop += added * LINE_H; // what was in sight stays
-      bump();
+      keep.current += added * LINE_H; // what was in sight stays, once the lines are in the page
+      setTick((t) => t + 1);
     } finally {
       loadingEarlier.current = false;
     }

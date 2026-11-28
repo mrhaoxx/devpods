@@ -43,6 +43,16 @@ describe("LineBuffer", () => {
     expect(b.lines[3].spans[0].fg).toBe("rgb(1,2,3)");
   });
 
+  it("a colour in effect when a line is redrawn carries over the carriage return", () => {
+    const b = new LineBuffer();
+    b.push(0, "\x1b[32mfoo\rbar\n\x1b[0mplain\n");
+    expect(b.lines.map((l) => [l.text, l.spans[0].fg])).toEqual([["bar", "#3fb950"], ["plain", undefined]]);
+    const e = new LineBuffer();
+    e.event(0, "cr", "\x1b[31m 1/2");
+    e.event(0, "part", " 2/2");
+    expect(e.lines[0].spans[0].fg).toBe("#ff7b72");
+  });
+
   it("an escape sequence split across chunks is put together", () => {
     const b = new LineBuffer();
     b.push(0, "a\x1b[3");

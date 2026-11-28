@@ -50,6 +50,19 @@ describe("QueuePage", () => {
     expect(await screen.findByText("job page")).toBeTruthy();
   });
 
+  it("the top bar's cluster choice narrows my lists; with no history kept, 已结束 says so", async () => {
+    const calls = stubFetch({ "/api/jobs": { items: [], counts: {} }, "/api/jobs/free": { items: [] } });
+    renderWithProviders(
+      <Routes>
+        <Route path="/queue" element={<QueuePage />} />
+      </Routes>,
+      { me: stubMe({ features: { ...stubMe().features, queue: true, audit: false } }), route: "/queue?cluster=st&tab=ended" },
+    );
+    await waitFor(() => expect(calls.filter((c) => c.url.pathname === "/api/jobs").length).toBeGreaterThan(1));
+    expect(calls.filter((c) => c.url.pathname === "/api/jobs").every((c) => c.url.searchParams.get("cluster") === "st")).toBe(true);
+    expect(await screen.findByText(/这个控制台没有保留历史任务/)).toBeTruthy();
+  });
+
   it("the cards free now: a card for each cluster with some and each partition, the rest folded", async () => {
     const free = (cluster: string, gpu: number, total: number) => ({ cluster, gpu, cpu: 10, maxGPU: gpu, machines: 1, models: total ? [{ model: "A100", gpu, total, machines: 1 }] : [] });
     stubFetch({
