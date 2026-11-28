@@ -50,14 +50,21 @@ jobs:
         registry: ghcr.io
         username: ${{ github.actor }}
         password: ${{ secrets.GITHUB_TOKEN }}
+    # what the binaries say they are: the image's tag — a v* tag, or
+    # main's sha-<commit, 7> (metadata-action's short form below). A
+    # cluster's agent believes its controller's word (it runs job ranks)
+    # only when that version is the controller image's tag.
+    - id: version
+      run: |
+        if [ "$GITHUB_REF_TYPE" = tag ]; then v=$GITHUB_REF_NAME; else v=sha-${GITHUB_SHA::7}; fi
+        echo "version=$v" >> "$GITHUB_OUTPUT"
     - id: build
       uses: docker/build-push-action@v6
       with:
         context: .
         file: images/${{ matrix.image }}/Dockerfile
         platforms: linux/${{ matrix.arch }}
-        # what the binaries say they are: the tag, or the commit
-        build-args: VERSION=${{ github.ref_type == 'tag' && github.ref_name || github.sha }}
+        build-args: VERSION=${{ steps.version.outputs.version }}
         provenance: false
         outputs: type=image,name=${{ env.REGISTRY }}/devpod-${{ matrix.image }},push-by-digest=true,name-canonical=true,push=true
         cache-from: type=gha,scope=${{ matrix.image }}-${{ matrix.arch }}
