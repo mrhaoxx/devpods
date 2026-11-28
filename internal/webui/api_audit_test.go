@@ -12,6 +12,8 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -102,16 +104,48 @@ func (f *fakeAuditStore) InsertJob(_ context.Context, r store.JobRow, token stri
 	return nil
 }
 
+// jobMatches: the kept job r is one jf finds (states: its states too).
+func jobMatches(r store.JobRow, jf store.JobFilter, states bool) bool {
+	phases := jf.Phases
+	if jf.Phase != "" {
+		phases = append([]string{jf.Phase}, phases...)
+	}
+	q := strings.ToLower(jf.Query)
+	return (jf.Owner == "" || r.Owner == jf.Owner) && (jf.Cluster == "" || r.Cluster == jf.Cluster) && (jf.Partition == "" || r.Partition == jf.Partition) &&
+		(jf.Clusters == nil || slices.Contains(jf.Clusters, r.Cluster)) &&
+		(q == "" || strings.Contains(strings.ToLower(r.Title), q) || strings.Contains(strings.ToLower(r.ID), q)) &&
+		(!states || len(phases) == 0 || slices.Contains(phases, r.Phase))
+}
+
+// SearchJobs: the last kept first, a page of jf.Limit (0: all) from the
+// cursor (the place in that order, as a number).
 func (f *fakeAuditStore) SearchJobs(_ context.Context, jf store.JobFilter) ([]store.JobRow, string, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	var out []store.JobRow
+	var all []store.JobRow
 	for i := len(f.jobs) - 1; i >= 0; i-- {
-		if r := f.jobs[i]; (jf.Owner == "" || r.Owner == jf.Owner) && (jf.Cluster == "" || r.Cluster == jf.Cluster) && (jf.Phase == "" || r.Phase == jf.Phase) {
-			out = append(out, r)
+		if jobMatches(f.jobs[i], jf, true) {
+			all = append(all, f.jobs[i])
 		}
 	}
-	return out, "", nil
+	from, _ := strconv.Atoi(jf.Cursor)
+	all = all[min(from, len(all)):]
+	if jf.Limit > 0 && len(all) > jf.Limit {
+		return all[:jf.Limit], strconv.Itoa(from + jf.Limit), nil
+	}
+	return all, "", nil
+}
+
+func (f *fakeAuditStore) CountJobs(_ context.Context, jf store.JobFilter) (map[string]int, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	out := map[string]int{}
+	for _, r := range f.jobs {
+		if jobMatches(r, jf, false) {
+			out[r.Phase]++
+		}
+	}
+	return out, nil
 }
 
 func (f *fakeAuditStore) GetJob(_ context.Context, id string) (*store.JobRow, error) {

@@ -623,3 +623,74 @@ func TestScope_ReadByClickHouse(t *testing.T) {
 		}
 	}
 }
+
+// Kept jobs are found by state, partition, text and the clusters a caller
+// is shown, page by page, and counted by state under the same filter.
+func TestJobsFilterAndCount(t *testing.T) {
+	c := freshDB(t)
+	ctx := context.Background()
+	job := func(id, owner, cluster, partition, title, phase string, n int) JobRow {
+		return JobRow{ID: id, UID: "u-" + id, Cluster: cluster, Owner: owner, Partition: partition, Title: title, Phase: phase,
+			SubmittedAt: base, FinishedAt: base.Add(time.Duration(n) * time.Minute), Spec: "{}", Status: "{}"}
+	}
+	for i, r := range []JobRow{
+		job("aaa01", "alice", "st", "", "Train-SFT", "Succeeded", 1),
+		job("aaa02", "alice", "st", "gpu", "eval", "Failed", 2),
+		job("aaa03", "alice", "mulan", "gpu", "train-big", "Succeeded", 3),
+		job("bbb01", "bob", "st", "", "sweep", "Cancelled", 4),
+		job("bbb02", "bob", "mulan", "", "train", "Succeeded", 5),
+		job("bbb03", "bob", "mulan", "gpu", "x", "TimedOut", 6),
+	} {
+		if err := c.InsertJob(ctx, r, fmt.Sprintf("t%d", i)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	ids := func(f JobFilter) []string {
+		t.Helper()
+		rows, _, err := c.SearchJobs(ctx, f)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var out []string
+		for _, r := range rows {
+			out = append(out, r.ID)
+		}
+		return out
+	}
+	for name, tc := range map[string]struct {
+		f    JobFilter
+		want []string
+	}{
+		"states":               {JobFilter{Phases: []string{"Failed", "TimedOut"}}, []string{"bbb03", "aaa02"}},
+		"one state, as before": {JobFilter{Phase: "Cancelled"}, []string{"bbb01"}},
+		"partition":            {JobFilter{Partition: "gpu"}, []string{"bbb03", "aaa03", "aaa02"}},
+		"title, any case":      {JobFilter{Query: "TRAIN"}, []string{"bbb02", "aaa03", "aaa01"}},
+		"id":                   {JobFilter{Query: "bb0"}, []string{"bbb03", "bbb02", "bbb01"}},
+		"shown clusters":       {JobFilter{Clusters: []string{"st"}}, []string{"bbb01", "aaa02", "aaa01"}},
+		"shown none":           {JobFilter{Clusters: []string{}}, nil},
+		"together":             {JobFilter{Owner: "alice", Phases: []string{"Succeeded"}, Query: "train", Clusters: []string{"st", "mulan"}}, []string{"aaa03", "aaa01"}},
+	} {
+		if got := ids(tc.f); !slices.Equal(got, tc.want) {
+			t.Errorf("%s: %v, want %v", name, got, tc.want)
+		}
+	}
+	// page by page
+	rows, next, err := c.SearchJobs(ctx, JobFilter{Owner: "bob", Limit: 2})
+	if err != nil || len(rows) != 2 || next == "" || rows[0].ID != "bbb03" {
+		t.Fatalf("first page: %v %q %v", rows, next, err)
+	}
+	if rows, next, err = c.SearchJobs(ctx, JobFilter{Owner: "bob", Limit: 2, Cursor: next}); err != nil || len(rows) != 1 || next != "" || rows[0].ID != "bbb01" {
+		t.Fatalf("second page: %v %q %v", rows, next, err)
+	}
+	if rows[0].Partition != "" || ids(JobFilter{Partition: "gpu", Owner: "bob"})[0] != "bbb03" {
+		t.Fatalf("partition kept: %+v", rows[0])
+	}
+	// counted by state, whatever states the filter names
+	n, err := c.CountJobs(ctx, JobFilter{Owner: "alice", Phases: []string{"Failed"}, Limit: 1})
+	if err != nil || !reflect.DeepEqual(n, map[string]int{"Succeeded": 2, "Failed": 1}) {
+		t.Fatalf("alice's counts: %v %v", n, err)
+	}
+	if n, err = c.CountJobs(ctx, JobFilter{Clusters: []string{"mulan"}, Query: "train"}); err != nil || !reflect.DeepEqual(n, map[string]int{"Succeeded": 2}) {
+		t.Fatalf("counts in mulan: %v %v", n, err)
+	}
+}

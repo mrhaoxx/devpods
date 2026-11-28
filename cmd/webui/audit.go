@@ -215,6 +215,14 @@ func (l *lazyCH) SearchJobs(ctx context.Context, f store.JobFilter) ([]store.Job
 	return c.SearchJobs(ctx, f)
 }
 
+func (l *lazyCH) CountJobs(ctx context.Context, f store.JobFilter) (map[string]int, error) {
+	c, err := l.get(ctx)
+	if err != nil {
+		return nil, err
+	}
+	return c.CountJobs(ctx, f)
+}
+
 func (l *lazyCH) GetJob(ctx context.Context, id string) (*store.JobRow, error) {
 	c, err := l.get(ctx)
 	if err != nil {

@@ -295,6 +295,7 @@ type JobRow struct {
 	ID          string    `ch:"id" json:"id"`
 	UID         string    `ch:"uid" json:"uid"`
 	Cluster     string    `ch:"cluster" json:"cluster,omitempty"`
+	Partition   string    `ch:"partition" json:"partition,omitempty"`
 	Owner       string    `ch:"owner" json:"owner"`
 	Title       string    `ch:"title" json:"title,omitempty"`
 	Phase       string    `ch:"phase" json:"phase"`

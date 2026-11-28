@@ -633,8 +633,45 @@ func (c *CH) SearchEvents(ctx context.Context, f EventFilter) ([]EventRow, strin
 // JobFilter narrows the kept jobs (any field empty: any).
 type JobFilter struct {
 	Cluster, Owner, Phase string
-	Cursor                string
-	Limit                 int
+	// Phases: any of these states (Phase, one, is as before).
+	Phases []string
+	// Partition: submitted to it. Query: its title or id contains it,
+	// whatever the case.
+	Partition, Query string
+	// Clusters: when not nil, only jobs of these clusters (those the
+	// caller is shown; none: nothing).
+	Clusters []string
+	Cursor   string
+	Limit    int
+}
+
+// where: the conditions f names, but for its page (cursor, limit) and,
+// states false, its states.
+func (f JobFilter) where(states bool) *where {
+	w := &where{}
+	w.add("1")
+	for _, eq := range []struct{ col, v string }{{"cluster", f.Cluster}, {"owner", f.Owner}, {"partition", f.Partition}} {
+		if eq.v != "" {
+			w.add(eq.col+" = ?", eq.v)
+		}
+	}
+	if f.Clusters != nil {
+		w.add("cluster IN ?", append([]string{}, f.Clusters...))
+	}
+	if f.Query != "" {
+		w.add("(positionCaseInsensitiveUTF8(title, ?) > 0 OR positionCaseInsensitiveUTF8(id, ?) > 0)", f.Query, f.Query)
+	}
+	if phases := f.phases(); states && len(phases) > 0 {
+		w.add("phase IN ?", phases)
+	}
+	return w
+}
+
+func (f JobFilter) phases() []string {
+	if f.Phase != "" {
+		return append([]string{f.Phase}, f.Phases...)
+	}
+	return f.Phases
 }
 
 // InsertJob keeps an ended job, carrying token: kept again with it (a
@@ -645,13 +682,7 @@ func (c *CH) InsertJob(ctx context.Context, r JobRow, token string) error {
 
 // SearchJobs lists the kept jobs, the last to end first.
 func (c *CH) SearchJobs(ctx context.Context, f JobFilter) ([]JobRow, string, error) {
-	w := &where{}
-	w.add("1")
-	for _, eq := range []struct{ col, v string }{{"cluster", f.Cluster}, {"owner", f.Owner}, {"phase", f.Phase}} {
-		if eq.v != "" {
-			w.add(eq.col+" = ?", eq.v)
-		}
-	}
+	w := f.where(true)
 	if err := w.cursor(f.Cursor, "finished_at", "id"); err != nil {
 		return nil, "", err
 	}
@@ -668,6 +699,25 @@ func (c *CH) SearchJobs(ctx context.Context, f JobFilter) ([]JobRow, string, err
 		next = encodeCursor(l.FinishedAt, l.ID)
 	}
 	return rows, next, nil
+}
+
+// CountJobs: how many kept jobs f finds in each state — whatever states
+// and page f names (a list's state chips say them all).
+func (c *CH) CountJobs(ctx context.Context, f JobFilter) (map[string]int, error) {
+	w := f.where(false)
+	var rows []struct {
+		Phase string `ch:"phase"`
+		N     uint64 `ch:"n"`
+	}
+	q := fmt.Sprintf("SELECT phase, count() AS n FROM %s.jobs WHERE %s GROUP BY phase", c.db, w.sql())
+	if err := c.conn.Select(c.readCtx(ctx), &rows, q, w.args...); err != nil {
+		return nil, fmt.Errorf("count jobs: %w", err)
+	}
+	out := map[string]int{}
+	for _, r := range rows {
+		out[r.Phase] = int(r.N)
+	}
+	return out, nil
 }
 
 // GetJob is the kept job id (nil when none is).

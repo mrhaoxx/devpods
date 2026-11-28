@@ -30,6 +30,7 @@ type AuditStore interface {
 	InsertEvents(context.Context, []store.EventRow, string) error
 	InsertJob(context.Context, store.JobRow, string) error
 	SearchJobs(context.Context, store.JobFilter) ([]store.JobRow, string, error)
+	CountJobs(context.Context, store.JobFilter) (map[string]int, error)
 	GetJob(context.Context, string) (*store.JobRow, error)
 	SearchEvents(context.Context, store.EventFilter) ([]store.EventRow, string, error)
 	Presence(context.Context, []string) (map[string][]string, error)
