@@ -19,7 +19,7 @@ const Pending = "pending"
 
 // SessionSource is the part of *store.CH the resolver uses.
 type SessionSource interface {
-	OpenSessionsByBackend(ctx context.Context, since time.Time) (map[string]map[string]store.SessionRef, error)
+	OpenSessionsByBackend(ctx context.Context, opened, closedSince time.Time) (map[string]map[string]store.SessionRef, error)
 }
 
 // Resolver maps an ssh connection's peer address (the gateway's
@@ -28,6 +28,10 @@ type Resolver struct {
 	Source   SessionSource
 	Every    time.Duration // refresh period; default 5 s
 	Lookback time.Duration // sessions opened within; default 7 days
+	// Closed: sessions closed within it are kept too, for the telemetry
+	// of their last moments still coming in (default 10 minutes; what
+	// comes later is matched by the backfill job).
+	Closed time.Duration
 
 	mu sync.RWMutex
 	m  map[string]map[string]store.SessionRef
@@ -39,7 +43,12 @@ func (r *Resolver) Refresh(ctx context.Context) error {
 	if lb <= 0 {
 		lb = 7 * 24 * time.Hour
 	}
-	m, err := r.Source.OpenSessionsByBackend(ctx, time.Now().Add(-lb))
+	closed := r.Closed
+	if closed <= 0 {
+		closed = 10 * time.Minute
+	}
+	now := time.Now()
+	m, err := r.Source.OpenSessionsByBackend(ctx, now.Add(-lb), now.Add(-closed))
 	if err != nil {
 		return err
 	}

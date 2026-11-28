@@ -323,12 +323,12 @@ func (l *lazyCH) InsertTelemetry(ctx context.Context, b store.TelemetryBatch, to
 	return c.InsertTelemetry(ctx, b, token)
 }
 
-func (l *lazyCH) OpenSessionsByBackend(ctx context.Context, since time.Time) (map[string]map[string]store.SessionRef, error) {
+func (l *lazyCH) OpenSessionsByBackend(ctx context.Context, opened, closedSince time.Time) (map[string]map[string]store.SessionRef, error) {
 	c, err := l.get(ctx)
 	if err != nil {
 		return nil, err
 	}
-	return c.OpenSessionsByBackend(ctx, since)
+	return c.OpenSessionsByBackend(ctx, opened, closedSince)
 }
 
 func (l *lazyCH) MetricsRange(ctx context.Context, uid string, from, to time.Time, step time.Duration) (*store.MetricSeries, error) {

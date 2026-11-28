@@ -251,11 +251,13 @@ type SessionRef struct {
 }
 
 // OpenSessionsByBackend maps devpod uid → backend_local_addr → session for
-// sessions opened since since that are open or closed after since.
-func (c *CH) OpenSessionsByBackend(ctx context.Context, since time.Time) (map[string]map[string]SessionRef, error) {
+// sessions opened since opened that are open, or closed since closedSince
+// (a short while: asked every few seconds, it is not to carry every
+// session of the lookback).
+func (c *CH) OpenSessionsByBackend(ctx context.Context, opened, closedSince time.Time) (map[string]map[string]SessionRef, error) {
 	q := fmt.Sprintf(`SELECT devpod_uid, backend_local_addr, session_id, user, opened_at, closed_at FROM %s.sessions FINAL
 		WHERE opened_at >= ? AND backend_local_addr != '' AND (closed_at IS NULL OR closed_at >= ?)`, c.db)
-	rows, err := c.conn.Query(c.readCtx(ctx), q, since, since)
+	rows, err := c.conn.Query(c.readCtx(ctx), q, opened, closedSince)
 	if err != nil {
 		return nil, fmt.Errorf("sessions by backend: %w", err)
 	}

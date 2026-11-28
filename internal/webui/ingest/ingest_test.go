@@ -309,14 +309,35 @@ func TestIngest_RowsAlertsAndEvents(t *testing.T) {
 }
 
 type fakeSessions struct {
-	mu sync.Mutex
-	m  map[string]map[string]store.SessionRef
+	mu                  sync.Mutex
+	m                   map[string]map[string]store.SessionRef
+	opened, closedSince time.Time // as last asked
 }
 
-func (f *fakeSessions) OpenSessionsByBackend(context.Context, time.Time) (map[string]map[string]store.SessionRef, error) {
+func (f *fakeSessions) OpenSessionsByBackend(_ context.Context, opened, closedSince time.Time) (map[string]map[string]store.SessionRef, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	f.opened, f.closedSince = opened, closedSince
 	return f.m, nil
+}
+
+// Every refresh asks for the sessions open now — opened within the
+// lookback — and those closed a little while ago (telemetry still coming
+// in), not every session of the lookback: the backfill job matches what
+// comes later than that.
+func TestResolver_AsksForOpenAndJustClosed(t *testing.T) {
+	f := &fakeSessions{}
+	r := &Resolver{Source: f}
+	before := time.Now()
+	if err := r.Refresh(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if d := before.Sub(f.opened); d < 7*24*time.Hour-time.Minute || d > 7*24*time.Hour+time.Minute {
+		t.Fatalf("opened since %s ago", d)
+	}
+	if d := before.Sub(f.closedSince); d < 9*time.Minute || d > 11*time.Minute {
+		t.Fatalf("closed since %s ago, want about 10m", d)
+	}
 }
 
 func TestResolver_PendingThenResolved(t *testing.T) {

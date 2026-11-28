@@ -371,7 +371,7 @@ func TestReadQueries_UseDateIndex(t *testing.T) {
 	check("IdleCandidates", err)
 	_, err = c.PendingAttributions(ctx, time.Now().Add(-time.Hour))
 	check("PendingAttributions", err)
-	_, err = c.OpenSessionsByBackend(ctx, time.Now().Add(-time.Hour))
+	_, err = c.OpenSessionsByBackend(ctx, time.Now().Add(-time.Hour), time.Now().Add(-10*time.Minute))
 	check("OpenSessionsByBackend", err)
 	_, err = c.HookMissing(ctx, time.Now().Add(-time.Hour), time.Now())
 	check("HookMissing", err)
