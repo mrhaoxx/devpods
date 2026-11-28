@@ -201,10 +201,11 @@ func TestSetReservableByGrant(t *testing.T) {
 	if code := put("sr-bob", "sr-n2"); code != http.StatusOK {
 		t.Fatalf("bob on sr-n2: %d", code)
 	}
-	var n corev1.Node
-	if err := k8sClient.Get(context.Background(), client.ObjectKey{Name: "sr-n2"}, &n); err != nil || n.Labels[devpodv1alpha1.ReservableNodeLabel] != "true" {
-		t.Fatalf("sr-n2 not reservable: %v %v", err, n.Labels)
-	}
+	// read back through the cache: it may trail the write a moment
+	waitFor(t, func() bool {
+		var n corev1.Node
+		return k8sClient.Get(context.Background(), client.ObjectKey{Name: "sr-n2"}, &n) == nil && n.Labels[devpodv1alpha1.ReservableNodeLabel] == "true"
+	})
 	if code := put("sr-bob", "sr-n1"); code != http.StatusForbidden {
 		t.Fatalf("bob on sr-n1: %d", code)
 	}
