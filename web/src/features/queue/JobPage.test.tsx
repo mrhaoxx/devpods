@@ -37,11 +37,17 @@ describe("JobPage", () => {
     const ranks = within(screen.getByRole("table", { name: "各台" }));
     expect(ranks.getByText("g2")).toBeTruthy();
     expect(ranks.getByText("3")).toBeTruthy();
-    expect(await screen.findByText(/output of rank 0/)).toBeTruthy();
-    fireEvent.change(screen.getByLabelText("看第几台"), { target: { value: "1" } });
-    expect(await screen.findByText(/output of rank 1/)).toBeTruthy();
-    expect(calls.some((c) => c.url.pathname === "/api/jobs/abc12/logs" && c.url.searchParams.get("rank") === "1" && !c.url.searchParams.has("follow"))).toBe(true);
+    // all ranks together at first, each line saying its rank; the output has most of the page
+    const out = within(screen.getByRole("region", { name: "输出" }));
+    await out.findByText(/output of rank 1/);
+    expect(Array.from(out.getByRole("log").querySelectorAll("[data-line]")).map((r) => r.textContent)).toEqual(["0│ output of rank 0", "1│ output of rank 1"]);
+    // one rank: from the choice above the output, or by clicking it in 各台
+    fireEvent.click(out.getByRole("radio", { name: "1" }));
+    await waitFor(() => expect(Array.from(out.getByRole("log").querySelectorAll("[data-line]")).map((r) => r.textContent)).toEqual(["output of rank 1"]));
+    expect(calls.some((c) => c.url.pathname === "/api/jobs/abc12/logs" && c.url.searchParams.get("rank") === "1" && c.url.searchParams.has("tail") && !c.url.searchParams.has("follow"))).toBe(true);
     expect(screen.getByRole("link", { name: "下载" }).getAttribute("href")).toBe("/api/jobs/abc12/logs?rank=1");
+    fireEvent.click(ranks.getByText("g1"));
+    await waitFor(() => expect(out.getByRole("radio", { name: "0" }).getAttribute("aria-checked")).toBe("true"));
   });
 
   it("a job's owner changes its priority up to the cap, and holds and releases it while it waits", async () => {
@@ -104,7 +110,8 @@ describe("JobPage", () => {
       "/api/jobs/abc12/logs": (u: URL) => new Response(`attempt ${u.searchParams.get("attempt") ?? "last"}\n`, { status: 200, headers: { "Content-Type": "text/plain" } }),
     });
     page();
-    expect(await screen.findByText(/attempt last/)).toBeTruthy();
+    expect((await screen.findAllByText(/attempt last/)).length).toBe(2); // both ranks'
+    fireEvent.click(screen.getByRole("radio", { name: "0" }));
     fireEvent.change(screen.getByLabelText("看第几次"), { target: { value: "1" } });
     expect(await screen.findByText(/attempt 1/)).toBeTruthy();
     expect(calls.some((c) => c.url.pathname === "/api/jobs/abc12/logs" && c.url.searchParams.get("attempt") === "1")).toBe(true);

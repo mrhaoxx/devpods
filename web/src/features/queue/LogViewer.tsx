@@ -293,7 +293,7 @@ export function LogViewer({ job, rank, attempt }: { job: Job; rank: number | "al
         )}
       </div>
       {found && (
-        <div className="max-h-40 overflow-auto border-b border-line bg-paper px-3 py-1.5 text-[11px]" role="list" aria-label="整个日志里的结果">
+        <div className="relative max-h-40 overflow-auto border-b border-line bg-paper px-3 py-1.5 text-[11px]" role="list" aria-label="整个日志里的结果">
           <div className="mb-1 text-muted">
             整个日志里 {found.matches.length}
             {found.more ? "+" : ""} 处「{found.query}」{part ? "：点一行跳到那里" : ""}
@@ -313,7 +313,7 @@ export function LogViewer({ job, rank, attempt }: { job: Job; rank: number | "al
           onScroll={onScroll}
           role="log"
           aria-label="输出"
-          className="mono min-h-24 flex-1 overflow-auto px-3 py-2 text-[11.5px]"
+          className="mono relative min-h-24 flex-1 overflow-auto px-3 py-2 text-[11.5px]"
           style={{ background: "#0d1117", color: "#d1d7e0", lineHeight: `${LINE_H}px` }}
         >
           {part && part.start > 0 && <div style={{ color: "#6e7681", height: LINE_H }}>── 往上滚动加载更早的输出（还有 {fmtBytes(part.start)}）──</div>}
