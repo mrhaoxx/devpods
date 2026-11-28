@@ -2,7 +2,7 @@
 // the machine and DevPod of each, how each ended, the SSH login of a
 // running one — and, for its owner, its output beside them, taking the
 // rest of the page: all ranks together or one (LogViewer).
-import { useState } from "react";
+import { Fragment, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link, useNavigate, useParams } from "react-router-dom";
 import { ApiFailure, cancelJob, getJob, getJobHistory, patchJob, resubmitJob, sshCommand } from "../../data/api";
@@ -166,7 +166,6 @@ export function JobPage() {
                     <th>机器</th>
                     <th>状态</th>
                     <th>退出码</th>
-                    <th />
                   </tr>
                 </thead>
                 <tbody>
@@ -174,31 +173,37 @@ export function JobPage() {
                     const up = running && r.phase !== "Succeeded" && r.phase !== "Failed";
                     const where = r.cluster ?? j.cluster ?? cluster; // a job across clusters: the rank's own
                     const failed = r.phase === "Failed" || (r.exitCode !== undefined && r.exitCode !== 0);
+                    const pick = () => j.canManage && setShown(r.rank);
+                    const tone = `${j.canManage ? "cursor-pointer" : ""} ${rankShown === r.rank ? "bg-accent-soft" : "hover:bg-sunk"}`;
+                    const links = up && j.canManage && !!r.devpod;
                     return (
-                      <tr
-                        key={r.rank}
-                        onClick={() => j.canManage && setShown(r.rank)}
-                        aria-selected={rankShown === r.rank}
-                        className={`border-t border-line ${j.canManage ? "cursor-pointer" : ""} ${rankShown === r.rank ? "bg-accent-soft" : "hover:bg-sunk"}`}
-                      >
-                        <td className="mono py-1 pr-2 pl-1">{r.rank}</td>
-                        {spans && <td className="mono py-1 pr-2">{r.cluster ?? "—"}</td>}
-                        <td className="mono py-1 pr-2">{r.node ?? "—"}</td>
-                        <td className={`py-1 pr-2 ${failed ? "text-fail" : "text-muted"}`}>{r.phase ? phaseLabel(r.phase) : "—"}</td>
-                        <td className={`mono py-1 pr-2 ${failed ? "text-fail" : ""}`}>{r.exitCode ?? "—"}</td>
-                        <td className="py-1 text-right whitespace-nowrap" onClick={(e) => e.stopPropagation()}>
-                          {r.devpod && up && j.canManage && (
-                            <Link to={`/devpods/${clusterSeg(where)}/${r.devpod}`} className="mr-2 text-accent hover:underline" title="这一台的 DevPod">
-                              {r.devpod}
-                            </Link>
-                          )}
-                          {up && j.canManage && r.devpod && me && (
-                            <Button onClick={() => void copyText(sshCommand(me, j.owner, r.devpod!, where))} title={sshCommand(me, j.owner, r.devpod, where)}>
-                              复制 SSH
-                            </Button>
-                          )}
-                        </td>
-                      </tr>
+                      <Fragment key={r.rank}>
+                        <tr onClick={pick} aria-selected={rankShown === r.rank} className={`border-t border-line ${tone}`}>
+                          <td className="mono py-1 pr-2 pl-1">{r.rank}</td>
+                          {spans && <td className="mono py-1 pr-2">{r.cluster ?? "—"}</td>}
+                          <td className="mono py-1 pr-2 break-all">{r.node ?? "—"}</td>
+                          <td className={`py-1 pr-2 whitespace-nowrap ${failed ? "text-fail" : "text-muted"}`}>{r.phase ? phaseLabel(r.phase) : "—"}</td>
+                          <td className={`mono py-1 pr-1 text-right ${failed ? "text-fail" : ""}`}>{r.exitCode ?? "—"}</td>
+                        </tr>
+                        {links && (
+                          // a running rank's DevPod and its SSH login, on a line of their own
+                          <tr className={tone} onClick={pick}>
+                            <td />
+                            <td colSpan={spans ? 4 : 3} className="pb-1.5" onClick={(e) => e.stopPropagation()}>
+                              <span className="flex flex-wrap items-center gap-2">
+                                <Link to={`/devpods/${clusterSeg(where)}/${r.devpod}`} className="mono text-accent hover:underline" title="这一台的 DevPod">
+                                  {r.devpod}
+                                </Link>
+                                {me && (
+                                  <Button onClick={() => void copyText(sshCommand(me, j.owner, r.devpod!, where))} title={sshCommand(me, j.owner, r.devpod!, where)}>
+                                    复制 SSH
+                                  </Button>
+                                )}
+                              </span>
+                            </td>
+                          </tr>
+                        )}
+                      </Fragment>
                     );
                   })}
                 </tbody>

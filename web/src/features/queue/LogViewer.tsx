@@ -362,7 +362,7 @@ export function LogViewer({ job, rank, attempt }: { job: Job; rank: number | "al
             </button>
           )}
           {live && !fromStart && loaded && (
-            <button type="button" onClick={() => setFromStart(true)} style={{ color: "#58a6ff", height: LINE_H }} className="block hover:underline">
+            <button type="button" onClick={() => setFromStart(true)} style={{ color: "#6e7681", height: LINE_H }} className="block hover:underline">
               ── 显示的是最后 {TAIL_LINES} 行起的输出：点这里从头加载 ──
             </button>
           )}
