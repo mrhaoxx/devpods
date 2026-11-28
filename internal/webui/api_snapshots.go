@@ -191,14 +191,25 @@ func (s *Server) snapshots(w http.ResponseWriter) (*Snapshots, bool) {
 
 // ownedSnapshots lists owner's snapshots ("" = everyone's).
 func (s *Server) ownedSnapshots(ctx context.Context, owner string) ([]devpodv1alpha1.DevPodSnapshot, error) {
+	// read from the API server: a snapshot created a moment ago must
+	// count for the duplicate and quota checks
+	return s.snapshotsFrom(ctx, s.kc(ctx).Reader, owner)
+}
+
+// listedSnapshots: ownedSnapshots for a list to show — from the
+// cluster's cache (a list over many clusters is not to ask each one's
+// API server in turn).
+func (s *Server) listedSnapshots(ctx context.Context, owner string) ([]devpodv1alpha1.DevPodSnapshot, error) {
+	return s.snapshotsFrom(ctx, s.kc(ctx).Client, owner)
+}
+
+func (s *Server) snapshotsFrom(ctx context.Context, from client.Reader, owner string) ([]devpodv1alpha1.DevPodSnapshot, error) {
 	var list devpodv1alpha1.DevPodSnapshotList
 	opts := []client.ListOption{client.InNamespace(s.NS)}
 	if owner != "" {
 		opts = append(opts, client.MatchingLabels{render.LabelOwner: owner})
 	}
-	// read from the API server: a snapshot created a moment ago must
-	// count for the duplicate and quota checks
-	if err := s.kc(ctx).Reader.List(ctx, &list, opts...); err != nil {
+	if err := from.List(ctx, &list, opts...); err != nil {
 		return nil, err
 	}
 	return list.Items, nil
@@ -446,7 +457,7 @@ func (s *Server) handleListSnapshots(w http.ResponseWriter, r *http.Request) {
 	devpod := r.URL.Query().Get("devpod")
 	items := []snapshotView{}
 	for _, cc := range s.ks(r) {
-		list, err := s.ownedSnapshots(s.in(r.Context(), cc), owner)
+		list, err := s.listedSnapshots(s.in(r.Context(), cc), owner)
 		if away(err) {
 			continue
 		}

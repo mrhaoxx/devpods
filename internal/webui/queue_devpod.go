@@ -307,8 +307,10 @@ func (s *Server) watchQueued(ctx context.Context, leads func() bool) {
 			if cc == nil {
 				continue
 			}
+			// only looked at, every second: the cache's own objects, not
+			// copies of them (they must not be changed)
 			var dps devpodv1alpha1.DevPodList
-			if err := cc.Client.List(ctx, &dps, client.InNamespace(s.NS)); err != nil {
+			if err := cc.Client.List(ctx, &dps, client.InNamespace(s.NS), client.UnsafeDisableDeepCopy); err != nil {
 				continue
 			}
 			for i := range dps.Items {
