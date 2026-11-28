@@ -1,0 +1,348 @@
+// A job's output, shown as a terminal would (design 2026-11-29): colours,
+// a line redrawn in place, all ranks together or one — only the lines in
+// sight rendered, a kept log loaded a piece at a time from its end, a
+// running rank followed from its last lines; searched in what is loaded,
+// or the whole log on the server.
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import type { Job } from "../../data/api";
+import { Button } from "../../design/Button";
+import { Chip } from "../../design/Chip";
+import { Input } from "../../design/Form";
+import { LineBuffer, markSpans, type Line, type LineEvent, type Span } from "./logLines";
+
+const PIECE = 256 << 10; // a piece of a kept log
+const TAIL_LINES = 5000; // of a running rank, when opened
+const LINE_H = 18;
+const WRAPPED_MAX = 2000; // wrapped lines are not windowed: only the last so many
+const RANK_COLOURS = ["#58a6ff", "#3fb950", "#d29922", "#bc8cff", "#39c5cf", "#ffa198", "#e3b341", "#d2a8ff"];
+
+type Found = { at: number; line: string };
+
+const spanStyle = (s: Span): React.CSSProperties | undefined =>
+  s.fg || s.bg || s.bold || s.dim || s.italic || s.underline || s.hit
+    ? {
+        color: s.hit ? "#0d1117" : s.fg,
+        background: s.hit ? "#e3b341" : s.bg,
+        fontWeight: s.bold ? 600 : undefined,
+        opacity: s.dim ? 0.65 : undefined,
+        fontStyle: s.italic ? "italic" : undefined,
+        textDecoration: s.underline ? "underline" : undefined,
+      }
+    : undefined;
+
+function Row({ line, prefix, query, current, wrap }: { line: Line; prefix: boolean; query: string; current: boolean; wrap: boolean }) {
+  const spans = markSpans(line.spans, query);
+  return (
+    <div
+      data-line={line.id}
+      className={wrap ? "whitespace-pre-wrap break-all" : "whitespace-pre"}
+      style={{ minHeight: LINE_H, height: wrap ? undefined : LINE_H, background: current ? "rgba(227,179,65,0.15)" : undefined }}
+    >
+      {prefix && (
+        <span style={{ color: RANK_COLOURS[line.rank % RANK_COLOURS.length], userSelect: "none" }}>
+          {line.rank}
+          {"│ "}
+        </span>
+      )}
+      {spans.map((s, i) => (
+        <span key={i} style={spanStyle(s)}>
+          {s.text}
+        </span>
+      ))}
+    </div>
+  );
+}
+
+export function LogViewer({ job, rank, attempt }: { job: Job; rank: number | "all"; attempt: number }) {
+  const attempts = job.attempts ?? 1;
+  const earlier = attempt < attempts;
+  const ranks = useMemo(() => (rank === "all" ? (job.ranks ?? []).map((r) => r.rank) : [rank]), [rank, job.ranks]);
+  const running = job.phase === "Running" || job.phase === "Starting";
+  const rankLive = (r: number) => {
+    const p = job.ranks?.find((x) => x.rank === r)?.phase;
+    return !earlier && running && p !== "Succeeded" && p !== "Failed";
+  };
+  // live while any rank shown still runs (the job's end reloads what was kept)
+  const live = ranks.some(rankLive);
+  const url = useCallback((r: number) => `/api/jobs/${job.id}/logs?rank=${r}${earlier ? `&attempt=${attempt}` : ""}`, [job.id, earlier, attempt]);
+
+  const buf = useRef(new LineBuffer());
+  const [, setTick] = useState(0);
+  const raf = useRef(0);
+  const bump = useCallback(() => {
+    if (raf.current) return;
+    raf.current = window.setTimeout(() => {
+      raf.current = 0;
+      setTick((t) => t + 1);
+    }, 50);
+  }, []);
+  const box = useRef<HTMLDivElement>(null);
+  const [scrollTop, setScrollTop] = useState(0);
+  const [follow, setFollow] = useState(true);
+  const [wrap, setWrap] = useState(false);
+  const [full, setFull] = useState(false);
+  const [query, setQuery] = useState("");
+  const [cursor, setCursor] = useState(0);
+  const [err, setErr] = useState("");
+  const [loaded, setLoaded] = useState(false);
+  // a kept log shown alone: where the loaded part is in it
+  const [part, setPart] = useState<{ start: number; size: number } | null>(null);
+  const [fromStart, setFromStart] = useState(false); // a running rank read from its start
+  const [found, setFound] = useState<{ query: string; matches: Found[]; more: boolean } | null>(null);
+  const loadingEarlier = useRef(false);
+  const single = rank === "all" ? null : rank;
+  const rankKey = ranks.join(",");
+
+  // what is shown is loaded anew when it changes
+  useEffect(() => {
+    const b = new LineBuffer();
+    buf.current = b;
+    setErr("");
+    setLoaded(false);
+    setPart(null);
+    setFound(null);
+    setFollow(true);
+    bump();
+    let alive = true;
+    if (live && typeof EventSource !== "undefined") {
+      const sources = ranks.filter(rankLive).map((r) => {
+        const es = new EventSource(`${url(r)}&follow=1&cr=1${fromStart ? "" : `&tailLines=${TAIL_LINES}`}`);
+        const on = (kind: LineEvent) => (m: MessageEvent<string>) => {
+          b.event(r, kind, m.data);
+          bump();
+        };
+        es.onopen = () => setLoaded(true);
+        es.onmessage = on("line");
+        for (const k of ["cr", "nl", "part"] as const) es.addEventListener(k, on(k) as EventListener);
+        return es;
+      });
+      return () => {
+        alive = false;
+        sources.forEach((es) => es.close());
+      };
+    }
+    // kept: each rank's end, the ranks one after another
+    void (async () => {
+      for (const r of ranks) {
+        try {
+          const res = await fetch(`${url(r)}&tail=${PIECE}`);
+          if (!alive) return;
+          if (!res.ok) {
+            const body = (await res.json().catch(() => ({}))) as { message?: string };
+            if (ranks.length === 1) setErr(body.message ?? res.statusText);
+            continue;
+          }
+          const text = await res.text();
+          if (!alive) return;
+          b.push(r, text.endsWith("\n") || text === "" ? text : text + "\n");
+          if (ranks.length === 1) setPart({ start: Number(res.headers.get("X-Log-Start") ?? 0), size: Number(res.headers.get("X-Log-Size") ?? text.length) });
+        } catch (e) {
+          if (alive && ranks.length === 1) setErr(String(e));
+        }
+      }
+      if (alive) {
+        setLoaded(true);
+        bump();
+      }
+    })();
+    return () => {
+      alive = false;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [job.id, rankKey, attempt, live, fromStart]);
+
+  const all = buf.current.lines;
+  const lines = wrap && all.length > WRAPPED_MAX ? all.slice(all.length - WRAPPED_MAX) : all;
+
+  // following: the newest line stays in sight
+  useEffect(() => {
+    if (follow && box.current) box.current.scrollTop = box.current.scrollHeight;
+  });
+
+  // an earlier piece of a kept log, when its top comes in sight
+  const loadEarlier = useCallback(async () => {
+    if (single === null || !part || part.start <= 0 || loadingEarlier.current) return;
+    loadingEarlier.current = true;
+    try {
+      const res = await fetch(`${url(single)}&before=${part.start}&bytes=${PIECE}`);
+      if (!res.ok) return;
+      const text = await res.text();
+      const before = buf.current.lines.length;
+      buf.current.prepend(single, text);
+      const added = buf.current.lines.length - before;
+      setPart({ start: Number(res.headers.get("X-Log-Start") ?? 0), size: part.size });
+      if (box.current) box.current.scrollTop += added * LINE_H; // what was in sight stays
+      bump();
+    } finally {
+      loadingEarlier.current = false;
+    }
+  }, [single, part, url, bump]);
+
+  const onScroll = () => {
+    const el = box.current;
+    if (!el) return;
+    setScrollTop(el.scrollTop);
+    const atEnd = el.scrollTop + el.clientHeight >= el.scrollHeight - LINE_H * 2;
+    if (atEnd !== follow) setFollow(atEnd);
+    if (el.scrollTop < LINE_H * 20) void loadEarlier();
+  };
+
+  // search in what is loaded
+  const hits = useMemo(() => {
+    if (!query) return [];
+    const q = query.toLowerCase();
+    const out: number[] = [];
+    lines.forEach((l, i) => {
+      if (l.text.toLowerCase().includes(q)) out.push(i);
+    });
+    return out;
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [query, lines.length, buf.current.version]);
+  const go = (n: number) => {
+    if (hits.length === 0) return;
+    const c = (n + hits.length) % hits.length;
+    setCursor(c);
+    setFollow(false);
+    if (box.current) box.current.scrollTop = Math.max(0, hits[c] * LINE_H - box.current.clientHeight / 2);
+  };
+  // the whole log, on the server
+  const partial = (part !== null && part.start > 0) || buf.current.dropped > 0 || (live && !fromStart);
+  const searchAll = async () => {
+    if (single === null || !query) return;
+    const res = await fetch(`${url(single)}&grep=${encodeURIComponent(query)}`);
+    if (!res.ok) return;
+    const body = (await res.json()) as { matches: Found[]; more: boolean };
+    setFound({ query, ...body });
+  };
+  // a found line of a kept log: the piece around it
+  const jump = async (m: Found) => {
+    if (single === null || !part) return;
+    const res = await fetch(`${url(single)}&before=${Math.min(part.size, m.at + PIECE / 2)}&bytes=${PIECE}`);
+    if (!res.ok) return;
+    const text = await res.text();
+    const b = new LineBuffer();
+    b.push(single, text);
+    buf.current = b;
+    setPart({ start: Number(res.headers.get("X-Log-Start") ?? 0), size: part.size });
+    setFollow(false);
+    const i = b.lines.findIndex((l) => l.text === m.line || l.text.startsWith(m.line));
+    bump();
+    window.setTimeout(() => {
+      if (box.current && i >= 0) box.current.scrollTop = Math.max(0, i * LINE_H - box.current.clientHeight / 2);
+    }, 80);
+  };
+
+  // only the lines in sight (and a few around) are in the page
+  const height = box.current?.clientHeight || 600;
+  const first = wrap ? 0 : Math.max(0, Math.floor(scrollTop / LINE_H) - 30);
+  const last = wrap ? lines.length : Math.min(lines.length, first + Math.ceil(height / LINE_H) + 60);
+  const prefix = rank === "all" && ranks.length > 1;
+  const current = hits.length ? hits[Math.min(cursor, hits.length - 1)] : -1;
+
+  return (
+    <div className={full ? "fixed inset-0 z-50 flex flex-col bg-surface" : "flex h-full min-h-0 flex-col"}>
+      <div className="flex flex-wrap items-center gap-2 border-b border-line px-3 py-1.5 text-xs">
+        <Input
+          aria-label="在输出里搜索"
+          placeholder="搜索"
+          value={query}
+          onChange={(e) => {
+            setQuery(e.target.value);
+            setCursor(0);
+            setFound(null);
+          }}
+          onKeyDown={(e) => {
+            if (e.key === "Enter") go(e.shiftKey ? cursor - 1 : cursor + 1);
+          }}
+          className="mono !h-7 !w-44 text-xs"
+        />
+        {query && (
+          <>
+            <span className="text-muted">{hits.length ? `${Math.min(cursor, hits.length - 1) + 1} / ${hits.length} 处` : "没有找到"}</span>
+            <Button onClick={() => go(cursor - 1)} disabled={!hits.length} aria-label="上一处">
+              ↑
+            </Button>
+            <Button onClick={() => go(cursor + 1)} disabled={!hits.length} aria-label="下一处">
+              ↓
+            </Button>
+            {partial && single !== null && (
+              <Button onClick={() => void searchAll()} title="只加载了一部分输出：在服务器上搜索整个日志">
+                搜索整个日志
+              </Button>
+            )}
+          </>
+        )}
+        <span className="flex-1" />
+        <Chip
+          active={follow}
+          onClick={() => {
+            setFollow(!follow);
+            if (!follow && box.current) box.current.scrollTop = box.current.scrollHeight;
+          }}
+        >
+          跟随最新
+        </Chip>
+        <Chip active={wrap} onClick={() => setWrap(!wrap)}>
+          自动换行
+        </Chip>
+        <Button onClick={() => setFull(!full)}>{full ? "退出全屏" : "全屏"}</Button>
+        {single !== null && (
+          <a href={url(single)} download={`${job.id}-${earlier ? `attempt-${attempt}-` : ""}rank-${single}.log`} className="text-accent hover:underline">
+            下载
+          </a>
+        )}
+      </div>
+      {found && (
+        <div className="max-h-40 overflow-auto border-b border-line bg-paper px-3 py-1.5 text-[11px]" role="list" aria-label="整个日志里的结果">
+          <div className="mb-1 text-muted">
+            整个日志里 {found.matches.length}
+            {found.more ? "+" : ""} 处「{found.query}」{part ? "：点一行跳到那里" : ""}
+          </div>
+          {found.matches.map((m) => (
+            <button key={m.at} type="button" role="listitem" onClick={() => void jump(m)} className="mono block w-full truncate text-left hover:bg-sunk">
+              {m.line}
+            </button>
+          ))}
+        </div>
+      )}
+      {err ? (
+        <p className="p-3 text-xs text-muted">{err}</p>
+      ) : (
+        <div
+          ref={box}
+          onScroll={onScroll}
+          role="log"
+          aria-label="输出"
+          className="mono min-h-24 flex-1 overflow-auto px-3 py-2 text-[11.5px]"
+          style={{ background: "#0d1117", color: "#d1d7e0", lineHeight: `${LINE_H}px` }}
+        >
+          {part && part.start > 0 && <div style={{ color: "#6e7681", height: LINE_H }}>── 往上滚动加载更早的输出（还有 {fmtBytes(part.start)}）──</div>}
+          {live && !fromStart && loaded && (
+            <button type="button" onClick={() => setFromStart(true)} style={{ color: "#58a6ff", height: LINE_H }} className="block hover:underline">
+              ── 显示的是最后 {TAIL_LINES} 行起的输出：点这里从头加载 ──
+            </button>
+          )}
+          {buf.current.dropped > 0 && <div style={{ color: "#6e7681", height: LINE_H }}>── 更早的 {buf.current.dropped} 行已省略（下载可看全部）──</div>}
+          {wrap && all.length > WRAPPED_MAX && <div style={{ color: "#6e7681" }}>── 自动换行时只显示最后 {WRAPPED_MAX} 行 ──</div>}
+          {lines.length === 0 ? (
+            <div style={{ color: "#6e7681" }}>{!loaded ? (live ? "等待输出…" : "加载中…") : live ? "等待输出…" : "（没有输出）"}</div>
+          ) : (
+            <div style={wrap ? undefined : { height: lines.length * LINE_H, position: "relative" }}>
+              <div style={wrap ? undefined : { position: "absolute", top: first * LINE_H, left: 0, right: 0 }}>
+                {lines.slice(first, last).map((l, i) => (
+                  <Row key={l.id} line={l} prefix={prefix} query={query} current={first + i === current} wrap={wrap} />
+                ))}
+              </div>
+            </div>
+          )}
+        </div>
+      )}
+    </div>
+  );
+}
+
+function fmtBytes(n: number): string {
+  if (n >= 1 << 20) return `${(n / (1 << 20)).toFixed(1)} MB`;
+  if (n >= 1 << 10) return `${Math.round(n / (1 << 10))} KB`;
+  return `${n} B`;
+}

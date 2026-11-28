@@ -1,0 +1,132 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { act, fireEvent, screen, waitFor } from "@testing-library/react";
+import { LogViewer } from "./LogViewer";
+import { renderWithProviders, stubFetch } from "../../test/render";
+import type { Job } from "../../data/api";
+
+// a stand-in for the browser's EventSource: the test says what comes
+class FakeES {
+  static all: FakeES[] = [];
+  onopen: (() => void) | null = null;
+  onmessage: ((m: { data: string }) => void) | null = null;
+  private on: Record<string, ((m: { data: string }) => void)[]> = {};
+  closed = false;
+  constructor(public url: string) {
+    FakeES.all.push(this);
+    setTimeout(() => this.onopen?.(), 0);
+  }
+  addEventListener(kind: string, fn: (m: { data: string }) => void) {
+    (this.on[kind] ??= []).push(fn);
+  }
+  close() {
+    this.closed = true;
+  }
+  say(kind: string, data: string) {
+    if (kind === "line") this.onmessage?.({ data });
+    else for (const fn of this.on[kind] ?? []) fn({ data });
+  }
+}
+
+const job = (extra: Partial<Job> = {}): Job => ({
+  id: "abc12", owner: "u", phase: "Succeeded", nodes: 2, gpus: 1, cpus: 4, timeLimitSeconds: 3600, priority: 0, mine: true, canManage: true, submitted: "2026-11-27T00:00:00Z", attempts: 1,
+  ranks: [{ rank: 0, node: "g1", phase: "Succeeded" }, { rank: 1, node: "g2", phase: "Succeeded" }],
+  ...extra,
+});
+const piece = (text: string, start: number, size: number) =>
+  new Response(text, { status: 200, headers: { "Content-Type": "text/plain", "X-Log-Size": String(size), "X-Log-Start": String(start), "X-Log-End": String(start + text.length) } });
+const log = () => screen.getByRole("log", { name: "输出" });
+
+describe("LogViewer", () => {
+  beforeEach(() => {
+    FakeES.all = [];
+    vi.stubGlobal("EventSource", FakeES);
+  });
+  afterEach(() => vi.unstubAllGlobals());
+
+  it("a kept log opens at its end and loads the piece before when its top comes in sight", async () => {
+    const calls = stubFetch({
+      "/api/jobs/abc12/logs": (u: URL) => (u.searchParams.has("before") ? piece("early one\nearly two\n", 0, 5000) : piece("late \x1b[31mred\x1b[0m\nlast line\n", 4000, 5000)),
+    });
+    renderWithProviders(<LogViewer job={job()} rank={0} attempt={1} />);
+    expect(await screen.findByText("last line")).toBeTruthy();
+    const first = calls.find((c) => c.url.pathname === "/api/jobs/abc12/logs")!;
+    expect(first.url.searchParams.get("tail")).toBe(String(256 << 10));
+    expect(first.url.searchParams.get("rank")).toBe("0");
+    expect(screen.getByText("red").style.color).toBe("rgb(255, 123, 114)"); // coloured, the code not shown
+    expect(screen.getByText(/往上滚动加载更早的输出/)).toBeTruthy();
+    expect(screen.queryByText("early one")).toBeNull();
+    fireEvent.scroll(log(), { target: { scrollTop: 0 } });
+    expect(await screen.findByText("early one")).toBeTruthy();
+    expect(calls.some((c) => c.url.searchParams.get("before") === "4000")).toBe(true);
+    expect(screen.queryByText(/往上滚动加载更早的输出/)).toBeNull(); // its start is loaded
+    expect(screen.getByRole("link", { name: "下载" }).getAttribute("href")).toBe("/api/jobs/abc12/logs?rank=0");
+  });
+
+  it("a running rank is followed from its last lines; a line drawn again stays one line", async () => {
+    stubFetch({});
+    const running = job({ phase: "Running", ranks: [{ rank: 0, node: "g1", phase: "Running" }] });
+    renderWithProviders(<LogViewer job={running} rank={0} attempt={1} />);
+    await waitFor(() => expect(FakeES.all.length).toBe(1));
+    const es = FakeES.all[0];
+    expect(es.url).toBe("/api/jobs/abc12/logs?rank=0&follow=1&cr=1&tailLines=5000");
+    act(() => {
+      es.say("line", "epoch 1");
+      es.say("cr", "");
+      es.say("part", " 10%|#");
+      es.say("cr", " 10%|#");
+      es.say("part", " 90%|#########");
+    });
+    // the bar's two states are one line, the last one
+    await waitFor(() => expect(Array.from(log().querySelectorAll("[data-line]")).map((r) => r.textContent)).toEqual(["epoch 1", " 90%|#########"]));
+    // from its start, when asked
+    fireEvent.click(await screen.findByRole("button", { name: /从头加载/ }));
+    await waitFor(() => expect(FakeES.all.length).toBe(2));
+    expect(FakeES.all[0].closed).toBe(true);
+    expect(FakeES.all[1].url).toBe("/api/jobs/abc12/logs?rank=0&follow=1&cr=1");
+  });
+
+  it("all ranks together: each line says its rank; an ended job's ranks come one after another", async () => {
+    stubFetch({ "/api/jobs/abc12/logs": (u: URL) => piece(`out of ${u.searchParams.get("rank")}\n`, 0, 9) });
+    renderWithProviders(<LogViewer job={job()} rank="all" attempt={1} />);
+    expect(await screen.findByText("out of 1")).toBeTruthy();
+    const rows = Array.from(log().querySelectorAll("[data-line]")).map((r) => r.textContent);
+    expect(rows).toEqual(["0│ out of 0", "1│ out of 1"]);
+    expect(screen.queryByRole("link", { name: "下载" })).toBeNull();
+  });
+
+  it("search marks what is loaded and counts it; a log only partly loaded can be searched whole on the server", async () => {
+    const calls = stubFetch({
+      "/api/jobs/abc12/logs": (u: URL) =>
+        u.searchParams.has("grep")
+          ? { matches: [{ at: 120, line: "early loss 9.9" }, { at: 4100, line: "step 1 loss 2.0" }], more: false }
+          : u.searchParams.has("before")
+            ? piece("early loss 9.9\nother\n", 100, 5000)
+            : piece("step 1 loss 2.0\nnothing\nstep 2 Loss 1.5\n", 4000, 5000),
+    });
+    renderWithProviders(<LogViewer job={job()} rank={0} attempt={1} />);
+    await screen.findByText("nothing");
+    fireEvent.change(screen.getByLabelText("在输出里搜索"), { target: { value: "loss" } });
+    expect(await screen.findByText("1 / 2 处")).toBeTruthy();
+    expect(log().querySelectorAll("span[style*='background']").length).toBe(2);
+    fireEvent.click(screen.getByRole("button", { name: "下一处" }));
+    expect(await screen.findByText("2 / 2 处")).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "搜索整个日志" }));
+    const found = await screen.findByRole("list", { name: "整个日志里的结果" });
+    expect(calls.some((c) => c.url.searchParams.get("grep") === "loss")).toBe(true);
+    fireEvent.click(await screen.findByRole("listitem", { name: "" , hidden: false }).catch(() => found.querySelector("button")!));
+    expect(await screen.findByText("other")).toBeTruthy(); // the piece around the found line
+    expect(calls.some((c) => c.url.searchParams.get("before") === String(Math.min(5000, 120 + (256 << 10) / 2)))).toBe(true);
+  });
+
+  it("自动换行 wraps long lines; 全屏 fills the window", async () => {
+    stubFetch({ "/api/jobs/abc12/logs": () => piece("a long line\n", 0, 12) });
+    renderWithProviders(<LogViewer job={job()} rank={0} attempt={1} />);
+    const row = (await screen.findByText("a long line")).closest("[data-line]")!;
+    expect(row.className).toContain("whitespace-pre");
+    expect(row.className).not.toContain("whitespace-pre-wrap");
+    fireEvent.click(screen.getByRole("button", { name: "自动换行" }));
+    expect(screen.getByText("a long line").closest("[data-line]")!.className).toContain("whitespace-pre-wrap");
+    fireEvent.click(screen.getByRole("button", { name: "全屏" }));
+    expect(screen.getByRole("button", { name: "退出全屏" })).toBeTruthy();
+  });
+});
