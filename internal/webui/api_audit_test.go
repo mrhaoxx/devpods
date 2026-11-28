@@ -51,6 +51,7 @@ type fakeAuditStore struct {
 	tokens    map[string]bool             // the writes' tokens seen: one again is a no-op
 	calls     int                         // event writes made
 	jobs      []store.JobRow              // ended jobs kept
+	jobF      store.JobFilter             // the last search of them
 	jobErrs   int                         // the next so many job writes fail
 	eventF    store.EventFilter
 }
@@ -122,6 +123,7 @@ func jobMatches(r store.JobRow, jf store.JobFilter, states bool) bool {
 func (f *fakeAuditStore) SearchJobs(_ context.Context, jf store.JobFilter) ([]store.JobRow, string, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	f.jobF = jf
 	var all []store.JobRow
 	for i := len(f.jobs) - 1; i >= 0; i-- {
 		if jobMatches(f.jobs[i], jf, true) {

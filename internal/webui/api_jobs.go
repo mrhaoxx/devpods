@@ -869,6 +869,10 @@ func (s *Server) handleListJobs(w http.ResponseWriter, r *http.Request) {
 		s.writeErr(w, http.StatusNotFound, "QUEUE_OFF", "the queue is not on in this console", nil)
 		return
 	}
+	if jobListAsked(r) {
+		s.listJobsFiltered(w, r, sess)
+		return
+	}
 	q := r.URL.Query()
 	mine, ended := q.Get("mine") == "1" || q.Get("mine") == "true", q.Get("ended") == "1" || q.Get("ended") == "true"
 	var all devpodv1alpha1.JobList
