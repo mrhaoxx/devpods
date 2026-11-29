@@ -159,9 +159,53 @@ type JobSpec struct {
 	//
 	// +optional
 	Held bool `json:"held,omitempty"`
+
+	// Roles: a job of roles — replicas that differ in what they are (image,
+	// cards, cores, command), queued, started and stopped as one. Its
+	// ranks are the roles' replicas, in this order. Set, the fields above
+	// that say one template and one size (Template, Command, Tasks,
+	// GPUsPerNode, CPUsPerNode) are a summary: Tasks all the replicas, the
+	// per-rank amounts the largest any role asks.
+	//
+	// +optional
+	// +kubebuilder:validation:MaxItems=64
+	Roles []JobRole `json:"roles,omitempty"`
 }
 
 // JobRank is one rank of a job that has been started.
+// JobRole is one role of a job of roles.
+type JobRole struct {
+	// Name: a DNS label, unique in the job.
+	//
+	// +kubebuilder:validation:MinLength=1
+	// +kubebuilder:validation:MaxLength=12
+	Name string `json:"name"`
+	// Replicas: how many ranks of this role.
+	//
+	// +kubebuilder:validation:Minimum=1
+	// +kubebuilder:validation:Maximum=64
+	Replicas int32 `json:"replicas"`
+	// Master: the role whose end is the job's — when all its replicas
+	// have ended the job has, and the other roles are stopped. At most
+	// one role; none: the job ends when every replica has.
+	//
+	// +optional
+	Master bool `json:"master,omitempty"`
+	// Template: what each replica runs in.
+	Template PodWorkloadSpec `json:"template"`
+	// Command: run in the login bash, as a job's is — in place of the
+	// template's own command and args (kept as written when this is empty).
+	//
+	// +optional
+	Command string `json:"command,omitempty"`
+	// GPUs and CPUs: what each replica asks.
+	//
+	// +optional
+	GPUs int32 `json:"gpus,omitempty"`
+	// +optional
+	CPUs resource.Quantity `json:"cpus,omitempty"`
+}
+
 type JobRank struct {
 	Rank int32  `json:"rank"`
 	Node string `json:"node,omitempty"`
@@ -180,6 +224,24 @@ type JobRank struct {
 	//
 	// +optional
 	Log string `json:"log,omitempty"`
+
+	// Role and RoleIndex: of a job of roles, the role this rank is and
+	// its number in it.
+	//
+	// +optional
+	Role string `json:"role,omitempty"`
+	// +optional
+	RoleIndex int32 `json:"roleIndex,omitempty"`
+	// Restarts: how many times it was started again (dp job restart).
+	//
+	// +optional
+	Restarts int32 `json:"restarts,omitempty"`
+	// Want: asked of it and not done yet — "stop" (its DevPod is to go;
+	// done, its Phase is Stopped) or "restart" (to go, and be made again).
+	//
+	// +optional
+	// +kubebuilder:validation:Enum=stop;restart
+	Want string `json:"want,omitempty"`
 }
 
 // JobStatus is the scheduler's record of a job.
@@ -261,6 +323,43 @@ type JobList struct {
 
 func init() {
 	SchemeBuilder.Register(&Job{}, &JobList{})
+}
+
+// HasRoles: a job of roles.
+func (s JobSpec) HasRoles() bool { return len(s.Roles) > 0 }
+
+// RoleOf: the role rank is of, and its number in it (nil: the job has no
+// roles, or no such rank).
+func (s JobSpec) RoleOf(rank int32) (*JobRole, int32) {
+	for i := range s.Roles {
+		if rank < s.Roles[i].Replicas {
+			return &s.Roles[i], rank
+		}
+		rank -= s.Roles[i].Replicas
+	}
+	return nil, 0
+}
+
+// MasterRole: the role whose end ends the job (nil: none is).
+func (s JobSpec) MasterRole() *JobRole {
+	for i := range s.Roles {
+		if s.Roles[i].Master {
+			return &s.Roles[i]
+		}
+	}
+	return nil
+}
+
+// RoleRanks: the ranks of the role name — the first, and how many (0:
+// no such role).
+func (s JobSpec) RoleRanks(name string) (first, n int32) {
+	for i := range s.Roles {
+		if s.Roles[i].Name == name {
+			return first, s.Roles[i].Replicas
+		}
+		first += s.Roles[i].Replicas
+	}
+	return 0, 0
 }
 
 // Ranks: how many ranks the job has — Tasks, or (a job of before, one
