@@ -65,7 +65,7 @@ func TestLaunchRoles(t *testing.T) {
 		return m
 	}
 	small := "          resources:\n            limits: {cpu: \"1\", memory: 1Gi}\n"
-	two := roleDoc("ps", "my/ps:1", "", small+"          env:\n            - {name: ROLE, value: mine}\n            - {name: WHO, value: \"${ROLE}/${INDEX}/${COUNT} of ${PREFIX} led by ${LEADER} as ${NAME}\"}\n") +
+	two := roleDoc("ps", "my/ps:1", "", small+"          env:\n            - {name: ROLE, value: mine}\n            - {name: PS_URL, value: \"grpc://$(PS_ADDR):2222\"}\n            - {name: WHO, value: \"${ROLE}/${INDEX}/${COUNT} of ${PREFIX} led by ${LEADER} as ${NAME}\"}\n") +
 		"---\n" + roleDoc("worker", "my/train:${TAG:-2}", "  annotations:\n    devpod.io/replicas: \"2\"\n    devpod.io/master: \"true\"\n", small)
 	save("set", two)
 
@@ -138,6 +138,14 @@ func TestLaunchRoles(t *testing.T) {
 			if got[k] != v {
 				t.Errorf("worker-1's %s = %q, want %q", k, got[k], v)
 			}
+		}
+		// what it is told comes before what its document says: $(PS_ADDR) there is filled in by Kubernetes
+		at := map[string]int{}
+		for i, e := range ps.Spec.Pod.Spec.Containers[0].Env {
+			at[e.Name] = i
+		}
+		if at["PS_ADDR"] > at["PS_URL"] {
+			t.Fatalf("PS_ADDR comes after the PS_URL that uses it: %v", ps.Spec.Pod.Spec.Containers[0].Env)
 		}
 		// what the document says itself stands, once; its variables are the replica's
 		pe := env(ps)

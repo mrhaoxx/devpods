@@ -6,6 +6,7 @@ package gateway_test
 
 import (
 	"errors"
+	"strings"
 	"testing"
 
 	"github.com/mrhaoxx/devpod/internal/gateway"
@@ -19,6 +20,9 @@ func TestParseLoginName(t *testing.T) {
 		wantErr  bool
 	}{
 		{"alice+frontend-dev", "alice", "frontend-dev", false},
+		// a DevPod's name may be 40 characters: all of it after a short user name
+		{"st+" + strings.Repeat("a", 37), "st", strings.Repeat("a", 37), false},
+		{"st+" + strings.Repeat("a", 41), "", "", true},
 		{"alice", "", "", true}, // pod required
 		{"alice+", "", "", true},
 		{"+pod", "", "", true},

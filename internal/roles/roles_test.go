@@ -66,7 +66,9 @@ func TestParse(t *testing.T) {
 		"two masters":        {[]string{doc("a", ann(MasterAnnotation, "true")), doc("b", ann(MasterAnnotation, "true"))}, "TWO_MASTERS", 1},
 		"a fixed variable's": {[]string{doc("role", ""), doc("b", "")}, "ENV_CLASH", 0},
 		"not YAML":           {[]string{doc("a", ""), "a: [\n"}, "BAD_YAML", 1},
-		"the prefix's":       {[]string{doc("devpod", ""), doc("b", "")}, "", -1}, // DEVPOD_ADDR: no clash
+		"a job's variable's": {[]string{doc("a", ""), doc("master", "")}, "ENV_CLASH", 1}, // MASTER_ADDR is a job's
+		"another of a job's": {[]string{doc("world", ""), doc("b", "")}, "ENV_CLASH", 0},  // WORLD_SIZE
+		"the prefix's":       {[]string{doc("devpod", ""), doc("b", "")}, "", -1},         // DEVPOD_ADDR: no clash
 		"master said false":  {[]string{doc("a", ann(MasterAnnotation, "false")), doc("b", ann(MasterAnnotation, "true"))}, "", -1},
 		"64 is the most":     {[]string{doc("a", ann(ReplicasAnnotation, "64")), doc("b", "")}, "", -1},
 		"twelve characters":  {[]string{doc("twelve-chars", ""), doc("b", "")}, "", -1},

@@ -155,12 +155,15 @@ func asReplica(text, name string, env []corev1.EnvVar) (string, error) {
 				}
 			}
 		}
+		// before the container's own: a $(VAR) in one of those is filled
+		// in from what stands earlier in the list
+		told := make([]any, 0, len(env)+len(have))
 		for _, e := range env {
 			if !said[e.Name] {
-				have = append(have, map[string]any{"name": e.Name, "value": e.Value})
+				told = append(told, map[string]any{"name": e.Name, "value": e.Value})
 			}
 		}
-		cm["env"] = have
+		cm["env"] = append(told, have...)
 	}
 	out, err := yaml.Marshal(m)
 	return string(out), err

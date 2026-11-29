@@ -66,6 +66,15 @@ func TestConfigOfRoles(t *testing.T) {
 			t.Errorf("%s: %q", name, msg)
 		}
 	}
+	// a role's name is written, not a variable the launch fills; nor is a config of roles pinned with NODE
+	named := strings.Replace(roleDoc("a", "x", "", ""), "name: a", "name: ${NAME}", 1) + "---\n" + roleDoc("b", "x", "", "")
+	if msg, _ := save("bad", named, nil, http.StatusBadRequest)["message"].(string); !strings.Contains(msg, "NAME") || !strings.Contains(msg, "document 1") {
+		t.Errorf("a role named by a variable: %q", msg)
+	}
+	pinned := roleDoc("a", "x", "", "") + "---\n" + strings.Replace(roleDoc("b", "x", "", ""), "    spec:\n", "    spec:\n      nodeSelector: {kubernetes.io/hostname: \"${NODE}\"}\n", 1)
+	if msg, _ := save("bad", pinned, nil, http.StatusBadRequest)["message"].(string); !strings.Contains(msg, "NODE") {
+		t.Errorf("a config of roles with NODE: %q", msg)
+	}
 	// a variable where the replicas stand: read with an example of its type
 	withVar := roleDoc("a", "x", "  annotations:\n    devpod.io/replicas: \"${N}\"\n", "") + "---\n" + roleDoc("b", "x", "", "")
 	save("var", withVar, []map[string]any{{"name": "N", "type": "int"}}, http.StatusCreated)

@@ -18,7 +18,8 @@ import (
 // components match `[a-z0-9-]{1,32}`.
 var ErrInvalidLoginName = errors.New("invalid login name")
 
-var loginRE = regexp.MustCompile(`^([a-z0-9-]{1,32})\+([a-z0-9-]{1,32})(?:\+([a-z0-9-]{1,32}))?$`)
+// (the pod: a DevPod's name is at most 40 characters)
+var loginRE = regexp.MustCompile(`^([a-z0-9-]{1,32})\+([a-z0-9-]{1,40})(?:\+([a-z0-9-]{1,32}))?$`)
 
 // ParseLoginName splits an SSH login user string into (devpodOwner,
 // devpodName).

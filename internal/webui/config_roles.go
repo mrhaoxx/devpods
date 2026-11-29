@@ -6,6 +6,8 @@ package webui
 
 import (
 	"errors"
+	"fmt"
+	"regexp"
 	"strconv"
 	"strings"
 
@@ -76,6 +78,20 @@ func configRoles(content string, decls []VarDecl, user string, given map[string]
 	if len(docs) < 2 {
 		return nil, nil, nil
 	}
+	for i, doc := range docs {
+		// a role's name is written: what a launch fills would name it
+		// one thing here and another there
+		if name := docName(doc); name != "" {
+			for _, v := range configvars.Parse(name) {
+				if roleFilled(v.Name) {
+					return nil, nil, &roles.Error{Doc: i, Code: "BAD_ROLE", Message: fmt.Sprintf("document %d: its metadata.name is the role's name — write it out, not ${%s} (the DevPods are named <you>-<prefix>-<role>)", i+1, v.Name)}
+				}
+			}
+		}
+		if configvars.Uses(doc, configvars.Node) {
+			return nil, nil, &roles.Error{Doc: i, Code: "BAD_VARIABLES", Message: fmt.Sprintf("document %d uses ${NODE}: a config of roles is not launched per node — pin a role with its own nodeSelector, or a variable of your own", i+1)}
+		}
+	}
 	render := func(i int, role string, count int) (string, error) {
 		name := user + "-x-" + role
 		text, err := renderRoleDoc(docs[i], decls, map[string]string{
@@ -107,6 +123,18 @@ func configRoles(content string, decls []VarDecl, user string, given map[string]
 		}
 	}
 	return rs, rendered, nil
+}
+
+var docNameRE = regexp.MustCompile(`(?m)^metadata:\s*\n(?:[ \t]+.*\n|\s*\n)*?[ \t]+name:[ \t]*(.*)$|^metadata:\s*\{[^}\n]*?\bname:[ \t]*([^,}\n]*)`)
+
+// docName: what a document's text says its metadata.name is, as written
+// ("" when it cannot be told).
+func docName(doc string) string {
+	m := docNameRE.FindStringSubmatch(doc)
+	if m == nil {
+		return ""
+	}
+	return strings.TrimSpace(m[1] + m[2])
 }
 
 // rolesErr: why content cannot be saved as a config of roles (nil: it

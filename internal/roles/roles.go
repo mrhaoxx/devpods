@@ -85,7 +85,9 @@ func (e *Error) Error() string { return e.Message }
 
 // fixed: the variables every replica is told whatever the roles are — a
 // role's own (<ROLE>_ADDR, _ADDRS, _SIZE) must not be one of them.
-var fixed = map[string]bool{"ROLE": true, "ROLE_INDEX": true, "ROLE_SIZE": true, "ROLES": true, "DEVPOD_PREFIX": true}
+// (a job's among them: MASTER_ADDR, WORLD_SIZE — the same roles may run as one)
+var fixed = map[string]bool{"ROLE": true, "ROLE_INDEX": true, "ROLE_SIZE": true, "ROLES": true, "DEVPOD_PREFIX": true,
+	"MASTER_ADDR": true, "MASTER_PORT": true, "WORLD_SIZE": true}
 
 // EnvName: a role's name as it stands in a variable's (upper case, - as _).
 func EnvName(role string) string {
