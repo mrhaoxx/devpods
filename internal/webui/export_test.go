@@ -250,3 +250,13 @@ func (s *Server) PinSweepRoundForTest(ctx context.Context) { s.pinSweepRound(ctx
 func (s *Server) PartialReservationsForTest(ctx context.Context, cluster string) bool {
 	return s.partialReservations(ctx, cluster)
 }
+
+// PartitionClustersForTest is partitionClusters; ClusterNamesForTest clusterNames.
+func (s *Server) PartitionClustersForTest(ctx context.Context) map[string][]string {
+	return s.partitionClusters(ctx)
+}
+func (s *Server) ClusterNamesForTest(ctx context.Context) []string { return s.clusterNames(ctx) }
+
+// ReadClusterObjectsForTest: the Cluster objects are read though the
+// server has no registry of clusters (a test's own objects).
+func (s *Server) ReadClusterObjectsForTest() { s.clusterObjects = true }

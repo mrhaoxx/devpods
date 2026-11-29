@@ -202,6 +202,9 @@ func (s *Server) named(w http.ResponseWriter, name string) (*clusters.ClusterCli
 
 // clusterNames lists the registered clusters, from the console's cache.
 func (s *Server) clusterNames(ctx context.Context) []string {
+	if !s.managesClusters() {
+		return nil // a console of one cluster: there are none (see partitionClusters)
+	}
 	var list devpodv1alpha1.ClusterList
 	if err := s.Client.List(ctx, &list); err != nil {
 		return nil

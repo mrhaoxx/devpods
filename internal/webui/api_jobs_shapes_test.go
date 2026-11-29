@@ -176,6 +176,7 @@ func TestSubmitGPUModel(t *testing.T) {
 // crossing clusters needs a partition and the host network.
 func TestSubmitToPartition(t *testing.T) {
 	p := jobRig(t, "jt", "jt-alice")
+	p.s.ReadClusterObjectsForTest() // as a console that manages clusters does (none is connected here)
 	ctx := context.Background()
 	c := &devpodv1alpha1.Cluster{ObjectMeta: metav1.ObjectMeta{Name: "jt-far"}, Spec: devpodv1alpha1.ClusterSpec{Partitions: []string{"jtgpu"}}}
 	if err := k8sClient.Create(ctx, c); err != nil {

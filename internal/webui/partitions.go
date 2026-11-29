@@ -6,6 +6,7 @@ package webui
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net/http"
 	"slices"
@@ -20,6 +21,12 @@ import (
 
 // partitionClusters: each partition and its clusters (sorted).
 func (s *Server) partitionClusters(ctx context.Context) map[string][]string {
+	// a console of one cluster has no Cluster objects, nor (as the chart
+	// installs it) leave to read them: asked through the cache, that read
+	// would never return
+	if !s.managesClusters() {
+		return nil
+	}
 	var list devpodv1alpha1.ClusterList
 	if err := s.Client.List(ctx, &list); err != nil {
 		return nil
@@ -39,6 +46,9 @@ func (s *Server) partitionClusters(ctx context.Context) map[string][]string {
 // validPartitions: names as a cluster's partitions — DNS labels, none a
 // cluster's own name — sorted, once each.
 func (s *Server) validPartitions(ctx context.Context, names []string) ([]string, error) {
+	if !s.managesClusters() {
+		return nil, errors.New("this console manages only the cluster it runs in: it has no partitions")
+	}
 	var list devpodv1alpha1.ClusterList
 	if err := s.Client.List(ctx, &list); err != nil {
 		return nil, err
@@ -88,3 +98,8 @@ func (s *Server) handlePartitions(w http.ResponseWriter, r *http.Request) {
 	sort.Slice(items, func(i, j int) bool { return items[i].Name < items[j].Name })
 	s.writeJSON(w, http.StatusOK, map[string]any{"items": items})
 }
+
+// managesClusters: the console keeps Cluster objects (it has a registry
+// of clusters) — else it is a console of the one cluster it runs in,
+// with none to read and no leave to.
+func (s *Server) managesClusters() bool { return s.Clusters != nil || s.clusterObjects }

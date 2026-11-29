@@ -73,6 +73,8 @@ type Server struct {
 	// Clusters, when set, makes this the console of other clusters: their
 	// agents connect here. Nil: the console of the cluster it runs in.
 	Clusters *clusters.Registry
+	// clusterObjects: tests only — read Cluster objects without a registry.
+	clusterObjects bool
 	// GatewayLinks: connections the gateways of several clusters keep to
 	// this console, for watching and ending sessions they hold.
 	GatewayLinks *GatewayLinks

@@ -448,3 +448,17 @@ func TestReservationsReadOncePerRequest(t *testing.T) {
 		t.Fatalf("a round over 2 clusters read the reservations %d times", got)
 	}
 }
+
+// A console of one cluster has no Cluster objects to read — nor, as the
+// chart installs it, leave to: it does not ask for them (asking through
+// the cache would wait for ever, and with it every job list and every
+// round of the queue).
+func TestOneClusterConsoleReadsNoClusters(t *testing.T) {
+	s := &webui.Server{} // no client at all: a read would panic
+	if got := s.PartitionClustersForTest(context.Background()); got != nil {
+		t.Fatalf("partitions: %v", got)
+	}
+	if got := s.ClusterNamesForTest(context.Background()); got != nil {
+		t.Fatalf("clusters: %v", got)
+	}
+}
