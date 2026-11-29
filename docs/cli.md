@@ -190,10 +190,10 @@ Outside a DevPod — a CI runner, a script on a laptop — the same commands run
 through `dp` with a personal access token instead of an SSH key:
 
 ```sh
-# the dp that matches the console (linux/amd64, linux/arm64, darwin/arm64, darwin/amd64)
-curl -fsSL "$DEVPOD_URL/dp/download/linux/amd64" -o dp && chmod +x dp
 export DEVPOD_URL=https://devpod.example.com   # the console
 export DEVPOD_TOKEN=dpt_…                       # 设置 → 访问令牌
+# the dp that matches the console (linux/amd64, linux/arm64, darwin/arm64, darwin/amd64)
+curl -fsSL "$DEVPOD_URL/dp/download/linux/amd64" -o dp && chmod +x dp
 ./dp whoami
 ./dp job submit -f job.yaml -t 2h               # waits; its output here; exit code = the job's
 ```
@@ -201,8 +201,8 @@ export DEVPOD_TOKEN=dpt_…                       # 设置 → 访问令牌
 - The token decides what can be done: every call a command makes is held to
   its scopes. Submitting and following a job needs `jobs:write` and
   `jobs:read`; starting a DevPod `devpods:power`; launching from a config
-  `configs:read` and `devpods:create`. A token limited to some DevPods cannot
-  submit jobs.
+  `configs:read` and `devpods:create`. A token limited to some DevPods
+  cannot run the CLI at all (use the REST API with it).
 - There is no "this DevPod": say what a job is made from (`--from-config`,
   `--from-devpod`, or `-f job.yaml` for a job of roles), and its working
   directory (`--workdir`) if it needs one.
@@ -212,6 +212,10 @@ export DEVPOD_TOKEN=dpt_…                       # 设置 → 访问令牌
   step cancelled (the runner kills `dp`) cancels the job. `-d` returns once it
   is submitted; `--json` gives the API's answer.
 - `-f -` and `--script -` read standard input.
+- A token that may not read the job it waits for (no `jobs:read`), or one
+  revoked meanwhile, ends the wait with an error rather than hanging.
+- Inside a DevPod, `DEVPOD_TOKEN` alone does not change what `dp` does; with
+  `DEVPOD_URL` set too it acts as the token, as outside.
 - Not here: attaching to ranks (`srun --pty`), `job wait --port` (tried from
   inside the cluster).
 

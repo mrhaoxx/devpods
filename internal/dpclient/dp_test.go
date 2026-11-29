@@ -64,40 +64,40 @@ func TestDPArgvAndFiles(t *testing.T) {
 		}
 		return nil, errors.New("no such file")
 	}
-	argv, files, err := dpArgs("sbatch", []string{"-N", "2", "-t", "1:00:00", "train.sh", "--lr", "1"}, "/w", read)
+	argv, files, _, err := dpArgs("sbatch", []string{"-N", "2", "-t", "1:00:00", "train.sh", "--lr", "1"}, "/w", read)
 	if err != nil || !reflect.DeepEqual(argv, []string{"sbatch", "-N", "2", "-t", "1:00:00", "train.sh", "--lr", "1"}) || files["train.sh"] != "#!/bin/bash\n#SBATCH -N 2\n" {
 		t.Fatalf("sbatch: %v %v %v", argv, files, err)
 	}
-	argv, files, err = dpArgs("dp", []string{"job", "submit", "--script=train.sh", "-N", "1"}, "/w", read)
+	argv, files, _, err = dpArgs("dp", []string{"job", "submit", "--script=train.sh", "-N", "1"}, "/w", read)
 	if err != nil || !reflect.DeepEqual(argv, []string{"job", "submit", "--script=train.sh", "-N", "1"}) || files["train.sh"] == "" {
 		t.Fatalf("dp job submit --script: %v %v %v", argv, files, err)
 	}
-	if argv, files, err := dpArgs("squeue", []string{"--me"}, "/w", read); err != nil || !reflect.DeepEqual(argv, []string{"squeue", "--me"}) || len(files) != 0 {
+	if argv, files, _, err := dpArgs("squeue", []string{"--me"}, "/w", read); err != nil || !reflect.DeepEqual(argv, []string{"squeue", "--me"}) || len(files) != 0 {
 		t.Fatalf("squeue: %v %v %v", argv, files, err)
 	}
-	if _, files, err := dpArgs("sbatch", []string{"-p", "gpu", "--allow-cross-cluster", "train.sh"}, "/w", read); err != nil || len(files) != 1 {
+	if _, files, _, err := dpArgs("sbatch", []string{"-p", "gpu", "--allow-cross-cluster", "train.sh"}, "/w", read); err != nil || len(files) != 1 {
 		t.Fatalf("sbatch --allow-cross-cluster: %v %v", files, err)
 	}
 	if !slices.Contains(Names, "sinfo") {
 		t.Fatalf("dp does not answer as sinfo: %v", Names)
 	}
-	if argv, _, err := dpArgs("sinfo", nil, "/w", read); err != nil || !reflect.DeepEqual(argv, []string{"sinfo"}) {
+	if argv, _, _, err := dpArgs("sinfo", nil, "/w", read); err != nil || !reflect.DeepEqual(argv, []string{"sinfo"}) {
 		t.Fatalf("sinfo: %v %v", argv, err)
 	}
-	if _, _, err := dpArgs("sbatch", []string{"missing.sh"}, "/w", read); err == nil {
+	if _, _, _, err := dpArgs("sbatch", []string{"missing.sh"}, "/w", read); err == nil {
 		t.Fatal("a script that cannot be read is sent")
 	}
 	// the per-rank and model options skip their values too
-	if _, files, err := dpArgs("sbatch", []string{"--ntasks-per-node", "2", "--gres", "gpu:a100:4", "--gpus-per-task", "1", "train.sh"}, "/w", read); err != nil || files["train.sh"] == "" {
+	if _, files, _, err := dpArgs("sbatch", []string{"--ntasks-per-node", "2", "--gres", "gpu:a100:4", "--gpus-per-task", "1", "train.sh"}, "/w", read); err != nil || files["train.sh"] == "" {
 		t.Fatalf("sbatch --ntasks-per-node --gres --gpus-per-task: %v %v", files, err)
 	}
 	// all of sbatch's value flags skip their value
-	if _, files, err := dpArgs("sbatch", []string{"--ntasks", "2", "train.sh"}, "/w", read); err != nil || files["train.sh"] == "" {
+	if _, files, _, err := dpArgs("sbatch", []string{"--ntasks", "2", "train.sh"}, "/w", read); err != nil || files["train.sh"] == "" {
 		t.Fatalf("--ntasks: %v %v", files, err)
 	}
 	// an option sbatch does not have goes to the console as it is (it
 	// says which): its value is not taken for the script
-	if argv, files, err := dpArgs("sbatch", []string{"--mem", "4G", "train.sh"}, "/w", read); err != nil || len(files) != 0 || len(argv) != 4 {
+	if argv, files, _, err := dpArgs("sbatch", []string{"--mem", "4G", "train.sh"}, "/w", read); err != nil || len(files) != 0 || len(argv) != 4 {
 		t.Fatalf("--mem: %v %v %v", argv, files, err)
 	}
 }
@@ -135,17 +135,17 @@ func TestDPEnv(t *testing.T) {
 func TestDpArgsJobFile(t *testing.T) {
 	read := func(p string) ([]byte, error) { return []byte("content of " + p), nil }
 	for _, args := range [][]string{{"job", "submit", "-f", "set.yaml", "--", "true"}, {"job", "submit", "--file=set.yaml"}, {"job", "submit", "--file", "set.yaml"}} {
-		_, files, err := dpArgs("dp", args, "/w", read)
+		_, files, _, err := dpArgs("dp", args, "/w", read)
 		if err != nil || files["set.yaml"] != "content of /w/set.yaml" {
 			t.Fatalf("%v: %v %v", args, files, err)
 		}
 	}
 	// standard input is not a file of the DevPod's
-	if _, files, err := dpArgs("dp", []string{"job", "submit", "-f", "-"}, "/w", read); err != nil || len(files) != 0 {
+	if _, files, _, err := dpArgs("dp", []string{"job", "submit", "-f", "-"}, "/w", read); err != nil || len(files) != 0 {
 		t.Fatalf("-f -: %v %v", files, err)
 	}
 	// a script and the YAML: both go
-	if _, files, _ := dpArgs("dp", []string{"job", "submit", "-f", "a.yaml", "--script", "b.sh"}, "/w", read); len(files) != 2 {
+	if _, files, _, _ := dpArgs("dp", []string{"job", "submit", "-f", "a.yaml", "--script", "b.sh"}, "/w", read); len(files) != 2 {
 		t.Fatalf("both: %v", files)
 	}
 }
@@ -262,5 +262,54 @@ func TestRunWithToken(t *testing.T) {
 	errw.Reset()
 	if code := runWithToken("dp", []string{"job", "wait", "--running", "ps", "--port", "80", "--job", "abc12"}, srv.URL, "dpt_ok_x", nil, &out, &errw); code != 2 || !strings.Contains(errw.String(), "--port") {
 		t.Fatalf("--port outside: %d %q", code, errw.String())
+	}
+}
+
+// Standard input is read for what dp sends only when the file or script
+// it names is "-": not for a command run on the ranks that names "-"
+// itself (srun grep -f -, srun tar -x -f -), nor an argument of a script.
+func TestStdinOnlyForItsOwnFile(t *testing.T) {
+	read := func(p string) ([]byte, error) { return []byte("x"), nil }
+	for _, c := range []struct {
+		name string
+		args []string
+		want bool
+	}{
+		{"dp", []string{"job", "submit", "-f", "-"}, true},
+		{"dp", []string{"job", "submit", "--file=-", "--", "true"}, true},
+		{"dp", []string{"job", "submit", "--script", "-"}, true},
+		{"sbatch", []string{"-N", "1", "-"}, true},
+		{"srun", []string{"grep", "-f", "-", "data"}, false},
+		{"srun", []string{"tar", "-x", "-f", "-"}, false},
+		{"sbatch", []string{"run.sh", "-"}, false},
+		{"dp", []string{"job", "submit", "-f", "a.yaml", "--", "grep", "-f", "-"}, false},
+		{"dp", []string{"job", "submit", "--title", "-", "--", "true"}, false},
+	} {
+		_, _, wants, err := dpArgs(c.name, c.args, "/w", read)
+		if err != nil || wants != c.want {
+			t.Errorf("%s %v: wants stdin %v (%v), want %v", c.name, c.args, wants, err, c.want)
+		}
+	}
+	// what is read goes as the file "-"; nothing read when not wanted
+	files, err := withStdin(true, nil, strings.NewReader("doc"))
+	if err != nil || files["-"] != "doc" {
+		t.Fatalf("%v %v", files, err)
+	}
+	if files, _ := withStdin(false, nil, strings.NewReader("doc")); files != nil {
+		t.Fatalf("read when not wanted: %v", files)
+	}
+}
+
+// DEVPOD_TOKEN alone in a DevPod's shell does not take dp out of the
+// DevPod: with a console of its own (DEVPOD_URL) it does, as outside one.
+func TestUseToken(t *testing.T) {
+	for _, c := range []struct {
+		tok, url string
+		inDevPod bool
+		want     bool
+	}{{"", "", true, false}, {"dpt_x", "", true, false}, {"dpt_x", "https://c", true, true}, {"dpt_x", "", false, true}, {"", "https://c", false, false}} {
+		if got := useToken(c.tok, c.url, c.inDevPod); got != c.want {
+			t.Errorf("%+v: %v", c, got)
+		}
 	}
 }

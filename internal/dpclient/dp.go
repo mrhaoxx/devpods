@@ -34,7 +34,6 @@ import (
 // dpTokenPath: the DevPod's dp credential (render.SecretKeyDPToken).
 const dpTokenPath = "/etc/devpod/dp-token"
 
-// Names: the names the supervisor answers as dp.
 // Names: what dp is also called (the supervisor links each to itself).
 var Names = []string{"dp", "srun", "sbatch", "squeue", "scancel", "sinfo"}
 
@@ -106,8 +105,10 @@ func dpEnv(argv, environ []string) map[string]string {
 // DevPod as it, or, DEVPOD_TOKEN set, anywhere as that personal access
 // token (a CI pipeline's), at the console DEVPOD_URL says.
 func Run(name string, args []string) int {
-	if tok := strings.TrimSpace(os.Getenv("DEVPOD_TOKEN")); tok != "" {
-		return runWithToken(name, args, os.Getenv("DEVPOD_URL"), tok, os.Stdin, os.Stdout, os.Stderr)
+	pat, url := strings.TrimSpace(os.Getenv("DEVPOD_TOKEN")), strings.TrimSpace(os.Getenv("DEVPOD_URL"))
+	_, inDevPod := os.Stat(dpTokenPath)
+	if useToken(pat, url, inDevPod == nil) {
+		return runWithToken(name, args, url, pat, os.Stdin, os.Stdout, os.Stderr)
 	}
 	b, err := os.ReadFile(config.ConfigPath)
 	tok, terr := os.ReadFile(dpTokenPath)
@@ -121,9 +122,9 @@ func Run(name string, args []string) int {
 		return 1
 	}
 	cwd, _ := os.Getwd()
-	argv, files, err := dpArgs(name, args, cwd, os.ReadFile)
+	argv, files, wantsStdin, err := dpArgs(name, args, cwd, os.ReadFile)
 	if err == nil {
-		files, err = withStdin(argv, files, os.Stdin) // -f -, --script -
+		files, err = withStdin(wantsStdin, files, os.Stdin) // -f -, --script -
 	}
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "%s: %v\n", name, err)
@@ -231,10 +232,11 @@ func dpBase(ingestURL string) string {
 	return strings.TrimSuffix(ingestURL, "/ingest/v1/batch")
 }
 
-// dpArgs: the command line the console runs for name and args, and the
-// script it names (sbatch's; job submit's --script), read relative to cwd.
-func dpArgs(name string, args []string, cwd string, read func(string) ([]byte, error)) ([]string, map[string]string, error) {
-	argv := args
+// dpArgs: the command line the console runs for name and args, the files
+// it names (sbatch's script; job submit's --script and -f), read relative
+// to cwd — and stdin: one of them is "-", standard input (withStdin).
+func dpArgs(name string, args []string, cwd string, read func(string) ([]byte, error)) (argv []string, files map[string]string, stdin bool, err error) {
+	argv = args
 	if name != "dp" {
 		argv = append([]string{name}, args...)
 	}
@@ -249,7 +251,7 @@ func dpArgs(name string, args []string, cwd string, read func(string) ([]byte, e
 				i++ // its value
 			case sbatchBoolFlags[a], strings.Contains(a, "="), len(a) > 2 && a[0] == '-' && a[1] != '-' && sbatchValueFlags[a[:2]]:
 				// a flag and its value in one word (-N2, --nodes=2)
-			case strings.HasPrefix(a, "-"):
+			case strings.HasPrefix(a, "-") && a != "-":
 				// one sbatch does not have: the console says so; what
 				// follows may be its value, not the script
 				break scan
@@ -274,28 +276,37 @@ func dpArgs(name string, args []string, cwd string, read func(string) ([]byte, e
 			}
 		}
 	}
-	var files map[string]string
 	for _, name := range []string{script, file} {
-		if name == "" || name == "-" { // -: standard input, read by the command
+		if name == "-" {
+			stdin = true // sent as the file "-" (withStdin)
+		}
+		if name == "" || name == "-" {
 			continue
 		}
 		path := name
 		if !filepath.IsAbs(path) {
 			path = filepath.Join(cwd, path)
 		}
-		b, err := read(path)
-		if err != nil {
-			return nil, nil, fmt.Errorf("cannot read %s: %v", name, err)
+		b, rerr := read(path)
+		if rerr != nil {
+			return nil, nil, false, fmt.Errorf("cannot read %s: %v", name, rerr)
 		}
 		if len(b) > dpMaxFile {
-			return nil, nil, fmt.Errorf("%s is larger than %d bytes", name, dpMaxFile)
+			return nil, nil, false, fmt.Errorf("%s is larger than %d bytes", name, dpMaxFile)
 		}
 		if files == nil {
 			files = map[string]string{}
 		}
 		files[name] = string(b)
 	}
-	return argv, files, nil
+	return argv, files, stdin, nil
+}
+
+// useToken: dp runs as the personal access token tok — outside a DevPod,
+// or in one when DEVPOD_URL says a console too (a token in a DevPod's
+// shell alone does not take dp out of it).
+func useToken(tok, url string, inDevPod bool) bool {
+	return tok != "" && (url != "" || !inDevPod)
 }
 
 // runWithToken is Run outside a DevPod: as the personal access token tok,
@@ -309,9 +320,9 @@ func runWithToken(name string, args []string, url, tok string, stdin io.Reader, 
 		return 1
 	}
 	cwd, _ := os.Getwd()
-	argv, files, err := dpArgs(name, args, cwd, os.ReadFile)
+	argv, files, wantsStdin, err := dpArgs(name, args, cwd, os.ReadFile)
 	if err == nil {
-		files, err = withStdin(argv, files, stdin)
+		files, err = withStdin(wantsStdin, files, stdin)
 	}
 	if err != nil {
 		fmt.Fprintf(errw, "%s: %v\n", name, err)
@@ -324,22 +335,10 @@ func runWithToken(name string, args []string, url, tok string, stdin io.Reader, 
 	return dpCall(url, "", tok, argv, "", files, nil, dpIO{out: out, err: errw})
 }
 
-// withStdin: files with what -f - or --script - (sbatch's script -) read
-// on stdin, as the file "-" (the command reads it there).
-func withStdin(argv []string, files map[string]string, stdin io.Reader) (map[string]string, error) {
-	wants := false
-	for i, a := range argv {
-		if a == "--" {
-			break
-		}
-		prev := ""
-		if i > 0 {
-			prev = argv[i-1]
-		}
-		if a == "--file=-" || a == "--script=-" || (a == "-" && (prev == "-f" || prev == "--file" || prev == "--script" || argv[0] == "sbatch")) {
-			wants = true
-		}
-	}
+// withStdin: files with what stdin holds, as the file "-" (the command
+// reads it there) — when wants (dpArgs: -f -, --script -, sbatch's script
+// -); else stdin is left alone (an attached rank's).
+func withStdin(wants bool, files map[string]string, stdin io.Reader) (map[string]string, error) {
 	if !wants || stdin == nil {
 		return files, nil
 	}

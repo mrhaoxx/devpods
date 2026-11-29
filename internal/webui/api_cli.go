@@ -42,18 +42,10 @@ func (s *Server) handleTokenCLI(w http.ResponseWriter, r *http.Request) {
 	if len(req.Argv) == 0 {
 		req.Argv = []string{"help"}
 	}
-	// the console's own CLI, its calls made as this token
-	cli := &gatewaycli.Server{API: gatewaycli.NewTokenAPI(s.CLI.API.BaseURL, bearer), CommandTimeout: s.CLI.CommandTimeout,
-		FollowBudget: s.CLI.FollowBudget, FollowIdle: s.CLI.FollowIdle, Log: s.CLI.Log}
-	w.Header().Set("Content-Type", "application/x-ndjson")
-	w.WriteHeader(http.StatusOK)
-	fw := &frameWriter{w: w}
-	fl, _ := w.(http.Flusher)
-	fw.flush = func() {
-		if fl != nil {
-			fl.Flush()
-		}
-	}
+	// the console's own CLI (its defaults), its calls made as this token
+	cli := &gatewaycli.Server{API: gatewaycli.NewTokenAPI(s.CLI.API.BaseURL, bearer)}
+	fw, stop := newFrameWriter(w)
+	defer stop()
 	code := cli.Exec(r.Context(), gatewaycli.Meta{User: sess.User, Remote: r.RemoteAddr, AuthKind: "token"}, req.Argv, nil, req.Files, fw.stream("o"), fw.stream("e"))
 	fw.frame(map[string]any{"x": code})
 }

@@ -18,6 +18,7 @@ import (
 
 	devpodv1alpha1 "github.com/mrhaoxx/devpod/api/v1alpha1"
 	"github.com/mrhaoxx/devpod/internal/gatewaycli"
+	"github.com/mrhaoxx/devpod/internal/webui"
 )
 
 // cliFrames posts argv to POST /api/cli with auth (a bearer token, or a
@@ -129,4 +130,40 @@ func TestTokenCLI(t *testing.T) {
 		return j.Status.Phase == devpodv1alpha1.JobCancelled || j.Spec.Cancelled != nil
 	})
 	_ = io.Discard
+}
+
+// While a command waits and says nothing, the stream carries a blank line
+// now and then: a proxy between a CI runner and the console does not cut
+// it as idle (and with it cancel the job); nor does nginx hold it back.
+func TestTokenCLIKeepalive(t *testing.T) {
+	p, _ := queueRig(t, "tk2", "tk2-alice")
+	srv := httptest.NewServer(p.s.Routes())
+	t.Cleanup(srv.Close)
+	p.s.CLI = &gatewaycli.Server{API: gatewaycli.NewAPI(srv.URL, "loopback")}
+	restore := webui.SetCLIKeepaliveForTest(50 * time.Millisecond)
+	t.Cleanup(restore)
+	tok := apiCall(t, srv, "POST", "/api/me/tokens", p.as("tk2-alice"), `{"name":"ka","scopes":["jobs:write","jobs:read"]}`, http.StatusCreated)["token"].(string)
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	body, _ := json.Marshal(map[string]any{"argv": []string{"job", "submit", "--from-devpod", "tk2-alice-dev1", "--gpus", "8", "--", "sleep", "100"}})
+	req, _ := http.NewRequestWithContext(ctx, http.MethodPost, srv.URL+"/api/cli", strings.NewReader(string(body)))
+	req.Header.Set("Authorization", "Bearer "+tok)
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	if resp.Header.Get("X-Accel-Buffering") != "no" {
+		t.Fatalf("X-Accel-Buffering %q", resp.Header.Get("X-Accel-Buffering"))
+	}
+	blank := 0
+	sc := bufio.NewScanner(resp.Body)
+	for sc.Scan() && blank < 3 {
+		if strings.TrimSpace(sc.Text()) == "" {
+			blank++
+		}
+	}
+	if blank < 3 {
+		t.Fatalf("%d blank lines before the stream ended", blank)
+	}
 }

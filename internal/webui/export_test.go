@@ -263,3 +263,11 @@ func (s *Server) ReadClusterObjectsForTest() { s.clusterObjects = true }
 
 func (s *Server) HandleJobPeersForTest() http.HandlerFunc      { return s.handleJobPeers }
 func (s *Server) HandleJobPeerActionForTest() http.HandlerFunc { return s.handleJobPeerAction }
+
+// SetCLIKeepaliveForTest sets how often a frame stream carries a blank
+// line; the returned func puts it back.
+func SetCLIKeepaliveForTest(d time.Duration) func() {
+	saved := cliKeepalive
+	cliKeepalive = d
+	return func() { cliKeepalive = saved }
+}

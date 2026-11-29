@@ -810,9 +810,17 @@ func waitJob(e *Env, ref, id string, nodes int, attach string) int {
 	for {
 		var j jobView
 		raw, err := e.API.Do(ctx, e.User, "GET", "/api/jobs/"+url.PathEscape(id), nil)
-		if apiErr := (*APIError)(nil); errors.As(err, &apiErr) && apiErr.Status == http.StatusNotFound {
-			fmt.Fprintf(e.Err, "job %s: gone\n", ref)
-			return 1
+		if apiErr := (*APIError)(nil); errors.As(err, &apiErr) {
+			switch apiErr.Status {
+			case http.StatusNotFound:
+				fmt.Fprintf(e.Err, "job %s: gone\n", ref)
+				return 1
+			case http.StatusUnauthorized, http.StatusForbidden:
+				// it will not be readable on the next look either (a token
+				// without jobs:read, one revoked or expired meanwhile)
+				fmt.Fprintf(e.Err, "job %s: cannot follow it: %v\n", ref, apiErr)
+				return ExitAPI
+			}
 		}
 		if err == nil {
 			if json.Unmarshal(raw, &j) == nil {

@@ -39,6 +39,9 @@ func (s *Server) Routes() http.Handler {
 		_, _ = w.Write([]byte("ok"))
 	})
 	mux.HandleFunc("GET /dp/download/{os}/{arch}", s.handleDPDownload)
+	mux.HandleFunc("GET /dp/download/", func(w http.ResponseWriter, _ *http.Request) {
+		s.writeErr(w, http.StatusNotFound, "NOT_FOUND", "the dp program is at /dp/download/<os>/<arch>: "+strings.Join(dpSystems, ", "), nil)
+	})
 
 	if s.OAuth != nil {
 		mux.HandleFunc("GET /auth/login", s.OAuth.HandleLogin)

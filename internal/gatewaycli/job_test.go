@@ -8,6 +8,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"net/http"
 	"slices"
 	"strings"
 	"sync"
@@ -778,5 +779,32 @@ func TestJobSubmitRolesIsNotAttached(t *testing.T) {
 	code, out, errs := f.runWaitFrom("job submit --from-config set", &o)
 	if code != 0 || attached || !strings.Contains(out, "0: from the ps") || !strings.Contains(out, "1: from the worker") {
 		t.Fatalf("%d attached=%v %q %q", code, attached, out, errs)
+	}
+}
+
+// Waiting for a job the token may not read (or a token revoked or expired
+// meanwhile): said, and the wait ends — a CI step does not hang.
+func TestJobSubmitWaitRefused(t *testing.T) {
+	saved := waitPoll
+	waitPoll = 10 * time.Millisecond
+	t.Cleanup(func() { waitPoll = saved })
+	f := newFakeAPI(t)
+	f.routes["POST /api/clusters/st/jobs"] = map[string]any{"id": "abc12", "cluster": "st", "phase": "Queued", "nodes": 1}
+	f.status["GET /api/jobs/abc12"] = http.StatusForbidden
+	f.routes["GET /api/jobs/abc12"] = map[string]any{"code": "SCOPE", "message": "this token lacks the scope jobs:read"}
+	done := make(chan struct{})
+	var code int
+	var errs string
+	go func() {
+		defer close(done)
+		code, _, errs = f.runWait("job submit --gpus 1 -- true", nil)
+	}()
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the wait did not end")
+	}
+	if code != ExitAPI || !strings.Contains(errs, "jobs:read") {
+		t.Fatalf("%d %q", code, errs)
 	}
 }

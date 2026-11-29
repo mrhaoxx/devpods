@@ -12,6 +12,7 @@ import (
 	"net/http"
 	"strings"
 	"sync"
+	"time"
 
 	"k8s.io/apimachinery/pkg/types"
 
@@ -72,15 +73,8 @@ func (s *Server) HandleDP(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "bad call: "+err.Error(), http.StatusBadRequest)
 		return
 	}
-	w.Header().Set("Content-Type", "application/x-ndjson")
-	w.WriteHeader(http.StatusOK)
-	fw := &frameWriter{w: w}
-	fl, _ := w.(http.Flusher)
-	fw.flush = func() {
-		if fl != nil {
-			fl.Flush()
-		}
-	}
+	fw, stop := newFrameWriter(w)
+	defer stop()
 	origin := &gatewaycli.Origin{Cluster: cluster, DevPod: dp.Name, Cwd: req.Cwd, Env: req.Env, Group: dp.Labels[lblGroup]}
 	// a rank of a job: its job, and its role in it
 	if dp.Spec.Job != nil {
@@ -139,6 +133,45 @@ type frameWriter struct {
 	mu    sync.Mutex
 	w     io.Writer
 	flush func()
+}
+
+// cliKeepalive: how often a quiet frame stream carries a blank line (dp
+// skips them): a proxy on the way does not cut it as idle — and with it
+// cancel the job it waits for.
+var cliKeepalive = 20 * time.Second
+
+// newFrameWriter starts w's frame stream: the headers, flushed writes, and
+// a blank line every cliKeepalive until stop.
+func newFrameWriter(w http.ResponseWriter) (fw *frameWriter, stop func()) {
+	w.Header().Set("Content-Type", "application/x-ndjson")
+	w.Header().Set("Cache-Control", "no-cache")
+	w.Header().Set("X-Accel-Buffering", "no") // nginx: not held back
+	w.WriteHeader(http.StatusOK)
+	fw = &frameWriter{w: w}
+	fl, _ := w.(http.Flusher)
+	fw.flush = func() {
+		if fl != nil {
+			fl.Flush()
+		}
+	}
+	done := make(chan struct{})
+	go func() {
+		t := time.NewTicker(cliKeepalive)
+		defer t.Stop()
+		for {
+			select {
+			case <-done:
+				return
+			case <-t.C:
+				fw.mu.Lock()
+				_, _ = fw.w.Write([]byte("\n"))
+				fw.flush()
+				fw.mu.Unlock()
+			}
+		}
+	}()
+	var once sync.Once
+	return fw, func() { once.Do(func() { close(done) }) }
 }
 
 func (f *frameWriter) frame(v any) {

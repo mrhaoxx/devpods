@@ -42,7 +42,8 @@ func TestDPDownload(t *testing.T) {
 	if code != http.StatusOK || body != "ELF dp" || h.Get("Content-Disposition") != `attachment; filename="dp"` {
 		t.Fatalf("linux/amd64: %d %q %v", code, body, h)
 	}
-	for _, p := range []string{"/dp/download/linux/arm64", "/dp/download/windows/amd64", "/dp/download/..%2F..%2Fetc/passwd"} {
+	// (a URL not quite right is a 404 too, not the web app's page: curl -f fails)
+	for _, p := range []string{"/dp/download/linux/arm64", "/dp/download/windows/amd64", "/dp/download/..%2F..%2Fetc/passwd", "/dp/download/linux", "/dp/download/linux/amd64/", "/dp/download/"} {
 		if code, _, _ := get(p); code != http.StatusNotFound {
 			t.Errorf("%s: %d", p, code)
 		}
