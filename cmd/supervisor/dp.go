@@ -70,7 +70,8 @@ var envName = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
 func dpEnvSkip(k string) bool {
 	switch k {
 	case "HOME", "USER", "LOGNAME", "PWD", "OLDPWD", "SHELL", "SHLVL", "HOSTNAME", "TERM", "MAIL", "_",
-		"RANK", "NODE_RANK", "LOCAL_RANK", "WORLD_SIZE", "MASTER_ADDR", "MASTER_PORT":
+		"RANK", "NODE_RANK", "LOCAL_RANK", "WORLD_SIZE", "MASTER_ADDR", "MASTER_PORT",
+		"ROLE", "ROLE_INDEX", "ROLE_SIZE", "ROLES":
 		return true
 	}
 	for _, p := range []string{"SSH_", "KUBERNETES_", "DEVPOD_", "SUPERVISOR_"} {

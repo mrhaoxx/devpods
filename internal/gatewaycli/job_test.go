@@ -758,3 +758,25 @@ func TestJobPeersWaitStopRestart(t *testing.T) {
 		t.Fatalf("alone: %d %q", code, errs)
 	}
 }
+
+// A job of roles submitted from inside a DevPod and waited for: dp can
+// attach, but nobody attaches to a job of roles — its output is followed.
+func TestJobSubmitRolesIsNotAttached(t *testing.T) {
+	saved := waitPoll
+	waitPoll = 10 * time.Millisecond
+	t.Cleanup(func() { waitPoll = saved })
+	f := newFakeAPI(t)
+	f.routes["POST /api/clusters/st/jobs"] = map[string]any{"id": "abc12", "cluster": "st", "phase": "Queued", "tasks": 2, "roles": []any{map[string]any{"name": "ps"}, map[string]any{"name": "worker"}}}
+	f.dyn["GET /api/jobs/abc12"] = func() any {
+		return map[string]any{"id": "abc12", "cluster": "st", "phase": "Succeeded", "tasks": 2, "ranks": []any{map[string]any{"rank": 0, "exitCode": 0}, map[string]any{"rank": 1, "exitCode": 0}}}
+	}
+	f.raw["GET /api/jobs/abc12/logs?rank=0"] = "from the ps\n"
+	f.raw["GET /api/jobs/abc12/logs?rank=1"] = "from the worker\n"
+	attached := false
+	o := *origin
+	o.Attach = func(AttachTo) { attached = true }
+	code, out, errs := f.runWaitFrom("job submit --from-config set", &o)
+	if code != 0 || attached || !strings.Contains(out, "0: from the ps") || !strings.Contains(out, "1: from the worker") {
+		t.Fatalf("%d attached=%v %q %q", code, attached, out, errs)
+	}
+}

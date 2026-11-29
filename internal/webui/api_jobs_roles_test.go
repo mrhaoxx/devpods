@@ -7,9 +7,11 @@ package webui_test
 import (
 	"context"
 	"encoding/json"
+	"io"
 	"net/http"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -278,10 +280,24 @@ func TestJobOfRolesEndsWithItsMaster(t *testing.T) {
 	if code, body := peerAct(t, p, "je-alice", v.ID, "ps", "0", "restart"); code != http.StatusOK {
 		t.Fatalf("restart: %d %s", code, body)
 	}
+	// asked again before it is done: once is what is done
+	if code, body := peerAct(t, p, "je-alice", v.ID, "ps", "0", "restart"); code != http.StatusOK {
+		t.Fatalf("restart asked twice: %d %s", code, body)
+	}
 	roundsUntil(t, p, "the ps is made again", func() bool {
 		pe := peers(t, p, "je-alice", v.ID)
 		return pe[0].Restarts == 1 && pe[0].Want == "" && len(rankDevPods(t, v.ID)) == 3
 	})
+	// and again once it is made, not running yet: the new one is not taken down for it
+	if code, _ := peerAct(t, p, "je-alice", v.ID, "ps", "0", "restart"); code != http.StatusOK {
+		t.Fatalf("restart of one being started: %d", code)
+	}
+	for i := 0; i < 3; i++ {
+		p.s.QueueRound(context.Background())
+	}
+	if pe := peers(t, p, "je-alice", v.ID); pe[0].Restarts != 1 || len(rankDevPods(t, v.ID)) != 3 {
+		t.Fatalf("a second restart was done: %+v", pe[0])
+	}
 	setRank(t, ps, devpodv1alpha1.DevPodRunning, nil)
 	roundsUntil(t, p, "the ps runs again", func() bool { return peers(t, p, "je-alice", v.ID)[0].State == "running" })
 	if jobNow(t, v.ID).Status.Phase != devpodv1alpha1.JobRunning {
@@ -332,4 +348,59 @@ func TestJobOfRolesEndsWithItsMaster(t *testing.T) {
 	if fj.Status.Reason != "rank-failed" || fj.Status.Detail["rank"] != "2" {
 		t.Fatalf("failed: %+v", fj.Status)
 	}
+}
+
+// What a replica is told of its set is the job's to say: not the
+// submitting shell's (one submitted from inside another set), nor is a
+// client that asks to attach refused; each rank's output is read from its
+// own role's container; roles that fit one at a time but never together
+// are said to.
+func TestJobOfRolesDetails(t *testing.T) {
+	p, _ := queueRig(t, "jd2", "jd2-alice")
+	alice := p.as("jd2-alice")
+	yaml := strings.Replace(rolesYAML(), "        - name: dev\n          image: my/ps:1", "        - name: server\n          image: my/ps:1", 1)
+	v := submitRoles(t, p, alice, map[string]any{"yaml": yaml, "attach": "stdin",
+		"env": map[string]string{"ROLE": "theirs", "ROLE_INDEX": "9", "PS_ADDR": "elsewhere", "WORKER_ADDRS": "x", "MINE": "1"}}, http.StatusCreated)
+	if j := jobNow(t, v.ID); j.Spec.Attach != "" {
+		t.Fatalf("attached to: %q", j.Spec.Attach)
+	}
+	var asked []string // pod/container of each log opened
+	var mu sync.Mutex
+	p.s.PodLogs = func(_ context.Context, _, _, pod, container string, _ bool) (io.ReadCloser, error) {
+		mu.Lock()
+		asked = append(asked, pod+"/"+container)
+		mu.Unlock()
+		return io.NopCloser(strings.NewReader("out\n")), nil
+	}
+	roundUntil(t, p, v.ID, devpodv1alpha1.JobStarting)
+	ranks := ranksBecome(t, v.ID, 3)
+	for i := range ranks {
+		d := &ranks[i]
+		seen := map[string]int{}
+		for _, e := range d.Spec.Pod.Spec.Containers[0].Env {
+			seen[e.Name]++
+		}
+		e := envOf(t, d)
+		wantRole := "worker"
+		if strings.Contains(d.Name, "-ps-") {
+			wantRole = "ps"
+		}
+		if e["ROLE"] != wantRole || seen["ROLE"] != 1 || e["PS_ADDR"] != "jd2-alice-"+v.ID+"-ps-0" || seen["PS_ADDR"] != 1 || e["ROLE_INDEX"] == "9" || e["MINE"] != "1" {
+			t.Fatalf("%s is told %v (ROLE ×%d, PS_ADDR ×%d)", d.Name, e, seen["ROLE"], seen["PS_ADDR"])
+		}
+	}
+	for r, want := range map[string]string{"0": "jd2-alice-" + v.ID + "-ps-0/server", "2": "jd2-alice-" + v.ID + "-worker-1/dev"} {
+		rec := doJSON(t, p.s.HandleJobLogsForTest(), "GET", "/api/jobs/"+v.ID+"/logs?rank="+r, map[string]string{"id": v.ID}, alice, "")
+		mu.Lock()
+		got := slices.Contains(asked, want)
+		mu.Unlock()
+		if rec.Code != http.StatusOK || !got {
+			t.Fatalf("rank %s's log: %d, opened %v, want %s", r, rec.Code, asked, want)
+		}
+	}
+	// two roles of 8 cards on the one machine of 8: each alone, never both
+	both := jobRole("a", "", "img", `["true"]`, "          resources:\n            limits: {nvidia.com/gpu: \"8\", cpu: \"1\"}\n") + "---\n" +
+		jobRole("b", "", "img", `["true"]`, "          resources:\n            limits: {nvidia.com/gpu: \"8\", cpu: \"1\"}\n")
+	n := submitRoles(t, p, alice, map[string]any{"yaml": both}, http.StatusCreated)
+	roundsUntil(t, p, "the job is said never to fit", func() bool { return jobNow(t, n.ID).Status.Reason == "never" })
 }

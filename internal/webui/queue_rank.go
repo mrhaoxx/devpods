@@ -230,19 +230,27 @@ func rankDevPodAt(job *devpodv1alpha1.Job, rank int32, node, ns, master string, 
 	}
 	lo, hi := jobPortsOf(job)
 	var env []corev1.EnvVar
+	told := map[string]bool{} // what a replica is told of the set: not the submitting shell's to say
 	if role != nil {
 		// what it is told of itself and the other replicas: before its own
 		// (a $(VAR) there is filled in from what stands earlier), but for
 		// what it says itself
 		all := jobReplicas(job, addrs)
 		for _, e := range roles.Env(all, all[rank], job.Name) {
+			told[e.Name] = true
 			if !slices.ContainsFunc(c.Env, func(x corev1.EnvVar) bool { return x.Name == e.Name }) {
 				env = append(env, e)
 			}
 		}
 	}
 	env = append(env, c.Env...)
-	env = append(env, job.Spec.Env...)
+	for _, e := range job.Spec.Env {
+		// (a job submitted from inside another set carries that one's ROLE,
+		// PS_ADDR, …: they are not this job's)
+		if !told[e.Name] {
+			env = append(env, e)
+		}
+	}
 	for _, kv := range [][2]string{
 		{"RANK", itoa(rank)}, {"NODE_RANK", itoa(rank)}, {"LOCAL_RANK", "0"}, {"WORLD_SIZE", itoa(job.Spec.Ranks())},
 		{"MASTER_ADDR", master}, {"MASTER_PORT", itoa(lo)}, {"DEVPOD_JOB", job.Name}, {"DEVPOD_JOB_PORTS", itoa(lo) + "-" + itoa(hi)},

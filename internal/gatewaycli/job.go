@@ -12,6 +12,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"path"
 	"slices"
 	"sort"
 	"strconv"
@@ -109,6 +110,8 @@ func jobCommands() []*command {
 }
 
 type jobView struct {
+	// Roles: a job of roles' roles (only that there are some is used here)
+	Roles            []json.RawMessage `json:"roles"`
 	Cluster          string            `json:"cluster"` // where it runs
 	Partition        string            `json:"partition"`
 	CrossCluster     bool              `json:"allowCrossCluster"`
@@ -470,7 +473,7 @@ func submitBody(e *Env, o submitOpts) (string, map[string]any, error) {
 		// a job of roles: the YAML says its sizes
 		body = map[string]any{"from": from, "yaml": o.yamlText, "priority": o.priority}
 		if o.title == "" && o.file != "-" {
-			o.title = o.file
+			o.title = path.Base(o.file)
 		}
 	}
 	if len(o.roleCommands) > 0 {
@@ -677,6 +680,9 @@ func submitJob(e *Env, a *parsed, c *command, o submitOpts) int {
 		var v jobView
 		if _, err := call(e, "POST", scoped(e, cluster, "/api/jobs"), body, &v); err != nil {
 			return fail(e, err)
+		}
+		if len(v.Roles) > 0 {
+			attach = "" // a job of roles: its output is followed, nobody attaches
 		}
 		sayWarnings(e, o.noWorkdirWarning, v.Warnings)
 		ref := joinRef(v.Cluster, v.ID)

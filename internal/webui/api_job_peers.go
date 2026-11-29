@@ -144,9 +144,20 @@ func (s *Server) handleJobPeerAction(w http.ResponseWriter, r *http.Request) {
 				continue
 			}
 			state := peerState(rk)
-			if action == "restart" && (state == "running" || state == "starting") && rk.Want == "" {
-				return apierrors.NewConflict(devpodv1alpha1.GroupVersion.WithResource("jobs").GroupResource(), j.Name,
-					fmt.Errorf("%s/%d is %s: stop it first, or wait for it to end", roleName, index, state))
+			refuse := func(format string, args ...any) error {
+				return apierrors.NewConflict(devpodv1alpha1.GroupVersion.WithResource("jobs").GroupResource(), j.Name, fmt.Errorf(format, args...))
+			}
+			if cur.Status.Phase != devpodv1alpha1.JobRunning && cur.Status.Phase != devpodv1alpha1.JobStarting {
+				return refuse("job %s is not running", j.Name)
+			}
+			if action == "restart" {
+				switch {
+				case rk.Want == "restart" || state == "restarting":
+					done = rk
+					return nil // being started again already: asked once
+				case state == "running" || state == "starting":
+					return refuse("%s/%d is %s: stop it first, or wait for it to end", roleName, index, state)
+				}
 			}
 			if action == "stop" && state == "stopped" {
 				done = rk

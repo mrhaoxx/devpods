@@ -106,6 +106,10 @@ func jobEntry(j *devpodv1alpha1.Job) qEntry {
 	}
 	if len(e.Parts) > 0 {
 		e.Nodes, e.PerMachine = 0, 0 // packed: each role's ranks on as few machines as fit
+		// nobody is stopped for it: what would have to go is judged by its
+		// summary (the largest ask, all the ranks), which could stop others
+		// for room its roles do not then fit
+		e.NoVictims = true
 	}
 	return e
 }
@@ -994,16 +998,17 @@ func (v queueView) nearest(e qEntry, runs []qRun) []string {
 // aside) — fixed, enough that take its share; packed, room for all its
 // ranks between them.
 func (v queueView) everPossible(e qEntry) bool {
-	// a job of roles: each role's ranks by themselves (the machines empty)
+	// a job of roles: all its roles placed together on the machines as if
+	// they were empty (each role alone may fit where they do not together)
 	if len(e.Parts) > 0 {
-		for _, p := range e.Parts {
-			sub := e
-			sub.Parts, sub.Role, sub.Ask, sub.Tasks, sub.Nodes, sub.PerMachine = nil, p.Role, p.Ask, p.Tasks, 0, 0
-			if !v.everPossible(sub) {
-				return false
-			}
+		empty := v
+		empty.Running = nil
+		empty.Machines = make([]qMachine, len(v.Machines))
+		for i, m := range v.Machines {
+			m.Interactive, m.Rs, m.OthersCPU = amount{}, nil, 0
+			empty.Machines[i] = m
 		}
-		return true
+		return empty.chooseParts(e, nil, v.Now, nil) != nil
 	}
 	per := e.perMachine()
 	var machines, ranks int64

@@ -291,9 +291,7 @@ spec:
                   GPUsPerNode, CPUsPerNode) are a summary: Tasks all the replicas, the
                   per-rank amounts the largest any role asks.
                 items:
-                  description: |-
-                    JobRank is one rank of a job that has been started.
-                    JobRole is one role of a job of roles.
+                  description: JobRole is one role of a job of roles.
                   properties:
                     command:
                       description: |-
@@ -16614,6 +16612,7 @@ spec:
                 type: integer
               ranks:
                 items:
+                  description: JobRank is one rank of a job that has been started.
                   properties:
                     cluster:
                       description: 'Cluster: its cluster, of a job spanning clusters

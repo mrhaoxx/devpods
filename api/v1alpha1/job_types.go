@@ -172,7 +172,6 @@ type JobSpec struct {
 	Roles []JobRole `json:"roles,omitempty"`
 }
 
-// JobRank is one rank of a job that has been started.
 // JobRole is one role of a job of roles.
 type JobRole struct {
 	// Name: a DNS label, unique in the job.
@@ -206,6 +205,7 @@ type JobRole struct {
 	CPUs resource.Quantity `json:"cpus,omitempty"`
 }
 
+// JobRank is one rank of a job that has been started.
 type JobRank struct {
 	Rank int32  `json:"rank"`
 	Node string `json:"node,omitempty"`

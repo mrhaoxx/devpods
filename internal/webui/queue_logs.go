@@ -30,11 +30,15 @@ import (
 const maxRankLog = 256 << 20
 
 // rankContainer: the container a job's ranks run their command in.
-func rankContainer(j *devpodv1alpha1.Job) string {
-	if len(j.Spec.Template.Spec.Containers) == 0 {
+func rankContainer(j *devpodv1alpha1.Job, rank int32) string {
+	tmpl := &j.Spec.Template
+	if role, _ := j.Spec.RoleOf(rank); role != nil {
+		tmpl = &role.Template // a job of roles: its role's
+	}
+	if len(tmpl.Spec.Containers) == 0 {
 		return ""
 	}
-	return j.Spec.Template.Spec.Containers[0].Name
+	return tmpl.Spec.Containers[0].Name
 }
 
 // keepAndStop deletes j's ranks, keeping their output to its end under
@@ -69,7 +73,7 @@ func (s *Server) keepAndStop(ctx context.Context, cc *clusters.ClusterClients, j
 				}
 				done := make(chan opened, 1)
 				go func() {
-					rc, err := podLogs(octx, rankCluster(j, r), s.NS, rankNameOf(j, r), rankContainer(j), true)
+					rc, err := podLogs(octx, rankCluster(j, r), s.NS, rankNameOf(j, r), rankContainer(j, r), true)
 					done <- opened{rc, err}
 				}()
 				select {
@@ -154,7 +158,7 @@ func (s *Server) handleJobLogs(w http.ResponseWriter, r *http.Request) {
 		if n, err := strconv.ParseInt(q.Get("tailLines"), 10, 64); err == nil && n > 0 && grep == "" {
 			ctx = WithTailLines(ctx, n)
 		}
-		rc, err := s.PodLogs(ctx, rankCluster(j, int32(rank)), s.NS, rankNameOf(j, int32(rank)), rankContainer(j), follow)
+		rc, err := s.PodLogs(ctx, rankCluster(j, int32(rank)), s.NS, rankNameOf(j, int32(rank)), rankContainer(j, int32(rank)), follow)
 		if err == nil {
 			defer func() { _ = rc.Close() }()
 			if grep != "" {
@@ -332,7 +336,7 @@ func (s *Server) followRanks(w http.ResponseWriter, r *http.Request, j *devpodv1
 	var mu sync.Mutex
 	var wg sync.WaitGroup
 	for rank := int32(0); rank < j.Spec.Ranks(); rank++ {
-		rc, err := s.PodLogs(ctx, rankCluster(j, rank), s.NS, rankNameOf(j, rank), rankContainer(j), true)
+		rc, err := s.PodLogs(ctx, rankCluster(j, rank), s.NS, rankNameOf(j, rank), rankContainer(j, rank), true)
 		if err != nil {
 			continue // not there (yet, or any more)
 		}

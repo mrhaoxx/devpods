@@ -16,6 +16,7 @@ import (
 
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -165,7 +166,7 @@ func (s *Server) followJob(ctx context.Context, cc *clusters.ClusterClients, j *
 		if d == nil || !d.Spec.Running {
 			if !counts {
 				// gone, or stopped: ended as far as the job goes
-				if rk.Phase != rankStopped && rk.Phase != rankRestarting && (rk.DevPod != "" || graceOver) {
+				if rk.Phase != rankStopped && rk.Phase != rankRestarting && graceOver {
 					rk.Phase = rankLost
 				}
 				continue
@@ -701,7 +702,8 @@ func (s *Server) jobHolds(ctx context.Context, cluster, node string, now time.Ti
 			if r.Node != node || rankCluster(j, r.Rank) != cluster {
 				continue
 			}
-			gpu, cpu := j.Spec.GPUsPerNode, j.Spec.CPUsPerNode.DeepCopy()
+			ask := rankAsk(j, r.Rank) // a job of roles: its role's
+			gpu, cpu := int32(ask.GPU), *resource.NewMilliQuantity(ask.CPU, resource.DecimalSI)
 			out = append(out, &devpodv1alpha1.NodeReservation{
 				ObjectMeta: metav1.ObjectMeta{Name: "job-" + j.Name + "-" + itoa(r.Rank)},
 				Spec: devpodv1alpha1.NodeReservationSpec{Cluster: cluster, Node: node, User: j.Spec.Owner,
@@ -832,7 +834,7 @@ func (s *Server) jobHoldViews(ctx context.Context, cluster, label, user string, 
 				continue
 			}
 			out = append(out, jobHoldView{Cluster: label, ID: j.Name, Title: j.Spec.Title, Owner: j.Spec.Owner, Mine: j.Spec.Owner == user, Rank: r.Rank,
-				Node: r.Node, GPU: j.Spec.GPUsPerNode, CPU: float64(j.Spec.CPUsPerNode.MilliValue()) / 1000,
+				Node: r.Node, GPU: int32(rankAsk(j, r.Rank).GPU), CPU: float64(rankAsk(j, r.Rank).CPU) / 1000,
 				Start: since, End: since.Add(j.Spec.TimeLimit.Duration), Preemptible: j.Spec.Preemptible})
 		}
 	}

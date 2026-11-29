@@ -99,7 +99,7 @@ func (s *Server) attachRank(w http.ResponseWriter, r *http.Request, j *devpodv1a
 	name := rankNameOf(j, int32(rank))
 	var dp devpodv1alpha1.DevPod
 	var pod corev1.Pod
-	container := rankContainer(j)
+	container := rankContainer(j, int32(rank))
 	if cc.Client.Get(ctx, types.NamespacedName{Name: name, Namespace: s.NS}, &dp) != nil ||
 		cc.Client.Get(ctx, types.NamespacedName{Name: render.PodName(&dp), Namespace: s.NS}, &pod) != nil || !containerRunning(&pod, container) {
 		http.Error(w, "this rank is not running", http.StatusConflict)

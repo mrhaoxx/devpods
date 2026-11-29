@@ -132,11 +132,13 @@ func (s *Server) buildRolesJob(ctx context.Context, sess Session, req JobRequest
 		return nil, badRequest("a job of roles takes its sizes from the YAML (each role's replicas, cards and cores): not from nodes, tasks, gpus or cpus")
 	case req.AllowCrossCluster:
 		return nil, badRequest("a job of roles runs in one cluster: it does not cross clusters")
-	case req.Attach != "":
-		return nil, badRequest("a job of roles is not attached to (its roles' output is read with job logs)")
 	case len(req.Args) > 0:
 		return nil, badRequest("a job of roles takes each role's command whole (command, roleCommands): not args")
 	}
+	// nobody is attached to a job of roles (its submitter follows its
+	// output): a client that asks to be, not knowing what the config is,
+	// is not refused for it
+	req.Attach = ""
 	rs, texts, apiErr := jobRoleDocs(docs, sess.User, req.From.Vars)
 	if apiErr != nil {
 		return nil, apiErr
