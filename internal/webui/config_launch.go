@@ -19,6 +19,7 @@ import (
 
 	devpodv1alpha1 "github.com/mrhaoxx/devpod/api/v1alpha1"
 	"github.com/mrhaoxx/devpod/internal/configvars"
+	"github.com/mrhaoxx/devpod/internal/roles"
 )
 
 // Launching DevPods from a saved config (config center spec §4): the
@@ -41,15 +42,20 @@ type LaunchRequest struct {
 	Nodes []string `json:"nodes,omitempty"`
 	// Count: for a config without ${NODE} — how many (default 1).
 	Count int `json:"count,omitempty"`
+	// Prefix: for a config of roles (several documents) — its DevPods
+	// are named <user>-<prefix>-<role>[-<i>].
+	Prefix string `json:"prefix,omitempty"`
 	// DryRun: check and show what would be created.
 	DryRun bool `json:"dryRun,omitempty"`
 }
 
 // LaunchItem is the outcome for one DevPod of a launch.
 type LaunchItem struct {
-	Index   int    `json:"index"`
-	Name    string `json:"name"`
-	Node    string `json:"node,omitempty"`
+	Index int    `json:"index"`
+	Name  string `json:"name"`
+	Node  string `json:"node,omitempty"`
+	// Role: of a config of roles, the role this DevPod is.
+	Role    string `json:"role,omitempty"`
 	OK      bool   `json:"ok"`
 	Code    string `json:"code,omitempty"`
 	Message string `json:"message,omitempty"`
@@ -85,6 +91,13 @@ func (it *LaunchItem) fail(code, msg string) {
 // its item. Instances are numbered from 0.
 func (s *Server) planLaunch(r *http.Request, sess Session, c *devpodv1alpha1.DevPodConfig, req LaunchRequest) (*LaunchPlan, *serverErr) {
 	content := c.Spec.Content
+	// several documents: roles, launched under a prefix
+	if docs := roles.Split(content); len(docs) > 1 {
+		return s.planRolesLaunch(r, sess, c, req, docs)
+	}
+	if req.Prefix != "" {
+		return nil, badRequest("\"prefix\" is for a config of several documents (roles): this one is named with NAME")
+	}
 	usesName, usesNode := configvars.Uses(content, configvars.Name), configvars.Uses(content, configvars.Node)
 	usesIndex, usesOwner := configvars.Uses(content, configvars.Index), configvars.Uses(content, configvars.Owner)
 	usesCount, usesLeader := configvars.Uses(content, configvars.Count), configvars.Uses(content, configvars.Leader)
@@ -256,7 +269,15 @@ func (s *Server) planLaunch(r *http.Request, sess Session, c *devpodv1alpha1.Dev
 		pending = append(pending, dp)
 	}
 
-	// names: no two alike in the launch, none already taken
+	if apiErr := s.checkLaunchNames(r, plan); apiErr != nil {
+		return nil, apiErr
+	}
+	return plan, nil
+}
+
+// checkLaunchNames: the names of a plan's DevPods — no two alike in the
+// launch, none already taken.
+func (s *Server) checkLaunchNames(r *http.Request, plan *LaunchPlan) *serverErr {
 	byName := map[string]int{}
 	for i, dp := range plan.devpods {
 		if dp != nil {
@@ -280,10 +301,10 @@ func (s *Server) planLaunch(r *http.Request, sess Session, c *devpodv1alpha1.Dev
 			it.fail("NAME_TAKEN", fmt.Sprintf("a DevPod named %q already exists", it.Name))
 			plan.devpods[i] = nil
 		case !apierrors.IsNotFound(err):
-			return nil, &serverErr{http.StatusInternalServerError, "INTERNAL", err.Error(), nil}
+			return &serverErr{http.StatusInternalServerError, "INTERNAL", err.Error(), nil}
 		}
 	}
-	return plan, nil
+	return nil
 }
 
 // stampProvenance marks dp with where it came from (spec §2.2): the

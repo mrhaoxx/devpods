@@ -15,7 +15,7 @@ import (
 // what stands under metadata (annotations) and under the container.
 func roleDoc(name, image, meta, container string) string {
 	return "apiVersion: devpod.io/v1alpha1\nkind: DevPod\nmetadata:\n  name: " + name + "\n" + meta +
-		"spec:\n  owner: ${OWNER}\n  pod:\n    spec:\n      containers:\n        - name: dev\n          image: " + image + "\n" + container
+		"spec:\n  owner: ${OWNER}\n  running: true\n  pod:\n    spec:\n      containers:\n        - name: dev\n          image: " + image + "\n" + container
 }
 
 const (

@@ -61,6 +61,9 @@ func (s *Server) renderFromConfig(r *http.Request, sess Session, dp *devpodv1alp
 	if raw := dp.Annotations[annConfigVars]; raw != "" {
 		_ = json.Unmarshal([]byte(raw), &recorded) // broken: as if nothing was recorded
 	}
+	if dp.Annotations[annConfigRole] != "" {
+		return renderRoleFromConfig(c, dp, recorded)
+	}
 	or := func(v, def string) string {
 		if v == "" {
 			return def
