@@ -44,6 +44,26 @@ type API struct {
 	DropAdmin bool
 	// Origin: the DevPod every request comes from (OriginHeader; "" none)
 	Origin string
+	// Token: Key is a personal access token (dpt_…), sent as it is — the
+	// console knows whose it is, and holds every call to its scopes
+	Token bool
+}
+
+// NewTokenAPI returns an API that calls as the personal access token.
+func NewTokenAPI(baseURL, token string) *API {
+	a := NewAPI(baseURL, token)
+	a.Token = true
+	return a
+}
+
+// authorize sets who req is from.
+func (a *API) authorize(req *http.Request, user string) {
+	if a.Token {
+		req.Header.Set("Authorization", "Bearer "+a.Key)
+		return
+	}
+	req.Header.Set("Authorization", "Bearer "+KeyPrefix+a.Key)
+	req.Header.Set(UserHeader, user)
 }
 
 // NewAPI returns an API with a 10 s request timeout.
@@ -88,8 +108,7 @@ func (a *API) Do(ctx context.Context, user, method, path string, body any) ([]by
 	if err != nil {
 		return nil, err
 	}
-	req.Header.Set("Authorization", "Bearer "+KeyPrefix+a.Key)
-	req.Header.Set(UserHeader, user)
+	a.authorize(req, user)
 	if a.DropAdmin {
 		req.Header.Set(DropAdminHeader, "1")
 	}
@@ -149,8 +168,7 @@ func (a *API) Stream(ctx context.Context, user, path string, idle time.Duration,
 	if err != nil {
 		return err
 	}
-	req.Header.Set("Authorization", "Bearer "+KeyPrefix+a.Key)
-	req.Header.Set(UserHeader, user)
+	a.authorize(req, user)
 	if a.DropAdmin {
 		req.Header.Set(DropAdminHeader, "1")
 	}
