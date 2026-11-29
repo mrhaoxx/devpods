@@ -128,3 +128,22 @@ func TestDPEnv(t *testing.T) {
 		t.Fatalf("over the size: %v", got)
 	}
 }
+
+// dp sends the YAML job submit -f names, as it sends a script.
+func TestDpArgsJobFile(t *testing.T) {
+	read := func(p string) ([]byte, error) { return []byte("content of " + p), nil }
+	for _, args := range [][]string{{"job", "submit", "-f", "set.yaml", "--", "true"}, {"job", "submit", "--file=set.yaml"}, {"job", "submit", "--file", "set.yaml"}} {
+		_, files, err := dpArgs("dp", args, "/w", read)
+		if err != nil || files["set.yaml"] != "content of /w/set.yaml" {
+			t.Fatalf("%v: %v %v", args, files, err)
+		}
+	}
+	// standard input is not a file of the DevPod's
+	if _, files, err := dpArgs("dp", []string{"job", "submit", "-f", "-"}, "/w", read); err != nil || len(files) != 0 {
+		t.Fatalf("-f -: %v %v", files, err)
+	}
+	// a script and the YAML: both go
+	if _, files, _ := dpArgs("dp", []string{"job", "submit", "-f", "a.yaml", "--script", "b.sh"}, "/w", read); len(files) != 2 {
+		t.Fatalf("both: %v", files)
+	}
+}

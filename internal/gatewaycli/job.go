@@ -46,6 +46,14 @@ job ssh <id> [--rank N]           the SSH login of a rank while it runs
 submit options:
   --from-devpod NAME | --from-config NAME [--var K=V]…
                     what the ranks are made from (inside a DevPod: that DevPod)
+  -f FILE           a job of roles: YAML of several documents, each a role (a
+                    DevPod manifest named by metadata.name; devpod.io/replicas
+                    says how many, devpod.io/master: "true" the role whose end
+                    ends the job). Each role runs its own command; -- command
+                    replaces the master's, --role-command ROLE=command a
+                    role's. Sizes are the YAML's (no -N, -n, --gpus, --cpus).
+                    -f - reads standard input; --from-config of a config of
+                    roles is the same.
   -N n              machines, one rank on each (1)
   --ntasks-per-node k   k ranks on each machine
   -n t              t ranks in all: with -N, a multiple of it; alone, packed
@@ -86,7 +94,7 @@ func jobCommands() []*command {
 		brief: "[submit|list|show|cancel|logs|ssh …]",
 		short: "the queue: submit jobs, see the queue, cancel, read a job's output",
 		long:  jobLong,
-		vals:  []string{"title", "from-devpod", "from-config", "var", "N", "nodes", "n", "ntasks", "ntasks-per-node", "gpus", "gpus-per-task", "cpus", "t", "time", "priority", "cap-add", "env", "workdir", "script", "rank", "attempt", "export", "p", "partition"},
+		vals:  []string{"title", "from-devpod", "from-config", "var", "N", "nodes", "n", "ntasks", "ntasks-per-node", "gpus", "gpus-per-task", "cpus", "t", "time", "priority", "cap-add", "env", "workdir", "script", "rank", "attempt", "export", "p", "partition", "file", "role-command"},
 		bools: []string{"preemptible", "allow-cross-cluster", "host-network", "privileged", "dry-run", "mine", "ended", "f", "follow", "d", "detach", "requeue", "no-requeue", "no-workdir-warning", "pty"}, run: runJob}}
 }
 
@@ -248,16 +256,54 @@ type submitOpts struct {
 	capAdd                                         []string
 	command                                        []string
 	scriptText                                     string
-	args                                           []string // after the script
-	partition                                      string   // -p: a cluster, or a partition (no cluster of its name)
-	allowCross                                     bool     // --allow-cross-cluster: its ranks may span the partition's clusters
-	export                                         string   // ALL ("" too) or NONE
+	file, yamlText                                 string            // -f: a job of roles' YAML
+	roleCommands                                   map[string]string // --role-command ROLE=command
+	sized                                          string            // the size flag given first ("": none)
+	args                                           []string          // after the script
+	partition                                      string            // -p: a cluster, or a partition (no cluster of its name)
+	allowCross                                     bool              // --allow-cross-cluster: its ranks may span the partition's clusters
+	export                                         string            // ALL ("" too) or NONE
 }
 
 // submitOptsOf reads job submit's flags.
 func submitOptsOf(a *parsed) (submitOpts, error) {
 	o := submitOpts{nodes: 1, vars: map[string]string{}, env: map[string]string{}}
 	o.title, o.fromDevPod, o.fromConfig, o.workdir, o.script = a.val["title"], a.val["from-devpod"], a.val["from-config"], a.val["workdir"], a.val["script"]
+	// -f FILE (-f is also logs' "follow": a switch, its file the word after it)
+	pos := a.pos
+	if o.file = a.val["file"]; o.file == "" && a.has["f"] {
+		if len(pos) == 0 {
+			return o, errors.New("-f takes the YAML's file (- for standard input)")
+		}
+		o.file, pos = pos[0], pos[1:]
+	}
+	for _, n := range []string{"N", "nodes", "n", "ntasks", "ntasks-per-node", "gpus", "gpus-per-task", "cpus"} {
+		if _, ok := a.val[n]; ok && o.sized == "" {
+			o.sized = n
+		}
+	}
+	for _, s := range a.all["role-command"] {
+		role, cmd, ok := strings.Cut(s, "=")
+		if !ok || role == "" || strings.TrimSpace(cmd) == "" {
+			return o, errors.New("--role-command takes ROLE=command")
+		}
+		if o.roleCommands == nil {
+			o.roleCommands = map[string]string{}
+		}
+		o.roleCommands[role] = cmd
+	}
+	if o.file != "" {
+		switch {
+		case o.sized != "":
+			return o, fmt.Errorf("-f: a job of roles takes its sizes from the YAML, not from --%s", o.sized)
+		case o.fromDevPod != "" || o.fromConfig != "":
+			return o, errors.New("-f says what runs: not --from-devpod or --from-config too")
+		case o.script != "":
+			return o, errors.New("-f with --script: give the master's command after --, a role's with --role-command")
+		}
+	} else if len(o.roleCommands) > 0 && o.fromConfig == "" {
+		return o, errors.New("--role-command is for a job of roles (-f FILE, or --from-config of a config of roles)")
+	}
 	num := func(names []string, dst *int) error {
 		for _, n := range names {
 			if s, ok := a.val[n]; ok {
@@ -364,7 +410,7 @@ func submitOptsOf(a *parsed) (submitOpts, error) {
 		o.requeue = ptrBool(false)
 	}
 	o.detach = a.has["d"] || a.has["detach"]
-	o.command = a.pos
+	o.command = pos
 	return o, nil
 }
 
@@ -383,6 +429,10 @@ func submitBody(e *Env, o submitOpts) (string, map[string]any, error) {
 	}
 	from := map[string]any{}
 	switch {
+	case o.yamlText != "":
+		if len(o.vars) > 0 {
+			from["vars"] = o.vars
+		}
 	case o.fromDevPod != "" && o.fromConfig != "":
 		return "", nil, errors.New("--from-devpod or --from-config, not both")
 	case o.fromDevPod != "":
@@ -400,6 +450,16 @@ func submitBody(e *Env, o submitOpts) (string, map[string]any, error) {
 		return "", nil, errors.New("say what the job is made from: --from-devpod NAME or --from-config NAME (inside a DevPod: that DevPod)")
 	}
 	body := map[string]any{"from": from, "nodes": o.nodes, "gpus": o.gpus, "priority": o.priority}
+	if o.yamlText != "" {
+		// a job of roles: the YAML says its sizes
+		body = map[string]any{"from": from, "yaml": o.yamlText, "priority": o.priority}
+		if o.title == "" && o.file != "-" {
+			o.title = o.file
+		}
+	}
+	if len(o.roleCommands) > 0 {
+		body["roleCommands"] = o.roleCommands
+	}
 	if o.tasks > 0 {
 		body["tasks"] = o.tasks
 	}
@@ -419,6 +479,9 @@ func submitBody(e *Env, o submitOpts) (string, map[string]any, error) {
 		}
 	case len(o.command) > 0:
 		body["command"] = shellJoin(o.command)
+	case o.yamlText != "" || o.fromConfig != "":
+		// a job of roles runs what its YAML says (a config of one document
+		// without a command: the console says so)
 	default:
 		return "", nil, errors.New("say what to run: job submit [opts] -- command… (or --script FILE)")
 	}
@@ -540,6 +603,21 @@ func jobSubmit(e *Env, a *parsed, c *command) int {
 			}
 		}
 		o.scriptText = text
+	}
+	if o.file != "" {
+		text, ok := e.Files[o.file]
+		if !ok {
+			if o.file != "-" {
+				return usage(e, c, fmt.Sprintf("cannot read %s here; over SSH give -f - and the YAML on standard input", o.file))
+			}
+			if text, err = readAll(e); err != nil {
+				return fail(e, err)
+			}
+		}
+		if strings.TrimSpace(text) == "" {
+			return usage(e, c, "-f: the YAML is empty")
+		}
+		o.yamlText = text
 	}
 	return submitJob(e, a, c, o)
 }

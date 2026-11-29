@@ -620,3 +620,54 @@ func TestJobSubmitWaitEndedBeforeSeen(t *testing.T) {
 		t.Fatalf("%d, its output after it was said done:\n%s", code, got)
 	}
 }
+
+// job submit -f: the YAML of a job of roles, from a file dp sent or from
+// standard input; a role's command by its name; from a config of roles no
+// command need be said.
+func TestJobSubmitRoles(t *testing.T) {
+	f := newFakeAPI(t)
+	f.routes["POST /api/clusters/st/jobs"] = map[string]any{"id": "abc12", "cluster": "st", "phase": "Queued"}
+	yaml := "kind: DevPod\nmetadata: {name: ps}\n---\nkind: DevPod\nmetadata: {name: worker}\n"
+	code, out, errs := f.runFrom("job submit -d -f set.yaml --var TAG=9 --role-command ps='python ps.py' -t 1:00:00 -- python train.py", origin, map[string]string{"set.yaml": yaml})
+	if code != 0 || !strings.Contains(out, "abc12") {
+		t.Fatalf("submit: %d %q %q", code, out, errs)
+	}
+	b := lastBody(t, f, "POST", "/api/clusters/st/jobs")
+	from, _ := b["from"].(map[string]any)
+	cmds, _ := b["roleCommands"].(map[string]any)
+	if b["yaml"] != yaml || from["devpod"] != nil || from["config"] != nil || b["command"] != "python train.py" || cmds["ps"] != "python ps.py" ||
+		b["timeLimitSeconds"] != float64(3600) || b["gpus"] != nil || b["nodes"] != nil {
+		t.Fatalf("body %v", b)
+	}
+	if vars, _ := from["vars"].(map[string]any); vars["TAG"] != "9" {
+		t.Fatalf("vars %v", from)
+	}
+	// no command: the YAML's own
+	if code, _, errs := f.runFrom("job submit -d -f set.yaml", origin, map[string]string{"set.yaml": yaml}); code != 0 {
+		t.Fatalf("no command: %d %q", code, errs)
+	}
+	if b := lastBody(t, f, "POST", "/api/clusters/st/jobs"); b["command"] != nil || b["script"] != nil {
+		t.Fatalf("body %v", b)
+	}
+	// from a config (of roles, the console knows): no command, no sizes of the CLI's own
+	if code, _, errs := f.runFrom("job submit -d --from-config set", origin, nil); code != 0 {
+		t.Fatalf("from a config, no command: %d %q", code, errs)
+	}
+	if b := lastBody(t, f, "POST", "/api/clusters/st/jobs"); b["command"] != nil || b["yaml"] != nil {
+		t.Fatalf("body %v", b)
+	}
+	// what does not go together
+	for line, says := range map[string]string{
+		"job submit -d -f set.yaml -N 2":              "sizes",
+		"job submit -d -f set.yaml --gpus 1":          "sizes",
+		"job submit -d -f set.yaml --from-devpod x":   "-f",
+		"job submit -d -f set.yaml --script s.sh":     "-f",
+		"job submit -d -f set.yaml --role-command ps": "ROLE=command",
+		"job submit -d -f missing.yaml":               "cannot read",
+		"job submit -d --role-command ps=x -- true":   "roles",
+	} {
+		if code, _, errs := f.runFrom(line, origin, map[string]string{"set.yaml": yaml, "s.sh": "x"}); code == 0 || !strings.Contains(errs, says) {
+			t.Errorf("%s: %d %q", line, code, errs)
+		}
+	}
+}

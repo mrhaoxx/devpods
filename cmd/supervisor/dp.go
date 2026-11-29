@@ -141,7 +141,7 @@ func dpArgs(name string, args []string, cwd string, read func(string) ([]byte, e
 	if name != "dp" {
 		argv = append([]string{name}, args...)
 	}
-	script := ""
+	script, file := "", "" // file: job submit -f's YAML
 	switch {
 	case len(argv) > 0 && argv[0] == "sbatch":
 	scan:
@@ -170,24 +170,35 @@ func dpArgs(name string, args []string, cwd string, read func(string) ([]byte, e
 				script = v
 			} else if argv[i] == "--script" && i+1 < len(argv) {
 				script = argv[i+1]
+			} else if v, ok := strings.CutPrefix(argv[i], "--file="); ok {
+				file = v
+			} else if (argv[i] == "-f" || argv[i] == "--file") && i+1 < len(argv) {
+				file = argv[i+1]
 			}
 		}
 	}
-	if script == "" {
-		return argv, nil, nil
+	var files map[string]string
+	for _, name := range []string{script, file} {
+		if name == "" || name == "-" { // -: standard input, read by the command
+			continue
+		}
+		path := name
+		if !filepath.IsAbs(path) {
+			path = filepath.Join(cwd, path)
+		}
+		b, err := read(path)
+		if err != nil {
+			return nil, nil, fmt.Errorf("cannot read %s: %v", name, err)
+		}
+		if len(b) > dpMaxFile {
+			return nil, nil, fmt.Errorf("%s is larger than %d bytes", name, dpMaxFile)
+		}
+		if files == nil {
+			files = map[string]string{}
+		}
+		files[name] = string(b)
 	}
-	path := script
-	if !filepath.IsAbs(path) {
-		path = filepath.Join(cwd, path)
-	}
-	b, err := read(path)
-	if err != nil {
-		return nil, nil, fmt.Errorf("cannot read %s: %v", script, err)
-	}
-	if len(b) > dpMaxFile {
-		return nil, nil, fmt.Errorf("%s is larger than %d bytes", script, dpMaxFile)
-	}
-	return argv, map[string]string{script: string(b)}, nil
+	return argv, files, nil
 }
 
 // dpCall posts argv to the console at base as the DevPod uid (token) and

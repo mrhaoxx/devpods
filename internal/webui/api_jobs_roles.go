@@ -127,7 +127,8 @@ func jobRoleDocs(docs []string, user string, given map[string]string) ([]roles.R
 // buildRolesJob is buildJob for a job of roles (docs: its documents).
 func (s *Server) buildRolesJob(ctx context.Context, sess Session, req JobRequest, docs []string) (*devpodv1alpha1.Job, *serverErr) {
 	switch {
-	case req.Nodes != 0 || req.Tasks != 0 || req.TasksPerNode != 0 || req.GPUs != 0 || req.CPUs != nil || req.GPUModel != "":
+	// (one machine and nothing else is what a client says when it says no size)
+	case req.Nodes > 1 || req.Tasks != 0 || req.TasksPerNode != 0 || req.GPUs != 0 || req.CPUs != nil || req.GPUModel != "":
 		return nil, badRequest("a job of roles takes its sizes from the YAML (each role's replicas, cards and cores): not from nodes, tasks, gpus or cpus")
 	case req.AllowCrossCluster:
 		return nil, badRequest("a job of roles runs in one cluster: it does not cross clusters")
