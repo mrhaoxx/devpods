@@ -36,9 +36,12 @@ export interface ConfigSummary {
   /** marked by an admin; listed first */
   official: boolean;
   variables: ConfigVar[];
+  /** of a config of several documents: the role each is (launched under a prefix) */
+  roles?: ConfigRole[];
   mine: boolean;
   updatedAt: string;
 }
+export type ConfigRole = { name: string; replicas: number; master?: boolean; image?: string; gpus?: number };
 export interface Config extends ConfigSummary {
   content: string;
 }
@@ -68,13 +71,13 @@ export const groupLabel = (g: ShareGroup) => (g.displayName ? `${g.name}（${g.d
 export const deleteConfig = (name: string) => req<void>("DELETE", path(name));
 
 /** checkConfig: what is wrong with a config's text, before it is saved (nothing: an empty list). */
-export type CheckProblem = { line?: number; code: string; message: string };
+export type CheckProblem = { line?: number; code: string; message: string; /** of a config of roles: whose document */ role?: string };
 /** checkConfig checks against a cluster (its nodes, images): the one it would be launched in. */
 export const checkConfig = (cluster: string | undefined, body: { content: string; variables?: VarDecl[]; vars?: Record<string, string> }) =>
   req<{ problems: CheckProblem[] }>("POST", apiIn(cluster, "/api/configs:check"), body);
 
-export type LaunchItem = { index: number; name: string; node?: string; ok: boolean; code?: string; message?: string; yaml?: string };
-export type LaunchBody = { vars: Record<string, string>; nodes?: string[]; count?: number; dryRun?: boolean };
+export type LaunchItem = { index: number; name: string; node?: string; role?: string; ok: boolean; code?: string; message?: string; yaml?: string };
+export type LaunchBody = { vars: Record<string, string>; nodes?: string[]; count?: number; /** a config of roles: its DevPods are <user>-<prefix>-<role>[-<i>] */ prefix?: string; dryRun?: boolean };
 /** 200: all created (or, on a dry run, would be). 207: some were. 422:
  *  the check refused the launch and nothing was created. */
 export type LaunchResult = { status: 200 | 207 | 422; items: LaunchItem[]; group?: string };

@@ -243,4 +243,26 @@ describe("launch form", () => {
     fireEvent.click(screen.getAllByRole("button", { name: "只为这次改一改" })[1]);
     expect(editOnce).toHaveBeenCalledWith(yaml("alice-w-1"));
   });
+
+  it("a config of roles is launched under a prefix: the names it will make, no count or nodes", async () => {
+    const roles = {
+      name: "bob-set", owner: "bob", title: "Set", variables: [v("TAG", { required: false, default: "2" })],
+      roles: [{ name: "ps", replicas: 1, image: "my/ps:1" }, { name: "worker", replicas: 2, master: true, image: "my/train:2", gpus: 2 }],
+    };
+    const calls = stubFetch({
+      "POST /api/configs/bob-set/launch": json(200, { group: "alice-exp", items: [{ index: 0, name: "alice-exp-ps", role: "ps", ok: true }] }),
+    });
+    renderWithProviders(<LaunchForm config={roles} onDone={() => {}} />);
+    expect(screen.queryByLabelText("短名")).toBeNull();
+    expect(screen.queryByLabelText("数量")).toBeNull();
+    expect(button("创建").disabled).toBe(true);
+    // its roles, as the config says them
+    const said = within(screen.getByRole("list", { name: "角色" })).getAllByRole("listitem").map((li) => li.textContent);
+    expect(said).toEqual(["ps ×1  my/ps:1", "worker ×2  my/train:2  2 卡  主"]);
+    type("前缀", "exp");
+    const will = within(screen.getByRole("list", { name: "将创建" }));
+    for (const name of ["alice-exp-ps", "alice-exp-worker-0", "alice-exp-worker-1"]) expect(will.getByText(name)).toBeTruthy();
+    fireEvent.click(button("创建"));
+    await waitFor(() => expect(posted(calls)).toEqual({ vars: { TAG: "2" }, prefix: "exp" }));
+  });
 });

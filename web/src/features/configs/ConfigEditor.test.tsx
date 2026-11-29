@@ -139,6 +139,16 @@ describe("config editor", () => {
     expect((await screen.findByRole("alert")).textContent).toContain("is not a user name");
   });
 
+  it("a config of several documents shows its roles", async () => {
+    stubFetch({
+      "/api/configs/alice-set": cfg({ name: "alice-set", content: "a: 1\n---\nb: 2\n", roles: [{ name: "ps", replicas: 1, image: "my/ps:1" }, { name: "worker", replicas: 4, master: true, image: "my/train:2", gpus: 2 }] }),
+      "/api/devpods": { items: [] },
+    });
+    renderWithProviders(app, { route: "/configs/alice-set" });
+    const roles = within(await screen.findByRole("region", { name: "角色" }));
+    expect(roles.getAllByRole("row").map((r) => r.textContent)).toEqual(["ps×1my/ps:1", "worker×4my/train:22 卡主"]);
+  });
+
   it("someone else's config is read-only, with a way to copy it", async () => {
     stubFetch({ "GET /api/configs/bob-x": cfg({ name: "bob-x", owner: "bob", mine: false, sharedWith: [] }) });
     renderWithProviders(

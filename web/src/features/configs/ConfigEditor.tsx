@@ -326,6 +326,7 @@ export function ConfigEditor() {
           <ul className="space-y-0.5">
             {problems.map((p, i) => (
               <li key={i} className="mono">
+                {p.role ? `角色 ${p.role}：` : ""}
                 {p.line ? `第 ${p.line} 行：` : ""}
                 {p.message}
               </li>
@@ -337,6 +338,26 @@ export function ConfigEditor() {
           </div>
         </section>
       )}
+      {loaded?.roles?.length ? (
+        <section aria-label="角色" className="rounded-md border border-line px-3 py-2 text-xs">
+          <div className="mb-1 font-medium">
+            角色 <span className="font-normal text-muted">（保存的内容有 {loaded.roles.length} 个文档：每个是一个角色，启动时填一个前缀，建成 &lt;你&gt;-&lt;前缀&gt;-&lt;角色&gt;）</span>
+          </div>
+          <table className="mono">
+            <tbody>
+              {loaded.roles.map((r) => (
+                <tr key={r.name}>
+                  <td className="pr-4">{r.name}</td>
+                  <td className="pr-4">×{r.replicas}</td>
+                  <td className="pr-4 text-muted">{r.image ?? ""}</td>
+                  <td className="pr-4 text-muted">{r.gpus ? `${r.gpus} 卡` : ""}</td>
+                  <td className="text-muted">{r.master ? "主" : ""}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </section>
+      ) : null}
       <div className="grid gap-3 lg:grid-cols-[minmax(0,1fr)_22rem]">
         <Group
           label="YAML"
