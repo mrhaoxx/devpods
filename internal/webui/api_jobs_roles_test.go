@@ -6,10 +6,12 @@ package webui_test
 
 import (
 	"context"
+	"encoding/json"
 	"net/http"
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	corev1 "k8s.io/api/core/v1"
 
@@ -192,5 +194,142 @@ func TestJobOfRolesPlanned(t *testing.T) {
 	}
 	if j := jobNow(t, again.ID); j.Status.Phase != devpodv1alpha1.JobQueued || len(rankDevPods(t, again.ID)) != 0 {
 		t.Fatalf("the second: %+v, %d ranks", j.Status, len(rankDevPods(t, again.ID)))
+	}
+}
+
+type peerV struct {
+	Rank, Index, Restarts int32
+	Role, Addr, State     string
+	Master                bool
+	ExitCode              *int32
+	Want                  string
+}
+
+func peers(t *testing.T, p *placeRig, user, id string) []peerV {
+	t.Helper()
+	rec := doJSON(t, p.s.HandleJobPeersForTest(), "GET", "/api/jobs/"+id+"/peers", map[string]string{"id": id}, p.as(user), "")
+	var out struct{ Items []peerV }
+	if rec.Code != http.StatusOK || json.Unmarshal(rec.Body.Bytes(), &out) != nil {
+		t.Fatalf("peers: %d %s", rec.Code, rec.Body)
+	}
+	return out.Items
+}
+
+func peerAct(t *testing.T, p *placeRig, user, id, role, index, action string) (int, string) {
+	t.Helper()
+	rec := doJSON(t, p.s.HandleJobPeerActionForTest(), "POST", "/api/jobs/"+id+"/peers/"+role+"/"+index+"/"+action,
+		map[string]string{"id": id, "role": role, "index": index, "action": action}, p.as(user), "")
+	return rec.Code, rec.Body.String()
+}
+
+// roundsUntil runs rounds of the queue until ok.
+func roundsUntil(t *testing.T, p *placeRig, what string, ok func() bool) {
+	t.Helper()
+	for i := 0; i < 100; i++ {
+		p.s.QueueRound(context.Background())
+		if ok() {
+			return
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+	t.Fatalf("never: %s", what)
+}
+
+// A job of roles ends with its master: another role's replica failing or
+// lost is its own end; a replica of such a role is stopped and started
+// again from inside; when the master's replicas have ended the job has,
+// and the others are stopped.
+func TestJobOfRolesEndsWithItsMaster(t *testing.T) {
+	p, _ := queueRig(t, "je", "je-alice")
+	v := submitRoles(t, p, p.as("je-alice"), map[string]any{"yaml": rolesYAML()}, http.StatusCreated)
+	roundUntil(t, p, v.ID, devpodv1alpha1.JobStarting)
+	ps, w0, w1 := "je-alice-"+v.ID+"-ps-0", "je-alice-"+v.ID+"-worker-0", "je-alice-"+v.ID+"-worker-1"
+	ranksBecome(t, v.ID, 3)
+	one, zero := int32(1), int32(0)
+	// the ps fails before the workers run: the job starts all the same
+	setRank(t, ps, devpodv1alpha1.DevPodFailed, &one)
+	setRank(t, w0, devpodv1alpha1.DevPodRunning, nil)
+	setRank(t, w1, devpodv1alpha1.DevPodRunning, nil)
+	roundUntil(t, p, v.ID, devpodv1alpha1.JobRunning)
+	got := peers(t, p, "je-alice", v.ID)
+	if len(got) != 3 || got[0].Role != "ps" || got[0].State != "ended" || got[0].ExitCode == nil || *got[0].ExitCode != 1 || got[0].Addr != ps ||
+		got[2].Role != "worker" || got[2].Index != 1 || !got[2].Master || got[2].State != "running" {
+		t.Fatalf("peers: %+v", got)
+	}
+
+	// what may not be asked
+	for name, c := range map[string]struct{ role, index, action, says string }{
+		"the master":          {"worker", "0", "stop", "job's own"},
+		"the master, restart": {"worker", "1", "restart", "job's own"},
+		"no such role":        {"nope", "0", "stop", "no role"},
+		"no such replica":     {"ps", "3", "stop", "replicas 0 to 0"},
+		"no such action":      {"ps", "0", "pause", "stopped or restarted"},
+	} {
+		if code, body := peerAct(t, p, "je-alice", v.ID, c.role, c.index, c.action); code < 400 || !strings.Contains(body, c.says) {
+			t.Errorf("%s: %d %s", name, code, body)
+		}
+	}
+	// another user: not theirs
+	if code, _ := peerAct(t, p, "je-bob", v.ID, "ps", "0", "restart"); code < 400 {
+		t.Fatalf("bob restarts alice's ps: %d", code)
+	}
+
+	// the ps, ended, is started again where it was
+	if code, body := peerAct(t, p, "je-alice", v.ID, "ps", "0", "restart"); code != http.StatusOK {
+		t.Fatalf("restart: %d %s", code, body)
+	}
+	roundsUntil(t, p, "the ps is made again", func() bool {
+		pe := peers(t, p, "je-alice", v.ID)
+		return pe[0].Restarts == 1 && pe[0].Want == "" && len(rankDevPods(t, v.ID)) == 3
+	})
+	setRank(t, ps, devpodv1alpha1.DevPodRunning, nil)
+	roundsUntil(t, p, "the ps runs again", func() bool { return peers(t, p, "je-alice", v.ID)[0].State == "running" })
+	if jobNow(t, v.ID).Status.Phase != devpodv1alpha1.JobRunning {
+		t.Fatal("the job did not go on")
+	}
+	// running, it is not restarted — stopped first
+	if code, body := peerAct(t, p, "je-alice", v.ID, "ps", "0", "restart"); code != http.StatusConflict || !strings.Contains(body, "running") {
+		t.Fatalf("restart of a running one: %d %s", code, body)
+	}
+	if code, body := peerAct(t, p, "je-alice", v.ID, "ps", "0", "stop"); code != http.StatusOK {
+		t.Fatalf("stop: %d %s", code, body)
+	}
+	roundsUntil(t, p, "the ps is stopped", func() bool {
+		return peers(t, p, "je-alice", v.ID)[0].State == "stopped" && len(rankDevPods(t, v.ID)) == 2
+	})
+	if code, _ := peerAct(t, p, "je-alice", v.ID, "ps", "0", "stop"); code != http.StatusOK { // again: as asked already
+		t.Fatalf("stop again: %d", code)
+	}
+	if jobNow(t, v.ID).Status.Phase != devpodv1alpha1.JobRunning {
+		t.Fatal("stopping the ps ended the job")
+	}
+	// and started again
+	if code, body := peerAct(t, p, "je-alice", v.ID, "ps", "0", "restart"); code != http.StatusOK {
+		t.Fatalf("restart after stop: %d %s", code, body)
+	}
+	roundsUntil(t, p, "the ps is made a third time", func() bool { return peers(t, p, "je-alice", v.ID)[0].Restarts == 2 && len(rankDevPods(t, v.ID)) == 3 })
+	setRank(t, ps, devpodv1alpha1.DevPodRunning, nil)
+
+	// the master's replicas end: the job has, the ps is stopped with it
+	setRank(t, w0, devpodv1alpha1.DevPodSucceeded, &zero)
+	p.s.QueueRound(context.Background())
+	if jobNow(t, v.ID).Status.Phase != devpodv1alpha1.JobRunning {
+		t.Fatal("one of two master replicas ended the job")
+	}
+	setRank(t, w1, devpodv1alpha1.DevPodSucceeded, &zero)
+	roundUntil(t, p, v.ID, devpodv1alpha1.JobSucceeded)
+	ranksBecome(t, v.ID, 0)
+	if code, _ := peerAct(t, p, "je-alice", v.ID, "ps", "0", "restart"); code != http.StatusConflict {
+		t.Fatalf("restart after the job ended: %d", code)
+	}
+
+	// a master's replica failing fails the job, whatever the others do
+	f := submitRoles(t, p, p.as("je-alice"), map[string]any{"yaml": rolesYAML()}, http.StatusCreated)
+	roundUntil(t, p, f.ID, devpodv1alpha1.JobStarting)
+	ranksBecome(t, f.ID, 3)
+	setRank(t, "je-alice-"+f.ID+"-worker-1", devpodv1alpha1.DevPodFailed, &one)
+	fj := roundUntil(t, p, f.ID, devpodv1alpha1.JobFailed)
+	if fj.Status.Reason != "rank-failed" || fj.Status.Detail["rank"] != "2" {
+		t.Fatalf("failed: %+v", fj.Status)
 	}
 }

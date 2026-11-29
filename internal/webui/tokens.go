@@ -138,6 +138,8 @@ var apiRoutes = []apiRoute{
 	{"GET /api/jobs/{id}/history", "jobs:read", "What was done to a job (the audit store's record)"},
 	{"DELETE /api/jobs/{id}", "jobs:write", "Cancel a job"},
 	{"POST /api/jobs/{id}/resubmit", "jobs:write", "Submit a job again"},
+	{"GET /api/jobs/{id}/peers", "jobs:read", "A job's replicas: role, index, address, state, exit code"},
+	{"POST /api/jobs/{id}/peers/{role}/{index}/{action}", "jobs:write", "Stop or restart (action) a replica of a role that is not the job's master"},
 	{"GET /api/jobs/{id}/logs", "jobs:read", "A rank's output (?rank=N; ?follow=1: live, server-sent events)"},
 	{"PUT /api/admin/nodes/{name}/reservable", "admin:write", "Open or close a node for reservation (closing ends every reservation on it not over): {reservable}"},
 

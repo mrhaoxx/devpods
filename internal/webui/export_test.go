@@ -260,3 +260,6 @@ func (s *Server) ClusterNamesForTest(ctx context.Context) []string { return s.cl
 // ReadClusterObjectsForTest: the Cluster objects are read though the
 // server has no registry of clusters (a test's own objects).
 func (s *Server) ReadClusterObjectsForTest() { s.clusterObjects = true }
+
+func (s *Server) HandleJobPeersForTest() http.HandlerFunc      { return s.handleJobPeers }
+func (s *Server) HandleJobPeerActionForTest() http.HandlerFunc { return s.handleJobPeerAction }

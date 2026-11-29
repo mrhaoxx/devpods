@@ -131,11 +131,45 @@ func (s *Server) followJob(ctx context.Context, cc *clusters.ClusterClients, j *
 	allStarted, allDone := true, true
 	var failed *devpodv1alpha1.JobRank
 	deadline := false // a rank Kubernetes ended at its deadline
+	// a job of roles with a master: only the master's replicas' ends are
+	// the job's — another role's replica that ends, fails or is lost is
+	// said so in its rank, and the job goes on
+	master := j.Spec.MasterRole()
 	for r := int32(0); r < n; r++ {
 		rk := &status[r]
 		rk.Rank = r
 		d := ranks[r]
+		role, roleIndex := j.Spec.RoleOf(r)
+		counts := role == nil || master == nil || role.Master
+		if role != nil {
+			rk.Role, rk.RoleIndex = role.Name, roleIndex
+			// asked of it from inside the job (dp job stop / restart)
+			switch {
+			case rk.Want == "stop" && d != nil:
+				s.deleteRank(ctx, cc, j, r)
+			case rk.Want == "stop":
+				rk.Want, rk.Phase, rk.ExitCode = "", rankStopped, nil
+			case rk.Want == "restart" && d != nil:
+				s.deleteRank(ctx, cc, j, r)
+				rk.Phase, rk.ExitCode = rankRestarting, nil
+				continue
+			case rk.Want == "restart":
+				rk.Phase, rk.ExitCode = rankRestarting, nil
+				if s.remakeRank(ctx, cc, j, r, rk.Node) {
+					rk.Want = ""
+					rk.Restarts++
+				}
+				continue
+			}
+		}
 		if d == nil || !d.Spec.Running {
+			if !counts {
+				// gone, or stopped: ended as far as the job goes
+				if rk.Phase != rankStopped && rk.Phase != rankRestarting && (rk.DevPod != "" || graceOver) {
+					rk.Phase = rankLost
+				}
+				continue
+			}
 			if graceOver {
 				s.endJob(ctx, cc, j, devpodv1alpha1.JobFailed, "rank-stopped", map[string]string{"rank": itoa(r)}, now)
 				return
@@ -149,6 +183,9 @@ func (s *Server) followJob(ctx context.Context, cc *clusters.ClusterClients, j *
 		}
 		switch d.Status.Phase {
 		case devpodv1alpha1.DevPodFailed:
+			if !counts {
+				break // its own end, not the job's
+			}
 			if failed == nil {
 				failed = rk
 			}
@@ -159,7 +196,7 @@ func (s *Server) followJob(ctx context.Context, cc *clusters.ClusterClients, j *
 		default:
 			allStarted = false
 		}
-		if d.Status.Phase != devpodv1alpha1.DevPodSucceeded {
+		if counts && d.Status.Phase != devpodv1alpha1.DevPodSucceeded {
 			allDone = false
 		}
 	}
@@ -194,6 +231,73 @@ func (s *Server) followJob(ctx context.Context, cc *clusters.ClusterClients, j *
 	case changed:
 		s.writeJobStatus(ctx, j)
 	}
+}
+
+// A rank's phase when its DevPod is not there to say one: stopped (asked,
+// dp job stop), being made again (dp job restart), or gone by itself — of
+// a role whose end is not the job's.
+const (
+	rankStopped    = "Stopped"
+	rankRestarting = "Restarting"
+	rankLost       = "Lost"
+)
+
+// deleteRank deletes rank r's DevPod (gone already: fine).
+func (s *Server) deleteRank(ctx context.Context, cc *clusters.ClusterClients, j *devpodv1alpha1.Job, r int32) {
+	rctx, rcc := s.rankIn(ctx, cc, j, r)
+	if rcc == nil {
+		return
+	}
+	dp := &devpodv1alpha1.DevPod{ObjectMeta: metav1.ObjectMeta{Name: rankNameOf(j, r), Namespace: s.NS}}
+	if err := rcc.Client.Delete(rctx, dp); err != nil && !apierrors.IsNotFound(err) {
+		slog.Warn("queue_delete_rank", "job", j.Name, "devpod", dp.Name, "err", err)
+	}
+}
+
+// remakeRank makes rank r of a running job of roles again on node, as
+// its start made it (the same name, machine, role and peers); false while
+// it cannot be yet (the one before still going).
+func (s *Server) remakeRank(ctx context.Context, cc *clusters.ClusterClients, j *devpodv1alpha1.Job, r int32, node string) bool {
+	rctx, rcc := s.rankIn(ctx, cc, j, r)
+	if rcc == nil || node == "" {
+		return false
+	}
+	// where the others are: by name, or (the host's network) each at its
+	// machine's address
+	ipOf := func(name string) string {
+		var n corev1.Node
+		if name == "" || rcc.Client.Get(rctx, types.NamespacedName{Name: name}, &n) != nil {
+			return ""
+		}
+		return internalIP(&n)
+	}
+	hostNet := j.Spec.Template.Spec.HostNetwork
+	lead := masterRank(j)
+	leadNode := ""
+	var addrs []string
+	for _, rk := range j.Status.Ranks {
+		if rk.Rank == lead {
+			leadNode = rk.Node
+		}
+	}
+	if hostNet {
+		addrs = make([]string, j.Spec.Ranks())
+		for _, rk := range j.Status.Ranks {
+			if int(rk.Rank) < len(addrs) {
+				addrs[rk.Rank] = ipOf(rk.Node)
+			}
+		}
+	}
+	dp := rankDevPodAt(j, r, node, s.NS, masterAddr(j, rankNameOf(j, lead), s.NS, hostNet, ipOf(leadNode)), addrs)
+	dp.Annotations[attemptAnnotation] = itoa(j.Status.Attempts) // of this start, not a next one
+	if err := rcc.Client.Create(rctx, dp); err != nil {
+		if !apierrors.IsAlreadyExists(err) {
+			slog.Warn("queue_restart_rank", "job", j.Name, "devpod", dp.Name, "err", err)
+		}
+		return false
+	}
+	slog.Info("queue_rank_restart", "job", j.Name, "devpod", dp.Name, "node", node)
+	return true
 }
 
 // deleteRanks deletes every rank DevPod of j; false when one could not be.
