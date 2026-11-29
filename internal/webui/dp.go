@@ -41,6 +41,18 @@ type dpRequest struct {
 	Env   map[string]string `json:"env"` // the shell's, with a submit
 }
 
+// decodeDPRequest reads a dp call's body — to its end: the server watches
+// for the caller going away (and with it cancels what it is waiting on, a
+// job it submitted) only once the body is read through.
+func decodeDPRequest(w http.ResponseWriter, r *http.Request, req *dpRequest) error {
+	body := http.MaxBytesReader(w, r.Body, dpMaxBody)
+	if err := json.NewDecoder(body).Decode(req); err != nil {
+		return err
+	}
+	_, err := io.Copy(io.Discard, body)
+	return err
+}
+
 // HandleDP serves POST /dp/v1/cli.
 func (s *Server) HandleDP(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost {
@@ -56,7 +68,7 @@ func (s *Server) HandleDP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var req dpRequest
-	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, dpMaxBody)).Decode(&req); err != nil {
+	if err := decodeDPRequest(w, r, &req); err != nil {
 		http.Error(w, "bad call: "+err.Error(), http.StatusBadRequest)
 		return
 	}

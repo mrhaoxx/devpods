@@ -135,6 +135,7 @@ func (s *Server) Routes() http.Handler {
 	mux.HandleFunc("POST /api/jobs/{id}/resubmit", s.handleResubmitJob)
 	mux.HandleFunc("GET /api/jobs/{id}/logs", s.handleJobLogs)
 	mux.HandleFunc("GET /api/jobs/{id}/attach", s.handleJobAttach)
+	mux.HandleFunc("POST /api/cli", s.handleTokenCLI)
 	mux.HandleFunc("GET /api/jobs/{id}/peers", s.handleJobPeers)
 	mux.HandleFunc("POST /api/jobs/{id}/peers/{role}/{index}/{action}", s.handleJobPeerAction)
 	mux.HandleFunc("GET /api/admin/job-priority-rules", s.handleGetPriorityRules)
