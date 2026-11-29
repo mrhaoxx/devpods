@@ -17,20 +17,6 @@ import (
 	"golang.org/x/sys/unix"
 )
 
-// outlives its Close).
-func winsize(f *os.File) (*unix.Winsize, error) {
-	rc, err := f.SyscallConn()
-	if err != nil {
-		return nil, err
-	}
-	var ws *unix.Winsize
-	var ierr error
-	if err := rc.Control(func(fd uintptr) { ws, ierr = unix.IoctlGetWinsize(int(fd), unix.TIOCGWINSZ) }); err != nil {
-		return nil, err
-	}
-	return ws, ierr
-}
-
 func setWinsize(f *os.File, ws *unix.Winsize) error {
 	rc, err := f.SyscallConn()
 	if err != nil {
