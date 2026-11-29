@@ -47,6 +47,7 @@ func init() {
 func main() {
 	var (
 		listen           string
+		dpDir            string
 		issuerURL        string
 		clientID         string
 		clientSecretFile string
@@ -69,6 +70,7 @@ func main() {
 		sshLoginSuffix    string
 	)
 	flag.StringVar(&listen, "listen", ":8080", "HTTP listen address")
+	flag.StringVar(&dpDir, "dp-dir", "/usr/share/devpod/dp", "where the dp program is, one <os>-<arch>/dp each, served at /dp/download/<os>/<arch> (empty: none)")
 	flag.StringVar(&issuerURL, "gitlab-issuer-url", "", "GitLab OIDC issuer URL (enables OAuth when set)")
 	flag.StringVar(&clientID, "oauth-client-id", "", "OAuth application client id (required for OAuth)")
 	flag.StringVar(&clientSecretFile, "oauth-client-secret-file", "", "file containing the OAuth client secret (required for OAuth)")
@@ -221,6 +223,7 @@ func main() {
 
 	sm := webui.NewSessionManager(sessionKey, 24*time.Hour)
 	srv := &webui.Server{
+		DPDir:        dpDir,
 		Client:       mgr.GetClient(),
 		Reader:       mgr.GetAPIReader(),
 		Cache:        mgr.GetCache(),

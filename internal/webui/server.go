@@ -38,6 +38,7 @@ func (s *Server) Routes() http.Handler {
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, _ *http.Request) {
 		_, _ = w.Write([]byte("ok"))
 	})
+	mux.HandleFunc("GET /dp/download/{os}/{arch}", s.handleDPDownload)
 
 	if s.OAuth != nil {
 		mux.HandleFunc("GET /auth/login", s.OAuth.HandleLogin)

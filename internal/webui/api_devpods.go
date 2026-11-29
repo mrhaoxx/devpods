@@ -75,6 +75,9 @@ type Server struct {
 	Clusters *clusters.Registry
 	// clusterObjects: tests only — read Cluster objects without a registry.
 	clusterObjects bool
+	// DPDir: where the dp program is, one <os>-<arch>/dp each, served at
+	// /dp/download/<os>/<arch> ("": none)
+	DPDir string
 	// GatewayLinks: connections the gateways of several clusters keep to
 	// this console, for watching and ending sessions they hold.
 	GatewayLinks *GatewayLinks

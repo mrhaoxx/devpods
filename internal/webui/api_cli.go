@@ -6,6 +6,9 @@ package webui
 
 import (
 	"net/http"
+	"os"
+	"path/filepath"
+	"slices"
 	"strings"
 
 	"github.com/mrhaoxx/devpod/internal/gatewaycli"
@@ -53,4 +56,32 @@ func (s *Server) handleTokenCLI(w http.ResponseWriter, r *http.Request) {
 	}
 	code := cli.Exec(r.Context(), gatewaycli.Meta{User: sess.User, Remote: r.RemoteAddr, AuthKind: "token"}, req.Argv, nil, req.Files, fw.stream("o"), fw.stream("e"))
 	fw.frame(map[string]any{"x": code})
+}
+
+// dpSystems: the systems the dp program is built for.
+var dpSystems = []string{"linux-amd64", "linux-arm64", "darwin-arm64", "darwin-amd64"}
+
+// handleDPDownload serves GET /dp/download/{os}/{arch}: the dp program
+// this console was built with, to anyone (it holds no secret) — a CI
+// pipeline's: curl -fsSL $DEVPOD_URL/dp/download/linux/amd64 -o dp.
+func (s *Server) handleDPDownload(w http.ResponseWriter, r *http.Request) {
+	sys := r.PathValue("os") + "-" + r.PathValue("arch")
+	if s.DPDir == "" || !slices.Contains(dpSystems, sys) {
+		s.writeErr(w, http.StatusNotFound, "NOT_FOUND", "dp is built for "+strings.Join(dpSystems, ", ")+" (/dp/download/<os>/<arch>)", nil)
+		return
+	}
+	f, err := os.Open(filepath.Join(s.DPDir, sys, "dp"))
+	if err != nil {
+		s.writeErr(w, http.StatusNotFound, "NOT_FOUND", "this console has no dp for "+sys, nil)
+		return
+	}
+	defer func() { _ = f.Close() }()
+	st, err := f.Stat()
+	if err != nil || st.IsDir() {
+		s.writeErr(w, http.StatusNotFound, "NOT_FOUND", "this console has no dp for "+sys, nil)
+		return
+	}
+	w.Header().Set("Content-Type", "application/octet-stream")
+	w.Header().Set("Content-Disposition", `attachment; filename="dp"`)
+	http.ServeContent(w, r, "dp", st.ModTime(), f)
 }
