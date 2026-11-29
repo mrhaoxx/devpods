@@ -498,3 +498,52 @@ func TestConfigCreate(t *testing.T) {
 		t.Fatalf("empty: %d %q", code, errs)
 	}
 }
+
+// A config of roles is launched under --prefix; its roles are shown.
+func TestConfigLaunchRoles(t *testing.T) {
+	f := newCfgFake(t)
+	const roles = `{"name":"alice-set","owner":"alice","title":"set","content":"a: 1\n---\nb: 2\n","sharedWith":[],"variables":[{"name":"TAG","default":"2"}],"mine":true,
+		"roles":[{"name":"ps","replicas":1,"image":"my/ps:1"},{"name":"worker","replicas":4,"master":true,"image":"my/train:2","gpus":2}]}`
+	f.on("GET /api/configs/alice-set", 0, roles)
+	const launch = "POST /api/configs/alice-set/launch"
+	f.on(launch, 0, `{"group":"alice-exp","items":[{"index":0,"name":"alice-exp-ps","role":"ps","ok":true},{"index":1,"name":"alice-exp-worker-0","role":"worker","node":"g1","ok":true}]}`)
+	code, out, errs := f.run("config launch set --prefix exp --set TAG=9", "")
+	if code != ExitOK || errs != "" {
+		t.Fatalf("launch: %d %q", code, errs)
+	}
+	if got := f.taken(); got[len(got)-1] != launch+` {"prefix":"exp","vars":{"TAG":"9"}}` {
+		t.Fatalf("calls %v", got)
+	}
+	rows := strings.Split(strings.TrimSpace(out), "\n")
+	if len(rows) != 3 || !reflect.DeepEqual(strings.Fields(rows[0]), []string{"ok", "alice-exp-ps", "ps", "-"}) || !reflect.DeepEqual(strings.Fields(rows[1]), []string{"ok", "alice-exp-worker-0", "worker", "g1"}) {
+		t.Fatalf("out:\n%s", out)
+	}
+	// the YAML on standard input, under a prefix
+	f.on("POST /api/configs:launch", 0, `{"items":[{"index":0,"name":"alice-p-a","role":"a","ok":true}]}`)
+	if code, _, errs := f.run("config launch - --prefix p", "a: 1\n---\nb: 2\n"); code != ExitOK {
+		t.Fatalf("stdin: %d %q", code, errs)
+	}
+	if got := f.taken(); got[len(got)-1] != `POST /api/configs:launch {"content":"a: 1\n---\nb: 2\n","prefix":"p"}` {
+		t.Fatalf("calls %v", got)
+	}
+	// --prefix says a config of roles: how many is the config's to say
+	n := len(f.taken())
+	for _, line := range []string{"config launch set --prefix exp --count 2", "config launch set --prefix exp --node a"} {
+		if code, _, errs := f.run(line, ""); code != ExitUsage || !strings.Contains(errs, "--prefix") {
+			t.Fatalf("%s: %d %q", line, code, errs)
+		}
+	}
+	if len(f.taken()) != n {
+		t.Fatalf("asked the API: %v", f.taken()[n:])
+	}
+	// show says its roles
+	_, out, _ = f.run("config show set", "")
+	for _, want := range []string{"roles:", "ps ×1  my/ps:1", "worker ×4  my/train:2  2 GPU  master"} {
+		if !strings.Contains(out, want) {
+			t.Fatalf("show lacks %q:\n%s", want, out)
+		}
+	}
+	if _, help, _ := f.run("help config", ""); !strings.Contains(help, "--prefix") {
+		t.Fatalf("help:\n%s", help)
+	}
+}

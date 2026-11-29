@@ -49,6 +49,17 @@ or ${VAR:-default} of your own.
   config launch - [--set VAR=value]… …       the same from the YAML on standard input, unsaved
                                              (the DevPods name no config: rebuild does not apply)
 
+A config of several YAML documents (--- between them) is a config of roles:
+each document is a role, named by its metadata.name (devpod.io/replicas says
+how many of it). It is launched under a prefix:
+
+  config launch <name> --prefix P [--set VAR=value]… [--dry-run]
+
+creates <you>-<P>-<role> for each role (-0, -1, … after it for a role of
+several), as one group; each is told of the others in its environment (ROLE,
+ROLE_INDEX, <ROLE>_ADDRS, …). ${PREFIX}, ${ROLE}, ${INDEX} and ${COUNT} may be
+used in such a config.
+
 <name> is the config's full name as the list shows it; your own may be given
 without your user name. launch creates one DevPod per --node for a config with
 ${NODE}, otherwise --count of them (default 1); several get -0, -1, … after the
@@ -58,10 +69,10 @@ only checks, and prints the YAML each DevPod would be created from.`
 func configCommands() []*command {
 	return []*command{
 		{group: "Configs", name: "config", aliases: []string{"configs"}, brief: "[list|show|yaml|edit|create|save|share|public|delete|launch …]",
-			args:  "[list | show <name> | yaml <name> | edit <name> | create <id> | save <id> | share <name> [user…] | public <name> on|off | delete <name> | launch <name>|- [--set VAR=value]… [--node N]… [--count N] [--dry-run]]",
+			args:  "[list | show <name> | yaml <name> | edit <name> | create <id> | save <id> | share <name> [user…] | public <name> on|off | delete <name> | launch <name>|- [--set VAR=value]… [--node N]… [--count N] [--prefix P] [--dry-run]]",
 			short: "saved DevPod configs: list, edit, save, share, and create DevPods from one (or from YAML)",
 			long:  configLong,
-			vals:  []string{"title", "description", "set", "node", "count"},
+			vals:  []string{"title", "description", "set", "node", "count", "prefix"},
 			bools: []string{"mine", "shared", "public", "dry-run"},
 			run:   runConfig},
 	}
@@ -83,8 +94,16 @@ type configView struct {
 	SharedWith  []string    `json:"sharedWith"`
 	Public      bool        `json:"public"`
 	Variables   []configVar `json:"variables"`
-	Mine        bool        `json:"mine"`
-	UpdatedAt   string      `json:"updatedAt"`
+	// Roles: of a config of several documents, the role each is.
+	Roles []struct {
+		Name     string `json:"name"`
+		Replicas int    `json:"replicas"`
+		Master   bool   `json:"master"`
+		Image    string `json:"image"`
+		GPUs     int64  `json:"gpus"`
+	} `json:"roles"`
+	Mine      bool   `json:"mine"`
+	UpdatedAt string `json:"updatedAt"`
 }
 
 // access says who may use the config, in a word.
@@ -227,6 +246,20 @@ func configShow(e *Env, c *command, a *parsed, args []string) int {
 		}
 	}
 	fmt.Fprintf(e.Out, "variables:   %s\n", dash(strings.Join(vars, ", ")))
+	for i, r := range v.Roles {
+		head := "            "
+		if i == 0 {
+			head = "roles:      "
+		}
+		line := fmt.Sprintf("%s ×%d  %s", r.Name, r.Replicas, r.Image)
+		if r.GPUs > 0 {
+			line += fmt.Sprintf("  %d GPU", r.GPUs)
+		}
+		if r.Master {
+			line += "  master"
+		}
+		fmt.Fprintf(e.Out, "%s %s\n", head, line)
+	}
 	if v.UpdatedAt != "" {
 		fmt.Fprintf(e.Out, "updated:     %s\n", v.UpdatedAt)
 	}
@@ -462,6 +495,7 @@ type launchItem struct {
 	Index   int    `json:"index"`
 	Name    string `json:"name"`
 	Node    string `json:"node"`
+	Role    string `json:"role"`
 	OK      bool   `json:"ok"`
 	Code    string `json:"code"`
 	Message string `json:"message"`
@@ -500,6 +534,16 @@ func configLaunch(e *Env, c *command, a *parsed, args []string) int {
 			return usage(e, c, "--node already says how many: one DevPod per node; --count is for configs without ${NODE}")
 		}
 		body["count"] = n
+	}
+	if p, given := a.val["prefix"]; given {
+		// a config of roles: it says itself how many of each
+		if len(nodes) > 0 || a.val["count"] != "" {
+			return usage(e, c, "--prefix launches a config of roles, which says how many of each itself: --count and --node are not used")
+		}
+		if p == "" {
+			return usage(e, c, "--prefix takes the name the DevPods are made under: <you>-<prefix>-<role>")
+		}
+		body["prefix"] = p
 	}
 	dry := a.has["dry-run"]
 	if dry {
@@ -568,14 +612,18 @@ func configLaunch(e *Env, c *command, a *parsed, args []string) int {
 		return code
 	}
 	for _, it := range res.Items {
+		who := dash(it.Name)
+		if it.Role != "" {
+			who += "  " + it.Role
+		}
 		switch {
 		case !it.OK:
-			fmt.Fprintf(e.Out, "FAIL %s  %s  %s: %s\n", dash(it.Name), dash(it.Node), it.Code, it.Message)
+			fmt.Fprintf(e.Out, "FAIL %s  %s  %s: %s\n", who, dash(it.Node), it.Code, it.Message)
 		case rejected:
 			// it passed the check, but nothing of a rejected launch exists
-			fmt.Fprintf(e.Out, "pass %s  %s\n", it.Name, dash(it.Node))
+			fmt.Fprintf(e.Out, "pass %s  %s\n", who, dash(it.Node))
 		default:
-			fmt.Fprintf(e.Out, "ok   %s  %s\n", it.Name, dash(it.Node))
+			fmt.Fprintf(e.Out, "ok   %s  %s\n", who, dash(it.Node))
 		}
 	}
 	if res.Group != "" && !rejected {
