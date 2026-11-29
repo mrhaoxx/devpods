@@ -71,6 +71,11 @@ type Env struct {
 // its name, the working directory there.
 type Origin struct {
 	Cluster, DevPod, Cwd string
+	// Job: the DevPod is a rank of this job — of its role Role (Master:
+	// the job's master role). Group: it was launched with others under a
+	// prefix (config launch --prefix).
+	Job, Role, Group string
+	Master           bool
 	// Env: the shell's environment dp sent (a submit's), which a job
 	// takes along unless --export NONE
 	Env map[string]string
@@ -96,7 +101,7 @@ type AttachTo struct {
 // OriginCommands are the commands dp may run from inside a DevPod: the
 // queue's, the reservations' and the harmless — not what touches the
 // owner's DevPods or keys (a DevPod's collaborators can call dp too).
-var OriginCommands = []string{"job", "jobs", "srun", "sbatch", "squeue", "scancel", "sinfo", "partitions", "reserve", "reservations", "help", "whoami"}
+var OriginCommands = []string{"job", "jobs", "srun", "sbatch", "squeue", "scancel", "sinfo", "partitions", "reserve", "reservations", "help", "whoami", "peers", "wait"}
 
 type parsed struct {
 	cluster string // --cluster, taken by every command
@@ -169,6 +174,7 @@ func init() {
 	commands = append(commands, slurmCommands()...)
 	commands = append(commands, snapshotCommands()...)
 	commands = append(commands, configCommands()...)
+	commands = append(commands, peersCommands()...)
 	commands = append(commands, &command{group: "You", name: "whoami", short: "who you are, your quota and usage (per cluster)", run: runWhoami})
 	commands = append(commands, accountCommands()...)
 	commands = append(commands, registryCommands()...)

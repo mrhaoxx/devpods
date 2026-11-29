@@ -671,3 +671,90 @@ func TestJobSubmitRoles(t *testing.T) {
 		}
 	}
 }
+
+// Inside a rank of a job of roles: its peers, waiting for them, and — the
+// master role only — stopping and restarting a replica of another role.
+func TestJobPeersWaitStopRestart(t *testing.T) {
+	saved := peerWaitPoll
+	peerWaitPoll = 10 * time.Millisecond
+	t.Cleanup(func() { peerWaitPoll = saved })
+	f := newFakeAPI(t)
+	exit := 3
+	calls := 0
+	state := func(ps, w1 string, code *int) map[string]any {
+		return map[string]any{"phase": "Running", "items": []any{
+			map[string]any{"rank": 0, "role": "ps", "index": 0, "addr": "alice-abc12-ps-0", "state": ps},
+			map[string]any{"rank": 1, "role": "worker", "index": 0, "master": true, "addr": "alice-abc12-worker-0", "state": "running"},
+			map[string]any{"rank": 2, "role": "worker", "index": 1, "master": true, "addr": "alice-abc12-worker-1", "state": w1, "exitCode": code},
+		}}
+	}
+	f.dyn["GET /api/jobs/abc12/peers"] = func() any {
+		calls++
+		if calls < 3 {
+			return state("starting", "starting", nil)
+		}
+		return state("running", "ended", &exit)
+	}
+	worker := &Origin{Cluster: "st", DevPod: "alice-abc12-worker-0", Job: "abc12", Role: "worker", Master: true}
+	ps := &Origin{Cluster: "st", DevPod: "alice-abc12-ps-0", Job: "abc12", Role: "ps"}
+
+	code, out, errs := f.runWaitFrom("job peers", worker)
+	if code != 0 || !strings.Contains(out, "alice-abc12-ps-0") || !strings.Contains(out, "worker*") {
+		t.Fatalf("peers: %d %q %q", code, out, errs)
+	}
+	// started: several named, each a role or a replica; none named, all the others
+	calls = 0
+	if code, _, errs := f.runWaitFrom("job wait --running ps worker/1", worker); code != 0 || calls < 3 {
+		t.Fatalf("wait --running: %d after %d looks, %q", code, calls, errs)
+	}
+	calls = 0
+	if code, out, _ := f.runWaitFrom("wait --running --addrs", ps); code != 0 || out != "alice-abc12-worker-0\nalice-abc12-worker-1\n" {
+		t.Fatalf("wait --running, the others: %d %q", code, out)
+	}
+	// ended: the first exit code that is not 0
+	if code, _, _ := f.runWaitFrom("job wait worker/1", ps); code != 3 {
+		t.Fatalf("wait for an end: %d", code)
+	}
+	// it gives up
+	calls = -1000
+	if code, _, errs := f.runWaitFrom("job wait --running ps --timeout 50ms", worker); code != 124 || !strings.Contains(errs, "ps/0") {
+		t.Fatalf("timeout: %d %q", code, errs)
+	}
+	calls = 10
+	if code, _, errs := f.runWaitFrom("job wait --running nope", worker); code == 0 || !strings.Contains(errs, "no replica nope") {
+		t.Fatalf("no such role: %d %q", code, errs)
+	}
+	// the master role stops and restarts the others; the others do not
+	f.routes["POST /api/jobs/abc12/peers/ps/0/restart"] = map[string]any{"want": "restart"}
+	f.routes["POST /api/jobs/abc12/peers/ps/0/stop"] = map[string]any{"want": "stop"}
+	if code, out, errs := f.runWaitFrom("job restart ps/0", worker); code != 0 || !strings.Contains(out, "ps/0: restart asked") {
+		t.Fatalf("restart: %d %q %q", code, out, errs)
+	}
+	if code, out, _ := f.runWaitFrom("job stop ps", worker); code != 0 || !strings.Contains(out, "ps/0: stop asked") {
+		t.Fatalf("stop a role: %d %q", code, out)
+	}
+	n := len(f.calls)
+	if code, _, errs := f.runWaitFrom("job stop worker/1", ps); code == 0 || !strings.Contains(errs, "master role") || len(f.calls) != n {
+		t.Fatalf("the ps stops a worker: %d %q", code, errs)
+	}
+	if code, _, errs := f.runWaitFrom("job restart ps", worker); code == 0 || !strings.Contains(errs, "ROLE/N") {
+		t.Fatalf("restart of a whole role: %d %q", code, errs)
+	}
+	// a DevPod launched with others: its group
+	f.routes["GET /api/clusters/st/devpods"] = map[string]any{"items": []any{
+		map[string]any{"metadata": map[string]any{"name": "alice-exp-ps", "labels": map[string]any{"devpod.io/group": "alice-exp"}, "annotations": map[string]any{"devpod.io/config-role": "ps", "devpod.io/group-index": "0"}}, "status": map[string]any{"phase": "Running"}},
+		map[string]any{"metadata": map[string]any{"name": "alice-exp-worker-0", "labels": map[string]any{"devpod.io/group": "alice-exp"}, "annotations": map[string]any{"devpod.io/config-role": "worker", "devpod.io/group-index": "1"}}, "status": map[string]any{"phase": "Running"}},
+		map[string]any{"metadata": map[string]any{"name": "alice-other", "labels": map[string]any{}}, "status": map[string]any{"phase": "Running"}},
+	}}
+	launched := &Origin{Cluster: "st", DevPod: "alice-exp-worker-0", Group: "alice-exp"}
+	if code, out, errs := f.runWaitFrom("peers", launched); code != 0 || !strings.Contains(out, "alice-exp-ps") || strings.Contains(out, "alice-other") {
+		t.Fatalf("group peers: %d %q %q", code, out, errs)
+	}
+	if code, out, _ := f.runWaitFrom("wait --running ps --addrs", launched); code != 0 || out != "alice-exp-ps\n" {
+		t.Fatalf("group wait: %d %q", code, out)
+	}
+	// neither a rank nor launched with others
+	if code, _, errs := f.runWaitFrom("peers", origin); code == 0 || !strings.Contains(errs, "--job") {
+		t.Fatalf("alone: %d %q", code, errs)
+	}
+}

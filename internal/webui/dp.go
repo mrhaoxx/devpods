@@ -8,6 +8,7 @@ import (
 	"crypto/subtle"
 	"encoding/json"
 	"io"
+	"k8s.io/apimachinery/pkg/types"
 	"log/slog"
 	"net/http"
 	"strings"
@@ -67,7 +68,17 @@ func (s *Server) HandleDP(w http.ResponseWriter, r *http.Request) {
 			fl.Flush()
 		}
 	}
-	origin := &gatewaycli.Origin{Cluster: cluster, DevPod: dp.Name, Cwd: req.Cwd, Env: req.Env}
+	origin := &gatewaycli.Origin{Cluster: cluster, DevPod: dp.Name, Cwd: req.Cwd, Env: req.Env, Group: dp.Labels[lblGroup]}
+	// a rank of a job: its job, and its role in it
+	if dp.Spec.Job != nil {
+		origin.Job, origin.Role, origin.Group = dp.Spec.Job.Name, dp.Labels[jobRoleLabel], ""
+		var j devpodv1alpha1.Job
+		if s.Client.Get(r.Context(), types.NamespacedName{Name: dp.Spec.Job.Name}, &j) == nil {
+			if role, _ := j.Spec.RoleOf(dp.Spec.Job.Rank); role != nil {
+				origin.Master = role.Master
+			}
+		}
+	}
 	// dp says it can attach (it reached /dp/v1/attach first), and whether
 	// it is on a terminal: a job's ranks it submits wait for it, and it is
 	// told when to attach — a frame {"a": …} of its own

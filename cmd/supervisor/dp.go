@@ -10,10 +10,12 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"os"
 	"path/filepath"
 	"regexp"
+	"strconv"
 	"strings"
 	"time"
 
@@ -126,7 +128,92 @@ func runDP(name string, args []string) int {
 		dio.tty = term.IsTerminal(0) && term.IsTerminal(1)
 		dio.term = os.Getenv("TERM")
 	}
+	// wait --running … --port N: the console waits until the replicas have
+	// started and says where they are; the port is tried from here
+	if sent, port, timeout, ok := dpPortWait(argv); ok {
+		var deadline time.Time
+		if timeout > 0 {
+			deadline = time.Now().Add(timeout)
+		}
+		var addrs bytes.Buffer
+		dio.out = &addrs
+		if code := dpCall(base, c.DevPodUID, token, sent, cwd, files, dpEnv(sent, os.Environ()), dio); code != 0 {
+			return code
+		}
+		dial := func(addr string) error {
+			conn, err := net.DialTimeout("tcp", net.JoinHostPort(addr, strconv.Itoa(port)), 3*time.Second)
+			if err == nil {
+				_ = conn.Close()
+			}
+			return err
+		}
+		if left := waitPorts(strings.Fields(addrs.String()), port, deadline, time.Second, dial); len(left) > 0 {
+			fmt.Fprintf(os.Stderr, "%s: timed out waiting for port %d at %s\n", name, port, strings.Join(left, ", "))
+			return 124
+		}
+		return 0
+	}
 	return dpCall(base, c.DevPodUID, token, argv, cwd, files, dpEnv(argv, os.Environ()), dio)
+}
+
+// dpPortWait: argv is a wait for replicas to have started with a port to
+// accept connections too (wait / job wait, --running, --port N) — the
+// command line the console is sent (the port taken out, --addrs added: it
+// then prints where the replicas are), the port, and --timeout's time.
+func dpPortWait(argv []string) (sent []string, port int, timeout time.Duration, ok bool) {
+	i := 0
+	if len(argv) > 0 && (argv[0] == "job" || argv[0] == "jobs") {
+		i = 1
+	}
+	if len(argv) <= i || argv[i] != "wait" {
+		return nil, 0, 0, false
+	}
+	running := false
+	for k := 0; k < len(argv); k++ {
+		a := argv[k]
+		switch {
+		case a == "--port" && k+1 < len(argv):
+			port, _ = strconv.Atoi(argv[k+1])
+			k++
+			continue
+		case strings.HasPrefix(a, "--port="):
+			port, _ = strconv.Atoi(strings.TrimPrefix(a, "--port="))
+			continue
+		case a == "--running":
+			running = true
+		case a == "--timeout" && k+1 < len(argv):
+			timeout, _ = time.ParseDuration(argv[k+1])
+		case strings.HasPrefix(a, "--timeout="):
+			timeout, _ = time.ParseDuration(strings.TrimPrefix(a, "--timeout="))
+		}
+		sent = append(sent, a)
+	}
+	if !running || port <= 0 || port > 65535 {
+		return nil, 0, 0, false
+	}
+	return append(sent, "--addrs"), port, timeout, true
+}
+
+// waitPorts tries port at each of addrs (dial), again every pause, until
+// all accept a connection or deadline passes (zero: none): those that
+// never did.
+func waitPorts(addrs []string, port int, deadline time.Time, pause time.Duration, dial func(addr string) error) []string {
+	left := append([]string{}, addrs...)
+	for {
+		var still []string
+		for _, a := range left {
+			if dial(a) != nil {
+				still = append(still, a)
+			}
+		}
+		if left = still; len(left) == 0 {
+			return nil
+		}
+		if !deadline.IsZero() && time.Now().After(deadline) {
+			return left
+		}
+		time.Sleep(pause)
+	}
 }
 
 // dpBase: the console's address from the DevPod's ingest URL.

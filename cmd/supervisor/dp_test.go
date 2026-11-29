@@ -9,12 +9,14 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"reflect"
 	"slices"
 	"strings"
 	"testing"
+	"time"
 )
 
 // dp posts what it was asked, as its DevPod, and writes back what the
@@ -145,5 +147,58 @@ func TestDpArgsJobFile(t *testing.T) {
 	// a script and the YAML: both go
 	if _, files, _ := dpArgs("dp", []string{"job", "submit", "-f", "a.yaml", "--script", "b.sh"}, "/w", read); len(files) != 2 {
 		t.Fatalf("both: %v", files)
+	}
+}
+
+// dp wait --running … --port N: the console waits for the replicas to
+// have started and says where they are; dp tries the port from here.
+func TestDpPortWait(t *testing.T) {
+	out, port, timeout, ok := dpPortWait([]string{"job", "wait", "--running", "ps", "--port", "6379", "--timeout", "30s", "db"})
+	if !ok || port != 6379 || timeout != 30*time.Second || !reflect.DeepEqual(out, []string{"job", "wait", "--running", "ps", "--timeout", "30s", "db", "--addrs"}) {
+		t.Fatalf("%v %d %s %v", out, port, timeout, ok)
+	}
+	if out, port, _, ok := dpPortWait([]string{"wait", "--running", "--port=80"}); !ok || port != 80 || !reflect.DeepEqual(out, []string{"wait", "--running", "--addrs"}) {
+		t.Fatalf("%v %d %v", out, port, ok)
+	}
+	for _, argv := range [][]string{{"job", "wait", "--running", "ps"}, {"job", "submit", "--port", "1"}, {"squeue"}, {"wait", "--port", "x", "--running"}} {
+		if _, _, _, ok := dpPortWait(argv); ok {
+			t.Fatalf("%v is not a port wait", argv)
+		}
+	}
+	// tried until each accepts: the second address opens late
+	l, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer l.Close()
+	go func() {
+		for {
+			c, err := l.Accept()
+			if err != nil {
+				return
+			}
+			_ = c.Close()
+		}
+	}()
+	p := l.Addr().(*net.TCPAddr).Port
+	tries := 0
+	dial := func(addr string) error {
+		tries++
+		if strings.HasPrefix(addr, "late") && tries < 4 {
+			return errors.New("refused")
+		}
+		c, err := net.DialTimeout("tcp", fmt.Sprintf("127.0.0.1:%d", p), time.Second)
+		if err == nil {
+			_ = c.Close()
+		}
+		return err
+	}
+	if left := waitPorts([]string{"a", "late"}, p, time.Now().Add(5*time.Second), 10*time.Millisecond, dial); len(left) != 0 || tries < 4 {
+		t.Fatalf("left %v after %d tries", left, tries)
+	}
+	// it gives up, saying which
+	never := func(string) error { return errors.New("refused") }
+	if left := waitPorts([]string{"a"}, p, time.Now().Add(50*time.Millisecond), 10*time.Millisecond, never); !reflect.DeepEqual(left, []string{"a"}) {
+		t.Fatalf("left %v", left)
 	}
 }
