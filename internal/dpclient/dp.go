@@ -102,8 +102,13 @@ func dpEnv(argv, environ []string) map[string]string {
 	return out
 }
 
-// Run is dp (or sbatch, squeue, scancel: name) with args.
+// Run is dp (or sbatch, squeue, scancel: name) with args — inside a
+// DevPod as it, or, DEVPOD_TOKEN set, anywhere as that personal access
+// token (a CI pipeline's), at the console DEVPOD_URL says.
 func Run(name string, args []string) int {
+	if tok := strings.TrimSpace(os.Getenv("DEVPOD_TOKEN")); tok != "" {
+		return runWithToken(name, args, os.Getenv("DEVPOD_URL"), tok, os.Stdin, os.Stdout, os.Stderr)
+	}
 	b, err := os.ReadFile(config.ConfigPath)
 	tok, terr := os.ReadFile(dpTokenPath)
 	if err != nil || terr != nil {
@@ -117,6 +122,9 @@ func Run(name string, args []string) int {
 	}
 	cwd, _ := os.Getwd()
 	argv, files, err := dpArgs(name, args, cwd, os.ReadFile)
+	if err == nil {
+		files, err = withStdin(argv, files, os.Stdin) // -f -, --script -
+	}
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "%s: %v\n", name, err)
 		return 2
@@ -290,19 +298,85 @@ func dpArgs(name string, args []string, cwd string, read func(string) ([]byte, e
 	return argv, files, nil
 }
 
-// dpCall posts argv to the console at base as the DevPod uid (token) and
-// writes what it says back to out and errw as it comes; it returns the
-// command's exit code (1 when the console refused or went away).
+// runWithToken is Run outside a DevPod: as the personal access token tok,
+// at the console url (its /api/cli). The command runs as over SSH: no
+// DevPod it is from, nobody attached; nothing of the environment goes with
+// it (a CI runner's holds its secrets) — a job takes what --env says.
+func runWithToken(name string, args []string, url, tok string, stdin io.Reader, out, errw io.Writer) int {
+	url = strings.TrimRight(strings.TrimSpace(url), "/")
+	if url == "" {
+		fmt.Fprintf(errw, "%s: DEVPOD_URL is not set: the console's address, e.g. https://devpod.example.com (DEVPOD_TOKEN is set)\n", name)
+		return 1
+	}
+	cwd, _ := os.Getwd()
+	argv, files, err := dpArgs(name, args, cwd, os.ReadFile)
+	if err == nil {
+		files, err = withStdin(argv, files, stdin)
+	}
+	if err != nil {
+		fmt.Fprintf(errw, "%s: %v\n", name, err)
+		return 2
+	}
+	if _, _, _, ok := dpPortWait(argv); ok {
+		fmt.Fprintf(errw, "%s: --port is tried from inside the cluster (a DevPod or a job's rank), not from here\n", name)
+		return 2
+	}
+	return dpCall(url, "", tok, argv, "", files, nil, dpIO{out: out, err: errw})
+}
+
+// withStdin: files with what -f - or --script - (sbatch's script -) read
+// on stdin, as the file "-" (the command reads it there).
+func withStdin(argv []string, files map[string]string, stdin io.Reader) (map[string]string, error) {
+	wants := false
+	for i, a := range argv {
+		if a == "--" {
+			break
+		}
+		prev := ""
+		if i > 0 {
+			prev = argv[i-1]
+		}
+		if a == "--file=-" || a == "--script=-" || (a == "-" && (prev == "-f" || prev == "--file" || prev == "--script" || argv[0] == "sbatch")) {
+			wants = true
+		}
+	}
+	if !wants || stdin == nil {
+		return files, nil
+	}
+	b, err := io.ReadAll(io.LimitReader(stdin, dpMaxFile+1))
+	if err != nil {
+		return nil, fmt.Errorf("reading standard input: %v", err)
+	}
+	if len(b) > dpMaxFile {
+		return nil, fmt.Errorf("standard input is larger than %d bytes", dpMaxFile)
+	}
+	if files == nil {
+		files = map[string]string{}
+	}
+	files["-"] = string(b)
+	return files, nil
+}
+
+// dpCall posts argv to the console at base — as the DevPod uid (token its
+// dp credential), or, uid "", as the personal access token — and writes
+// what it says back to out and errw as it comes; it returns the command's
+// exit code (1 when the console refused or went away).
 func dpCall(base, uid, token string, argv []string, cwd string, files, env map[string]string, dio dpIO) int {
 	errw := dio.err
 	body, _ := json.Marshal(dpRequest{Argv: argv, Cwd: cwd, Files: files, Env: env})
-	req, err := http.NewRequest(http.MethodPost, base+"/dp/v1/cli", bytes.NewReader(body))
+	path := "/dp/v1/cli"
+	if uid == "" {
+		path = "/api/cli"
+	}
+	req, err := http.NewRequest(http.MethodPost, base+path, bytes.NewReader(body))
 	if err != nil {
 		fmt.Fprintf(errw, "dp: %v\n", err)
 		return 1
 	}
 	req.Header.Set("Authorization", "Bearer "+token)
-	req.Header.Set("X-DevPod-UID", uid)
+	if uid != "" {
+		req.Header.Set("X-DevPod-UID", uid)
+	}
 	req.Header.Set("Content-Type", "application/json")
 	if dio.attach {
 		req.Header.Set("X-DP-Attach", "1")
@@ -321,7 +395,19 @@ func dpCall(base, uid, token string, argv []string, cwd string, files, env map[s
 	defer func() { _ = resp.Body.Close() }()
 	if resp.StatusCode != http.StatusOK {
 		msg, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
-		fmt.Fprintf(errw, "dp: the console refused (%d): %s\n", resp.StatusCode, strings.TrimSpace(string(msg)))
+		said := strings.TrimSpace(string(msg))
+		var e struct{ Message string }
+		if json.Unmarshal(msg, &e) == nil && e.Message != "" {
+			said = e.Message
+		}
+		switch {
+		case uid == "" && resp.StatusCode == http.StatusUnauthorized:
+			fmt.Fprintf(errw, "dp: the token was refused: %s\n", said)
+		case uid == "" && resp.StatusCode == http.StatusForbidden:
+			fmt.Fprintf(errw, "dp: the token may not do this: %s\n", said)
+		default:
+			fmt.Fprintf(errw, "dp: the console refused (%d): %s\n", resp.StatusCode, said)
+		}
 		return 1
 	}
 	att := &attacher{base: base, uid: uid, token: token, io: dio}

@@ -202,3 +202,65 @@ func TestDpPortWait(t *testing.T) {
 		t.Fatalf("left %v", left)
 	}
 }
+
+// With a personal access token dp works outside a DevPod: it posts to the
+// console's /api/cli as the token, sends what -f - and --script - read on
+// its standard input, no environment and no working directory, and says a
+// refusal in words.
+func TestRunWithToken(t *testing.T) {
+	var got struct {
+		path, auth, uid string
+		body            map[string]any
+	}
+	answer := func(w http.ResponseWriter) {
+		_, _ = w.Write([]byte(`{"o":"submitted job abc12\n"}` + "\n" + `{"e":"job abc12: done\n"}` + "\n" + `{"x":3}` + "\n"))
+	}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		got.path, got.auth, got.uid = r.URL.Path, r.Header.Get("Authorization"), r.Header.Get("X-DevPod-UID")
+		got.body = nil
+		_ = json.NewDecoder(r.Body).Decode(&got.body)
+		if got.auth == "Bearer dpt_bad_x" {
+			w.WriteHeader(http.StatusUnauthorized)
+			_, _ = w.Write([]byte(`{"code":"UNAUTHORIZED","message":"invalid token"}`))
+			return
+		}
+		answer(w)
+	}))
+	defer srv.Close()
+	var out, errw bytes.Buffer
+	in := strings.NewReader("kind: DevPod\n")
+	code := runWithToken("dp", []string{"job", "submit", "-f", "-", "--", "true"}, srv.URL+"/", "dpt_ok_x", in, &out, &errw)
+	if code != 3 || out.String() != "submitted job abc12\n" || errw.String() != "job abc12: done\n" {
+		t.Fatalf("%d %q %q", code, out.String(), errw.String())
+	}
+	files, _ := got.body["files"].(map[string]any)
+	if got.path != "/api/cli" || got.auth != "Bearer dpt_ok_x" || got.uid != "" || files["-"] != "kind: DevPod\n" || got.body["env"] != nil || got.body["cwd"] != "" {
+		t.Fatalf("sent %s %q uid %q body %v", got.path, got.auth, got.uid, got.body)
+	}
+	// sbatch's script from standard input too
+	out.Reset()
+	runWithToken("sbatch", []string{"-N", "1", "-"}, srv.URL, "dpt_ok_x", strings.NewReader("#!/bin/bash\necho hi\n"), &out, &errw)
+	if argv, _ := got.body["argv"].([]any); len(argv) != 4 || argv[0] != "sbatch" {
+		t.Fatalf("argv %v", got.body["argv"])
+	}
+	// refused, said in words
+	errw.Reset()
+	if code := runWithToken("dp", []string{"whoami"}, srv.URL, "dpt_bad_x", nil, &out, &errw); code != 1 || !strings.Contains(errw.String(), "token") || !strings.Contains(errw.String(), "invalid token") {
+		t.Fatalf("refused: %d %q", code, errw.String())
+	}
+	// no console said
+	errw.Reset()
+	if code := runWithToken("dp", []string{"whoami"}, "", "dpt_ok_x", nil, &out, &errw); code != 1 || !strings.Contains(errw.String(), "DEVPOD_URL") {
+		t.Fatalf("no URL: %d %q", code, errw.String())
+	}
+	// a console that cannot be reached
+	errw.Reset()
+	if code := runWithToken("dp", []string{"whoami"}, "http://127.0.0.1:1", "dpt_ok_x", nil, &out, &errw); code != 1 || !strings.Contains(errw.String(), "cannot be reached") {
+		t.Fatalf("unreachable: %d %q", code, errw.String())
+	}
+	// --port is tried from inside the cluster only
+	errw.Reset()
+	if code := runWithToken("dp", []string{"job", "wait", "--running", "ps", "--port", "80", "--job", "abc12"}, srv.URL, "dpt_ok_x", nil, &out, &errw); code != 2 || !strings.Contains(errw.String(), "--port") {
+		t.Fatalf("--port outside: %d %q", code, errw.String())
+	}
+}
