@@ -15,6 +15,7 @@ import (
 	corev1 "k8s.io/api/core/v1"
 
 	"github.com/mrhaoxx/devpod/internal/configvars"
+	"github.com/mrhaoxx/devpod/internal/roles"
 )
 
 // The check before a config is saved (config-centric create spec §4.3):
@@ -34,6 +35,8 @@ type CheckProblem struct {
 	Line    int    `json:"line,omitempty"`
 	Code    string `json:"code"`
 	Message string `json:"message"`
+	// Role: in a config of roles, the role whose document it is in.
+	Role string `json:"role,omitempty"`
 }
 
 var yamlLineRE = regexp.MustCompile(`line (\d+)`)
@@ -60,6 +63,26 @@ func (s *Server) checkConfig(r *http.Request, sess Session, req CheckRequest) []
 	decls, apiErr := cleanDecls(req.Content, req.Variables)
 	if apiErr != nil {
 		return one("BAD_VARIABLES", apiErr.Message)
+	}
+	// several documents: its roles, then each as a DevPod of its own
+	if len(roles.Split(req.Content)) > 1 {
+		rs, rendered, err := configRoles(req.Content, decls, sess.User, req.Vars, func(d VarDecl) string { return s.exampleValue(r, sess, d) })
+		if err != nil {
+			return []CheckProblem{roleProblem(err)}
+		}
+		out := []CheckProblem{}
+		for i, role := range rs {
+			text, err := setDocName(rendered[i], sess.User+"-x-"+role.Name)
+			if err != nil {
+				out = append(out, CheckProblem{Code: "BAD_YAML", Message: err.Error(), Role: role.Name})
+				continue
+			}
+			for _, p := range s.checkDoc(sess, text) {
+				p.Role, p.Line = role.Name, 0 // the line is not the text's own any more
+				out = append(out, p)
+			}
+		}
+		return out
 	}
 	name := sess.User + "-x"
 	values := map[string]string{}
@@ -90,6 +113,13 @@ func (s *Server) checkConfig(r *http.Request, sess Session, req CheckRequest) []
 	if err != nil {
 		return one("BAD_VARIABLES", err.Error())
 	}
+	return s.checkDoc(sess, text)
+}
+
+// checkDoc: what is wrong with one rendered document as a DevPod of the
+// caller's.
+func (s *Server) checkDoc(sess Session, text string) []CheckProblem {
+	one := func(code, msg string) []CheckProblem { return []CheckProblem{{Code: code, Message: msg}} }
 	dp, apiErr := s.buildDevPod(sess, CreateRequest{YAML: text})
 	if apiErr != nil {
 		switch {

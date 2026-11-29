@@ -58,8 +58,10 @@ type ConfigView struct {
 	Public           bool            `json:"public"`
 	Official         bool            `json:"official"`
 	Variables        []ConfigVarView `json:"variables"`
-	Mine             bool            `json:"mine"`
-	UpdatedAt        string          `json:"updatedAt"`
+	// Roles: for a config of several documents, the role each is.
+	Roles     []RoleView `json:"roles,omitempty"`
+	Mine      bool       `json:"mine"`
+	UpdatedAt string     `json:"updatedAt"`
 }
 
 func configView(c *devpodv1alpha1.DevPodConfig, sess Session, withContent bool) ConfigView {
@@ -92,6 +94,16 @@ func configView(c *devpodv1alpha1.DevPodConfig, sess Session, withContent bool) 
 	}
 	if withContent {
 		v.Content = &c.Spec.Content
+	}
+	if v.Roles = roleViews(c); v.Roles != nil {
+		// what a launch of roles fills itself is not asked of the person
+		vars := v.Variables[:0:0]
+		for _, x := range v.Variables {
+			if !roleFilled(x.Name) {
+				vars = append(vars, x)
+			}
+		}
+		v.Variables = vars
 	}
 	return v
 }
@@ -373,6 +385,11 @@ func (s *Server) handleCreateConfig(w http.ResponseWriter, r *http.Request) {
 		s.writeServerErr(w, apiErr)
 		return
 	}
+	// several documents: its roles must hold
+	if apiErr := rolesErr(req.Content, decls, sess.User); apiErr != nil {
+		s.writeServerErr(w, apiErr)
+		return
+	}
 	c := &devpodv1alpha1.DevPodConfig{
 		ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: s.NS},
 		Spec: devpodv1alpha1.DevPodConfigSpec{
@@ -492,6 +509,12 @@ func (s *Server) handlePatchConfig(w http.ResponseWriter, r *http.Request) {
 			decls = nil
 		}
 		writeDecls(c, decls)
+	}
+	if req.Content != nil || req.Variables != nil {
+		if apiErr := rolesErr(c.Spec.Content, readDecls(c), c.Spec.Owner); apiErr != nil {
+			s.writeServerErr(w, apiErr)
+			return
+		}
 	}
 	if c.Annotations == nil {
 		c.Annotations = map[string]string{}
