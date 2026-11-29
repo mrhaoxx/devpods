@@ -296,7 +296,7 @@ type DevPodStatus struct {
 // +kubebuilder:printcolumn:name="Endpoint",type=string,JSONPath=`.status.endpoint`
 // +kubebuilder:printcolumn:name="Age",type=date,JSONPath=`.metadata.creationTimestamp`
 // +kubebuilder:validation:XValidation:rule="(has(self.spec.pod) ? 1 : 0) + (has(self.spec.vm) ? 1 : 0) == 1",message="exactly one of spec.pod or spec.vm must be set"
-// +kubebuilder:validation:XValidation:rule="size(self.metadata.name) <= 22",message="DevPod name must be at most 22 characters (length budget for derived Pod/PVC/Service names)"
+// +kubebuilder:validation:XValidation:rule="size(self.metadata.name) <= 40",message="DevPod name must be at most 40 characters (length budget for derived Pod/PVC/Service names)"
 // A DevPod's name is free: the console names what it creates
 // <owner>-<name> (so that two users can each have a "day2"), but that is
 // its convention, not a rule of the cluster — DevPods made with kubectl,

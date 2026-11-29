@@ -74,7 +74,7 @@ func TestMeAndPubkeys(t *testing.T) {
 		if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil {
 			t.Fatal(err)
 		}
-		if body.User != "gl-alice" || body.NameBudget != 13 || body.Usage.DevPods != 1 || body.Usage.Compute["cpu"] != "2" {
+		if body.User != "gl-alice" || body.NameBudget != 31 || body.Usage.DevPods != 1 || body.Usage.Compute["cpu"] != "2" {
 			t.Fatalf("body = %+v", body)
 		}
 		if !body.Features.PubkeySelfService || !body.Features.Kore {

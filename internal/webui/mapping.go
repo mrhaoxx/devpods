@@ -13,7 +13,7 @@ import (
 )
 
 // MaxDevPodNameLen mirrors the CEL length cap on DevPod names.
-const MaxDevPodNameLen = 22
+const MaxDevPodNameLen = 40
 
 var dns1123Label = regexp.MustCompile(`^[a-z0-9]([-a-z0-9]*[a-z0-9])?$`)
 

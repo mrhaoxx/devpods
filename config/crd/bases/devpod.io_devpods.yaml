@@ -8383,9 +8383,9 @@ spec:
         x-kubernetes-validations:
         - message: exactly one of spec.pod or spec.vm must be set
           rule: '(has(self.spec.pod) ? 1 : 0) + (has(self.spec.vm) ? 1 : 0) == 1'
-        - message: DevPod name must be at most 22 characters (length budget for derived
+        - message: DevPod name must be at most 40 characters (length budget for derived
             Pod/PVC/Service names)
-          rule: size(self.metadata.name) <= 22
+          rule: size(self.metadata.name) <= 40
     served: true
     storage: true
     subresources:

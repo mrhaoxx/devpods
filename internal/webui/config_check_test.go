@@ -74,7 +74,7 @@ func TestConfigCheck(t *testing.T) {
 		t.Fatalf("an admin's secret volume: %+v", ps)
 	}
 	// a name too long
-	if ps := check(alice, map[string]any{"content": strings.Replace(checkYAML, "name: ${NAME}", "name: ${NAME}-this-name-is-far-too-long", 1)}); len(ps) != 1 || ps[0]["code"] != "BAD_NAME" {
+	if ps := check(alice, map[string]any{"content": strings.Replace(checkYAML, "name: ${NAME}", "name: ${NAME}-this-name-is-far-too-long-for-any-devpod-at-all", 1)}); len(ps) != 1 || ps[0]["code"] != "BAD_NAME" {
 		t.Fatalf("long name: %+v", ps)
 	}
 	// declarations that do not hold

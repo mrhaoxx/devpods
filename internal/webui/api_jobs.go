@@ -607,8 +607,8 @@ func (s *Server) buildJob(ctx context.Context, sess Session, req JobRequest) (*d
 			return nil, &serverErr{http.StatusConflict, "NO_MACHINE", fmt.Sprintf("no cluster of partition %s could ever hold it — %s", req.Partition, strings.Join(why, "; ")), nil}
 		}
 	}
-	if len(rankName(owner, "xxxxx", max(tasks, nodes)-1)) > 22 {
-		return nil, badRequest("the user name is too long for job DevPod names (%s-<job>-<rank>: at most 22 characters)", owner)
+	if len(rankName(owner, "xxxxx", max(tasks, nodes)-1)) > MaxDevPodNameLen {
+		return nil, badRequest("the user name is too long for job DevPod names (%s-<job>-<rank>: at most %d characters)", owner, MaxDevPodNameLen)
 	}
 	// the environment it takes along (a submitting shell's, often): bounded
 	size := 0

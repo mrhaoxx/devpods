@@ -21,6 +21,7 @@ import (
 	"k8s.io/utils/ptr"
 
 	devpodv1alpha1 "github.com/mrhaoxx/devpod/api/v1alpha1"
+	"github.com/mrhaoxx/devpod/internal/render"
 	"github.com/mrhaoxx/devpod/internal/webui"
 )
 
@@ -369,10 +370,10 @@ func TestRejectionsCarryTheReason(t *testing.T) {
 		}
 		return body.Message
 	}
-	// a name past the cluster's 22 characters (an admin's YAML is not held to the console's own check)
-	long := fmt.Sprintf(`{"yaml":%q}`, "apiVersion: devpod.io/v1alpha1\nkind: DevPod\nmetadata: {name: rj-root-a-name-that-is-too-long}\nspec:\n  owner: rj-root\n  running: false\n  pod: {spec: {containers: [{name: dev, image: 'ubuntu:24.04'}]}}\n")
+	// a name past the cluster's 40 characters (an admin's YAML is not held to the console's own check)
+	long := fmt.Sprintf(`{"yaml":%q}`, "apiVersion: devpod.io/v1alpha1\nkind: DevPod\nmetadata: {name: rj-root-a-name-that-is-far-too-long-for-a-devpod}\nspec:\n  owner: rj-root\n  running: false\n  pod: {spec: {containers: [{name: dev, image: 'ubuntu:24.04'}]}}\n")
 	rec := doJSON(t, s.HandleCreateDevPodForTest(), "POST", "/api/devpods", nil, root, long)
-	if msg := message(rec); rec.Code != http.StatusBadRequest || !strings.Contains(msg, "create rejected: ") || !strings.Contains(msg, "at most 22 characters") {
+	if msg := message(rec); rec.Code != http.StatusBadRequest || !strings.Contains(msg, "create rejected: ") || !strings.Contains(msg, "at most 40 characters") {
 		t.Fatalf("create: %d %q", rec.Code, msg)
 	} else if strings.Contains(msg, `"object"`) || strings.Contains(msg, "<nil>") {
 		t.Fatalf("the reason carries the API server's packaging: %q", msg)
@@ -398,4 +399,33 @@ func TestCreateRejectsTemplateRef(t *testing.T) {
 	t.Cleanup(srv.Close)
 	apiCall(t, srv, "POST", "/api/devpods", alice, jsonBody(map[string]any{"name": "x", "image": "i", "cpu": "1", "memory": "1Gi", "templateRef": "t"}), http.StatusBadRequest)
 	apiCall(t, srv, "GET", "/api/templates", alice, "", http.StatusNotFound)
+}
+
+// A DevPod's name may be 40 characters: one that long is created, and
+// what the controller derives from its name is made too.
+func TestDevPodNameOfFortyCharacters(t *testing.T) {
+	setupSuite(t)
+	ctx := context.Background()
+	name := "nl-alice-" + strings.Repeat("a", 31) // 40
+	dp := &devpodv1alpha1.DevPod{ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: "devpods"}, Spec: devpodv1alpha1.DevPodSpec{Owner: "nl-alice", Running: true,
+		Pod: &devpodv1alpha1.PodWorkloadSpec{Spec: corev1.PodSpec{Containers: []corev1.Container{{Name: "dev", Image: "ubuntu:24.04"}}}}}}
+	if err := k8sClient.Create(ctx, dp); err != nil {
+		t.Fatalf("a name of %d characters: %v", len(name), err)
+	}
+	t.Cleanup(func() { _ = k8sClient.Delete(ctx, dp) })
+	longer := dp.DeepCopy()
+	longer.ObjectMeta = metav1.ObjectMeta{Name: name + "b", Namespace: "devpods"}
+	if err := k8sClient.Create(ctx, longer); err == nil || !strings.Contains(err.Error(), "at most 40 characters") {
+		_ = k8sClient.Delete(ctx, longer)
+		t.Fatalf("a name of 41 characters: %v", err)
+	}
+	if got := webui.MaxDevPodNameLen; got != 40 {
+		t.Fatalf("the console's limit: %d", got)
+	}
+	// what is named after it stays a valid name
+	for _, derived := range []string{render.PodName(dp), render.ServiceName(dp), render.HostKeySecretName(dp), render.HomePVCName(dp)} {
+		if len(derived) > 63 {
+			t.Fatalf("%q is %d characters", derived, len(derived))
+		}
+	}
 }

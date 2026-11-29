@@ -214,7 +214,7 @@ func TestConfigLaunch(t *testing.T) {
 		if len(items) != 1 || items[0].Code != "BAD_NAME" {
 			t.Fatalf("items %+v", items)
 		}
-		items = launch("plain", bob, map[string]any{"vars": vars("NAME", strings.Repeat("a", 30))}, http.StatusUnprocessableEntity)
+		items = launch("plain", bob, map[string]any{"vars": vars("NAME", strings.Repeat("a", 50))}, http.StatusUnprocessableEntity)
 		if len(items) != 1 || items[0].Code != "BAD_NAME" {
 			t.Fatalf("long name %+v", items)
 		}

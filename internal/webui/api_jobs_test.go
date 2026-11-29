@@ -142,7 +142,7 @@ func TestJobSubmitRefusals(t *testing.T) {
 		t.Errorf("persistence: %d %+v", code, v)
 	}
 	// a name too long for its ranks
-	long := "jr-" + strings.Repeat("x", 17)
+	long := "jr-" + strings.Repeat("x", 35)
 	ld := &devpodv1alpha1.DevPod{ObjectMeta: metav1.ObjectMeta{Name: long + "-d", Namespace: "devpods"}, Spec: devpodv1alpha1.DevPodSpec{Owner: long,
 		Pod: &devpodv1alpha1.PodWorkloadSpec{Spec: corev1.PodSpec{Containers: []corev1.Container{{Name: "dev", Image: "x"}}}}}}
 	if err := k8sClient.Create(ctx, ld); err != nil {
