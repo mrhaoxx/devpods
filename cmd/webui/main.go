@@ -291,7 +291,10 @@ func main() {
 	if srv.GatewayLinks, err = clf.gatewayLinks(ctx, mgr.GetAPIReader()); err != nil {
 		fatal(err)
 	}
-	if srv.Clusters != nil { // the gateways of several clusters hand the CLI to the console
+	// the CLI run in the console: for the gateways of several clusters,
+	// which hand it over — and for dp, a DevPod's own command line (it
+	// comes with the telemetry's credential), in a console of one cluster too
+	if srv.Clusters != nil || tf.enabled() {
 		if srv.CLI, srv.CLILoopbackKey, err = consoleCLI(listen); err != nil {
 			fatal(err)
 		}
