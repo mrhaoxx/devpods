@@ -205,7 +205,7 @@ func (s *Server) deleteRanks(ctx context.Context, cc *clusters.ClusterClients, j
 			all = false // its cluster away: deleted by a round once it is back
 			continue
 		}
-		dp := &devpodv1alpha1.DevPod{ObjectMeta: metav1.ObjectMeta{Name: rankName(j.Spec.Owner, j.Name, r), Namespace: s.NS}}
+		dp := &devpodv1alpha1.DevPod{ObjectMeta: metav1.ObjectMeta{Name: rankNameOf(j, r), Namespace: s.NS}}
 		if err := rcc.Client.Delete(rctx, dp); err != nil && !apierrors.IsNotFound(err) {
 			slog.Warn("queue_delete_rank", "job", j.Name, "devpod", dp.Name, "err", err)
 			all = false
@@ -455,9 +455,13 @@ func (s *Server) queueViewFor(ctx context.Context, cc *clusters.ClusterClients, 
 	var running []qRun
 	for _, j := range active {
 		var ms []string
+		var each []amount // a job of roles: each rank's own ask
 		for _, r := range j.Status.Ranks {
 			if r.Node != "" && rankCluster(j, r.Rank) == cluster { // a job spanning clusters: its ranks here
 				ms = append(ms, r.Node)
+				if j.Spec.HasRoles() {
+					each = append(each, rankAsk(j, r.Rank))
+				}
 			}
 		}
 		since := now
@@ -467,7 +471,7 @@ func (s *Server) queueViewFor(ctx context.Context, cc *clusters.ClusterClients, 
 		case j.Status.AttemptAt != nil:
 			since = j.Status.AttemptAt.Time
 		}
-		running = append(running, qRun{Key: j.Name, Job: j, Machines: ms, Ask: jobAsk(j), Until: since.Add(j.Spec.TimeLimit.Duration),
+		running = append(running, qRun{Key: j.Name, Job: j, Machines: ms, Ask: jobAsk(j), PerRank: each, Until: since.Add(j.Spec.TimeLimit.Duration),
 			Preemptible: j.Spec.Preemptible, Priority: j.Spec.Priority, Started: since})
 	}
 	// the access rules: each owner's read once, each job's judged per
@@ -479,6 +483,9 @@ func (s *Server) queueViewFor(ctx context.Context, cc *clusters.ClusterClients, 
 	// spec fits that its owner may use without a reservation
 	mayRun := func(e qEntry, machine string) bool {
 		key := e.Key + "/" + machine
+		if e.Role != nil {
+			key = e.Key + "/" + e.Role.Name + "/" + machine
+		}
 		if v, seen := allowed[key]; seen {
 			return v
 		}
@@ -495,9 +502,13 @@ func (s *Server) queueViewFor(ctx context.Context, cc *clusters.ClusterClients, 
 		switch {
 		case n == nil || oa == nil:
 		case e.Job != nil:
-			if j := e.Job; n.Labels[devpodv1alpha1.ReservableNodeLabel] == "true" && machineFits(j, n) {
+			if j := e.Job; n.Labels[devpodv1alpha1.ReservableNodeLabel] == "true" && machineFitsRole(j, e.Role, n) {
+				tmpl := &j.Spec.Template.Spec
+				if e.Role != nil {
+					tmpl = &e.Role.Template.Spec
+				}
 				d, admin := oa.decide(cluster, access.Node{Name: n.Name, Labels: n.Labels})
-				ok = admin || (d.Allow && d.Admits(access.NeedsOf(&j.Spec.Template.Spec)) == nil)
+				ok = admin || (d.Allow && d.Admits(access.NeedsOf(tmpl)) == nil)
 			}
 		case e.DevPod != nil && e.DevPod.Spec.Pod != nil:
 			if spec := &e.DevPod.Spec.Pod.Spec; podFits(spec, n) {
@@ -739,7 +750,7 @@ func ranksMachines(ranks []devpodv1alpha1.JobRank) []string {
 // keptBesideReservations: st's ranks still have room on each of their
 // machines beside the reservations as they are now (fresh) and runs.
 func keptBesideReservations(v queueView, st qStart, fresh []devpodv1alpha1.NodeReservation, cluster string, runs []qRun) bool {
-	ask, limit := st.Entry.Ask, st.Entry.Limit
+	limit := st.Entry.Limit
 	distinct := slices.Clone(st.Machines)
 	slices.Sort(distinct)
 	for _, name := range slices.Compact(distinct) {
@@ -755,7 +766,7 @@ func keptBesideReservations(v queueView, st qStart, fresh []devpodv1alpha1.NodeR
 			}
 		}
 		// all of its ranks there
-		if !ask.times(count(st.Machines, name)).fits(freeFor(m, runs, v.Now, limit)) {
+		if !st.Entry.useOn(st.Machines, name).fits(freeFor(m, runs, v.Now, limit)) {
 			return false
 		}
 	}

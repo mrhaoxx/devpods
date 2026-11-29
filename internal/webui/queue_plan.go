@@ -61,13 +61,53 @@ type qEntry struct {
 	NoVictims   bool   // nobody is stopped for it (a job whose ranks once did not all start)
 	Only        string // the one machine it may have ("": any)
 	Avoid       string // a machine it is not given now ("": none)
+	// Parts: a job of roles — its roles, each so many ranks of its own
+	// ask, placed together or not at all. Ask and Tasks are then a summary
+	// (the largest ask, all the ranks) for what looks ahead.
+	Parts []qPart
+	// Role: one part of a job of roles being placed (choose): its role.
+	Role *devpodv1alpha1.JobRole
+}
+
+// qPart: one role of a job of roles as the line has it.
+type qPart struct {
+	Role  *devpodv1alpha1.JobRole
+	Ask   amount
+	Tasks int32
+}
+
+// perRank: each rank's ask, by rank (nil: all the same, Ask).
+func (e qEntry) perRank() []amount {
+	if len(e.Parts) == 0 {
+		return nil
+	}
+	var out []amount
+	for _, p := range e.Parts {
+		for i := int32(0); i < p.Tasks; i++ {
+			out = append(out, p.Ask)
+		}
+	}
+	return out
+}
+
+// useOn: what e's ranks, placed on machines (by rank), take of machine m.
+func (e qEntry) useOn(machines []string, m string) amount {
+	return qRun{Machines: machines, Ask: e.Ask, PerRank: e.perRank()}.on(m)
 }
 
 // jobEntry: job j as an entry of the line.
 func jobEntry(j *devpodv1alpha1.Job) qEntry {
-	return qEntry{Key: j.Name, Job: j, Owner: j.Spec.Owner, Priority: j.Spec.Priority, Since: j.CreationTimestamp.Time,
+	e := qEntry{Key: j.Name, Job: j, Owner: j.Spec.Owner, Priority: j.Spec.Priority, Since: j.CreationTimestamp.Time,
 		Nodes: j.Spec.Nodes, PerMachine: j.Spec.PerMachine(), Tasks: j.Spec.Ranks(),
 		Ask: jobAsk(j), Limit: j.Spec.TimeLimit.Duration, Preemptible: j.Spec.Preemptible, NoVictims: j.Status.GangTimeouts > 0}
+	for i := range j.Spec.Roles {
+		r := &j.Spec.Roles[i]
+		e.Parts = append(e.Parts, qPart{Role: r, Ask: amount{GPU: int64(r.GPUs), CPU: r.CPUs.MilliValue()}, Tasks: r.Replicas})
+	}
+	if len(e.Parts) > 0 {
+		e.Nodes, e.PerMachine = 0, 0 // packed: each role's ranks on as few machines as fit
+	}
+	return e
 }
 
 // ranks: how many ranks e has.
@@ -116,13 +156,64 @@ func count(ms []string, m string) int64 {
 	return n
 }
 
+// on: what the run takes of machine m.
+func (r qRun) on(m string) amount {
+	if len(r.PerRank) == 0 {
+		return r.Ask.times(count(r.Machines, m))
+	}
+	var a amount
+	for i, x := range r.Machines {
+		if x == m && i < len(r.PerRank) {
+			a = a.add(r.PerRank[i])
+		}
+	}
+	return a
+}
+
+// chooseParts is choose for a job of roles: each role's ranks placed in
+// turn — the role asking most cards first — beside the runs and the roles
+// placed before it; all of them, or none (nil). The machines come by rank.
+func (v queueView) chooseParts(e qEntry, runs []qRun, at time.Time, exclude []string) []string {
+	order := make([]int, len(e.Parts))
+	for i := range order {
+		order[i] = i
+	}
+	sort.SliceStable(order, func(a, b int) bool {
+		pa, pb := e.Parts[order[a]].Ask, e.Parts[order[b]].Ask
+		if pa.GPU != pb.GPU {
+			return pa.GPU > pb.GPU
+		}
+		return pa.CPU > pb.CPU
+	})
+	placed := slices.Clone(runs)
+	got := make([][]string, len(e.Parts))
+	for _, i := range order {
+		p := e.Parts[i]
+		sub := e
+		sub.Parts, sub.Role, sub.Ask, sub.Tasks, sub.Nodes, sub.PerMachine = nil, p.Role, p.Ask, p.Tasks, 0, 0
+		ms := v.choose(sub, placed, at, exclude)
+		if ms == nil {
+			return nil
+		}
+		got[i] = ms
+		placed = append(placed, qRun{Key: e.Key, Machines: ms, Ask: p.Ask, Until: at.Add(v.window(e)), Started: at})
+	}
+	var out []string
+	for _, ms := range got {
+		out = append(out, ms...)
+	}
+	return out
+}
+
 // qRun: a job running (or starting) — where, how much on each machine,
 // until when at most.
 type qRun struct {
-	Key         string              // as its entry's
-	Job         *devpodv1alpha1.Job // nil: a DevPod started by this plan
-	Machines    []string            // each rank's (a machine again for each more rank on it)
-	Ask         amount
+	Key      string              // as its entry's
+	Job      *devpodv1alpha1.Job // nil: a DevPod started by this plan
+	Machines []string            // each rank's (a machine again for each more rank on it)
+	Ask      amount
+	// PerRank: a job of roles — each rank's own ask, as Machines (nil: Ask)
+	PerRank     []amount
 	Until       time.Time
 	Preemptible bool
 	Priority    int32
@@ -239,7 +330,7 @@ func freeFor(m qMachine, running []qRun, from time.Time, d time.Duration) amount
 	free := m.Cap.sub(peakIn(m.Rs, m.Cap, from, from.Add(d))).sub(m.Interactive)
 	for _, r := range running {
 		if r.Until.After(from) {
-			free = free.sub(r.Ask.times(count(r.Machines, m.Name)))
+			free = free.sub(r.on(m.Name))
 		}
 	}
 	return free
@@ -284,7 +375,7 @@ func planQueue(v queueView) queuePlan {
 		plan.Starts = append(plan.Starts, st)
 		e.At = machines
 		planned = append(planned, e)
-		runs = append(runs, qRun{Key: e.Key, Job: e.Job, Machines: machines, Ask: e.Ask, Until: e.until(v.Now),
+		runs = append(runs, qRun{Key: e.Key, Job: e.Job, Machines: machines, Ask: e.Ask, PerRank: e.perRank(), Until: e.until(v.Now),
 			Preemptible: e.Preemptible, Priority: e.Priority, Started: v.Now})
 	}
 	var held []string // machines kept for entries ahead held to one machine
@@ -426,6 +517,9 @@ func planQueue(v queueView) queuePlan {
 // PerMachine on one. A machine's ranks are in a row; nil: they do not all
 // fit.
 func (v queueView) choose(e qEntry, runs []qRun, at time.Time, exclude []string) []string {
+	if len(e.Parts) > 0 {
+		return v.chooseParts(e, runs, at, exclude)
+	}
 	type cand struct {
 		name string
 		n    int64 // ranks it takes
@@ -585,7 +679,7 @@ func (v queueView) victimsFor(j qEntry, runs []qRun) ([]qRun, []string) {
 		for _, c := range cands {
 			vs = append(vs, c)
 			prio += int64(c.Priority)
-			if f = f.add(c.Ask.times(count(c.Machines, m.Name))); slots(f, ask) >= want {
+			if f = f.add(c.on(m.Name)); slots(f, ask) >= want {
 				opts = append(opts, option{m.Name, slices.Clone(vs), prio, want})
 				break
 			}
@@ -676,7 +770,7 @@ func (v queueView) victimSteps(j qEntry, m qMachine, runs []qRun, limit int64) [
 		}
 		vs = append(vs, c)
 		prio += int64(c.Priority)
-		f = f.add(c.Ask.times(count(c.Machines, m.Name)))
+		f = f.add(c.on(m.Name))
 		if n := min(slots(f, j.Ask), limit); n > steps[len(steps)-1].ranks {
 			steps = append(steps, victimStep{victims: slices.Clone(vs), ranks: n, prio: prio})
 		}
@@ -900,6 +994,17 @@ func (v queueView) nearest(e qEntry, runs []qRun) []string {
 // aside) — fixed, enough that take its share; packed, room for all its
 // ranks between them.
 func (v queueView) everPossible(e qEntry) bool {
+	// a job of roles: each role's ranks by themselves (the machines empty)
+	if len(e.Parts) > 0 {
+		for _, p := range e.Parts {
+			sub := e
+			sub.Parts, sub.Role, sub.Ask, sub.Tasks, sub.Nodes, sub.PerMachine = nil, p.Role, p.Ask, p.Tasks, 0, 0
+			if !v.everPossible(sub) {
+				return false
+			}
+		}
+		return true
+	}
 	per := e.perMachine()
 	var machines, ranks int64
 	for _, m := range v.Machines {

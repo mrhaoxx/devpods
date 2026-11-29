@@ -68,6 +68,17 @@ type JobRequest struct {
 	// on a terminal); they wait for the attach to start (job_attach.go)
 	Attach string `json:"attach"`
 	DryRun bool   `json:"dryRun"`
+	// YAML: a job of roles — DevPod manifests, one document a role
+	// (metadata.name: its name; devpod.io/replicas, devpod.io/master), in
+	// place of from; the sizes are the YAML's.
+	YAML string `json:"yaml"`
+	// RoleCommands: a role's command, in place of its YAML's (command is
+	// the master role's).
+	RoleCommands map[string]string `json:"roleCommands"`
+
+	// a job of roles' common part: the template it is judged with
+	tmpl  *devpodv1alpha1.PodWorkloadSpec
+	shell string
 }
 
 // JobPrivileges: what of the host a job's ranks ask, over their source's.
@@ -119,6 +130,20 @@ type jobView struct {
 	Args          []string                  `json:"args,omitempty"`
 	Workdir       string                    `json:"workdir,omitempty"`
 	Source        *devpodv1alpha1.JobSource `json:"source,omitempty"`
+	// Roles: of a job of roles, each role (its command for those who may
+	// see the job's own).
+	Roles []jobRoleView `json:"roles,omitempty"`
+}
+
+// jobRoleView: a role of a job as the API shows it.
+type jobRoleView struct {
+	Name     string  `json:"name"`
+	Replicas int32   `json:"replicas"`
+	Master   bool    `json:"master,omitempty"`
+	Image    string  `json:"image,omitempty"`
+	GPUs     int32   `json:"gpus,omitempty"`
+	CPUs     float64 `json:"cpus"`
+	Command  string  `json:"command,omitempty"`
 }
 
 func timeOf(t *metav1.Time) *time.Time {
@@ -142,6 +167,19 @@ func viewOfJob(j *devpodv1alpha1.Job, me string, admin bool) jobView {
 		v.Phase = devpodv1alpha1.JobQueued
 	}
 	v.CanManage = v.Mine || admin
+	for i := range j.Spec.Roles {
+		r := &j.Spec.Roles[i]
+		rv := jobRoleView{Name: r.Name, Replicas: r.Replicas, Master: r.Master, GPUs: r.GPUs, CPUs: float64(r.CPUs.MilliValue()) / 1000}
+		if cs := r.Template.Spec.Containers; len(cs) > 0 {
+			rv.Image = cs[0].Image
+			if v.CanManage {
+				if rv.Command = r.Command; rv.Command == "" {
+					rv.Command = strings.Join(append(append([]string{}, cs[0].Command...), cs[0].Args...), " ")
+				}
+			}
+		}
+		v.Roles = append(v.Roles, rv)
+	}
 	if v.CanManage {
 		v.Command, v.Args, v.Workdir = j.Spec.Command, j.Spec.Args, j.Spec.Workdir
 		src := j.Spec.Source
@@ -469,6 +507,19 @@ func (s *Server) workdirWarnings(ctx context.Context, job *devpodv1alpha1.Job) [
 
 // buildJob checks a request and makes the job it asks for (not yet kept).
 func (s *Server) buildJob(ctx context.Context, sess Session, req JobRequest) (*devpodv1alpha1.Job, *serverErr) {
+	if req.tmpl == nil {
+		// several documents (a config of roles, or YAML given): a job of roles
+		docs, apiErr := s.rolesDocs(ctx, sess, req)
+		if apiErr != nil {
+			return nil, apiErr
+		}
+		if docs != nil {
+			return s.buildRolesJob(ctx, sess, req, docs)
+		}
+		if len(req.RoleCommands) > 0 {
+			return nil, badRequest("roleCommands are for a job of roles (a config of several documents, or yaml)")
+		}
+	}
 	title, err := validTitle(req.Title)
 	if err != nil {
 		return nil, badRequest("%s", err.Error())
@@ -547,9 +598,15 @@ func (s *Server) buildJob(ctx context.Context, sess Session, req JobRequest) (*d
 			return nil, &serverErr{http.StatusForbidden, "PRIORITY_TOO_HIGH", fmt.Sprintf("you may give at most priority %d here", priorityCap), map[string]any{"max": priorityCap}}
 		}
 	}
-	tmpl, shell, apiErr := s.resolveTemplate(ctx, sess, req.From)
-	if apiErr != nil {
-		return nil, apiErr
+	var tmpl devpodv1alpha1.PodWorkloadSpec
+	var shell string
+	if req.tmpl != nil {
+		tmpl, shell = *req.tmpl.DeepCopy(), req.shell
+	} else {
+		var apiErr *serverErr
+		if tmpl, shell, apiErr = s.resolveTemplate(ctx, sess, req.From); apiErr != nil {
+			return nil, apiErr
+		}
 	}
 	applyPrivileges(&tmpl.Spec, req.Privileges)
 	if req.AllowCrossCluster && !tmpl.Spec.HostNetwork {

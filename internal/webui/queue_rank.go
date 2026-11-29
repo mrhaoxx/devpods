@@ -16,6 +16,7 @@ import (
 
 	devpodv1alpha1 "github.com/mrhaoxx/devpod/api/v1alpha1"
 	"github.com/mrhaoxx/devpod/internal/gpures"
+	"github.com/mrhaoxx/devpod/internal/roles"
 )
 
 // A job runs as one DevPod per rank (stage 2's job ranks): its owner's,
@@ -55,13 +56,71 @@ func attemptOf(d *devpodv1alpha1.DevPod) int32 {
 // owner and its rank all j's. Anything else naming j is not.
 func isRankOf(d *devpodv1alpha1.DevPod, j *devpodv1alpha1.Job) bool {
 	return d.Spec.Job != nil && d.Spec.Job.Name == j.Name && d.Spec.Job.Rank >= 0 && d.Spec.Job.Rank < j.Spec.Ranks() &&
-		d.Spec.Owner == j.Spec.Owner && d.Name == rankName(j.Spec.Owner, j.Name, d.Spec.Job.Rank)
+		d.Spec.Owner == j.Spec.Owner && d.Name == rankNameOf(j, d.Spec.Job.Rank)
 }
 
 // rankShaped: d is named as the rank its spec.job says, of its owner —
 // what a rank made by the queue always is (whose job it is aside).
 func rankShaped(d *devpodv1alpha1.DevPod) bool {
-	return d.Spec.Job != nil && d.Name == rankName(d.Spec.Owner, d.Spec.Job.Name, d.Spec.Job.Rank)
+	if d.Spec.Job == nil {
+		return false
+	}
+	if d.Name == rankName(d.Spec.Owner, d.Spec.Job.Name, d.Spec.Job.Rank) {
+		return true
+	}
+	// a rank of a job of roles: <owner>-<job>-<role>-<i>, its role on it
+	role, i := d.Labels[jobRoleLabel], d.Annotations[jobRoleIndexAnnotation]
+	return role != "" && d.Name == d.Spec.Owner+"-"+d.Spec.Job.Name+"-"+role+"-"+i
+}
+
+const (
+	// on a rank of a job of roles: its role, and its number in it
+	jobRoleLabel           = "devpod.io/job-role"
+	jobRoleIndexAnnotation = "devpod.io/job-role-index"
+)
+
+// rankNameOf: the name of job's rank — <owner>-<job>-<rank>, or, of a job
+// of roles, <owner>-<job>-<role>-<i>.
+func rankNameOf(job *devpodv1alpha1.Job, rank int32) string {
+	if role, i := job.Spec.RoleOf(rank); role != nil {
+		return job.Spec.Owner + "-" + job.Name + "-" + role.Name + "-" + itoa(i)
+	}
+	return rankName(job.Spec.Owner, job.Name, rank)
+}
+
+// rankAsk: what job's rank takes of a machine (a job of roles: its role's).
+func rankAsk(job *devpodv1alpha1.Job, rank int32) amount {
+	if role, _ := job.Spec.RoleOf(rank); role != nil {
+		return amount{GPU: int64(role.GPUs), CPU: role.CPUs.MilliValue()}
+	}
+	return jobAsk(job)
+}
+
+// masterRank: the rank the others find at MASTER_ADDR — rank 0, or, of a
+// job of roles with a master, that role's first.
+func masterRank(job *devpodv1alpha1.Job) int32 {
+	if m := job.Spec.MasterRole(); m != nil {
+		first, _ := job.Spec.RoleRanks(m.Name)
+		return first
+	}
+	return 0
+}
+
+// jobReplicas: a job of roles' ranks as replicas, each reached at
+// addrs[rank] (nil: its DevPod's name).
+func jobReplicas(job *devpodv1alpha1.Job, addrs []string) []roles.Replica {
+	rs := make([]roles.Role, len(job.Spec.Roles))
+	for i, r := range job.Spec.Roles {
+		rs[i] = roles.Role{Name: r.Name, Replicas: int(r.Replicas), Master: r.Master}
+	}
+	rank := int32(-1)
+	return roles.Replicas(rs, func(string, int, int) string {
+		rank++
+		if int(rank) < len(addrs) && addrs[rank] != "" {
+			return addrs[rank]
+		}
+		return rankNameOf(job, rank)
+	})
 }
 
 // jobPortBlock: how many ports a job has on each machine (MASTER_PORT is
@@ -127,7 +186,18 @@ func jobAsk(job *devpodv1alpha1.Job) amount {
 
 // rankDevPod: rank of job, on node, in ns, finding rank 0 at master.
 func rankDevPod(job *devpodv1alpha1.Job, rank int32, node, ns, master string) *devpodv1alpha1.DevPod {
+	return rankDevPodAt(job, rank, node, ns, master, nil)
+}
+
+// rankDevPodAt is rankDevPod for a job whose ranks are reached at addrs
+// (by rank; nil or "": a rank's DevPod's name) — what a job of roles
+// tells each replica of the others.
+func rankDevPodAt(job *devpodv1alpha1.Job, rank int32, node, ns, master string, addrs []string) *devpodv1alpha1.DevPod {
+	role, roleIndex := job.Spec.RoleOf(rank)
 	pod := job.Spec.Template.DeepCopy()
+	if role != nil {
+		pod = role.Template.DeepCopy()
+	}
 	spec := &pod.Spec
 	if spec.NodeSelector == nil {
 		spec.NodeSelector = map[string]string{}
@@ -142,18 +212,36 @@ func rankDevPod(job *devpodv1alpha1.Job, rank int32, node, ns, master string) *d
 
 	c := &spec.Containers[0]
 	script := job.Spec.Command
-	if slices.ContainsFunc(job.Spec.Env, func(e corev1.EnvVar) bool { return e.Name == submitPathEnv }) {
-		// the PATH of the shell it was submitted from, in front of the one
-		// the ranks' login shell sets
-		script = `export PATH="$` + submitPathEnv + `:$PATH"` + "\n" + script
+	if role != nil {
+		script = role.Command
 	}
-	c.Command = append([]string{jobBash, "-lc", script, jobArg0(job)}, job.Spec.Args...)
-	c.Args = nil
+	// a role with no command of the job's runs its template's own, as written
+	if role == nil || script != "" {
+		if slices.ContainsFunc(job.Spec.Env, func(e corev1.EnvVar) bool { return e.Name == submitPathEnv }) {
+			// the PATH of the shell it was submitted from, in front of the one
+			// the ranks' login shell sets
+			script = `export PATH="$` + submitPathEnv + `:$PATH"` + "\n" + script
+		}
+		c.Command = append([]string{jobBash, "-lc", script, jobArg0(job)}, job.Spec.Args...)
+		c.Args = nil
+	}
 	if job.Spec.Workdir != "" {
 		c.WorkingDir = job.Spec.Workdir
 	}
 	lo, hi := jobPortsOf(job)
-	env := append([]corev1.EnvVar{}, c.Env...)
+	var env []corev1.EnvVar
+	if role != nil {
+		// what it is told of itself and the other replicas: before its own
+		// (a $(VAR) there is filled in from what stands earlier), but for
+		// what it says itself
+		all := jobReplicas(job, addrs)
+		for _, e := range roles.Env(all, all[rank], job.Name) {
+			if !slices.ContainsFunc(c.Env, func(x corev1.EnvVar) bool { return x.Name == e.Name }) {
+				env = append(env, e)
+			}
+		}
+	}
+	env = append(env, c.Env...)
 	env = append(env, job.Spec.Env...)
 	for _, kv := range [][2]string{
 		{"RANK", itoa(rank)}, {"NODE_RANK", itoa(rank)}, {"LOCAL_RANK", "0"}, {"WORLD_SIZE", itoa(job.Spec.Ranks())},
@@ -172,12 +260,16 @@ func rankDevPod(job *devpodv1alpha1.Job, rank int32, node, ns, master string) *d
 		env = append(env, corev1.EnvVar{Name: "SUPERVISOR_ATTACH", Value: "tty"})
 	}
 	c.Env = env
-	setJobResources(c, job)
+	ask := rankAsk(job, rank)
+	setRankResources(c, ask.GPU, *resource.NewMilliQuantity(ask.CPU, resource.DecimalSI))
 
+	labels := map[string]string{jobLabel: job.Name}
+	annotations := map[string]string{attemptAnnotation: itoa(job.Status.Attempts + 1)}
+	if role != nil {
+		labels[jobRoleLabel], annotations[jobRoleIndexAnnotation] = role.Name, itoa(roleIndex)
+	}
 	return &devpodv1alpha1.DevPod{
-		ObjectMeta: metav1.ObjectMeta{Name: rankName(job.Spec.Owner, job.Name, rank), Namespace: ns,
-			Labels:      map[string]string{jobLabel: job.Name},
-			Annotations: map[string]string{attemptAnnotation: itoa(job.Status.Attempts + 1)}},
+		ObjectMeta: metav1.ObjectMeta{Name: rankNameOf(job, rank), Namespace: ns, Labels: labels, Annotations: annotations},
 		Spec: devpodv1alpha1.DevPodSpec{
 			Owner:   job.Spec.Owner,
 			Running: true,
@@ -199,6 +291,12 @@ func jobArg0(job *devpodv1alpha1.Job) string {
 // setJobResources gives c the job's cards (of the type its source had,
 // NVIDIA's by default) and cores, limits and requests alike.
 func setJobResources(c *corev1.Container, job *devpodv1alpha1.Job) {
+	setRankResources(c, int64(job.Spec.GPUsPerNode), job.Spec.CPUsPerNode)
+}
+
+// setRankResources gives c gpus cards (of the type it had, NVIDIA's by
+// default) and cpus cores, limits and requests alike.
+func setRankResources(c *corev1.Container, gpus int64, cpus resource.Quantity) {
 	if c.Resources.Limits == nil {
 		c.Resources.Limits = corev1.ResourceList{}
 	}
@@ -210,13 +308,13 @@ func setJobResources(c *corev1.Container, job *devpodv1alpha1.Job) {
 		delete(c.Resources.Limits, t.Resource)
 		delete(c.Resources.Requests, t.Resource)
 	}
-	if job.Spec.GPUsPerNode > 0 {
-		n := *resource.NewQuantity(int64(job.Spec.GPUsPerNode), resource.DecimalSI)
+	if gpus > 0 {
+		n := *resource.NewQuantity(gpus, resource.DecimalSI)
 		c.Resources.Limits[gpu], c.Resources.Requests[gpu] = n, n
 	}
-	if !job.Spec.CPUsPerNode.IsZero() {
-		c.Resources.Limits[corev1.ResourceCPU] = job.Spec.CPUsPerNode
-		c.Resources.Requests[corev1.ResourceCPU] = job.Spec.CPUsPerNode
+	if !cpus.IsZero() {
+		c.Resources.Limits[corev1.ResourceCPU] = cpus
+		c.Resources.Requests[corev1.ResourceCPU] = cpus
 	}
 }
 
@@ -271,15 +369,28 @@ func jobGPUKind(job *devpodv1alpha1.Job) corev1.ResourceName {
 // cordoned, its source's placement admits it, its taints are tolerated
 // (taintsTolerated), and it has the job's kind of card, enough of them.
 func machineFits(job *devpodv1alpha1.Job, n *corev1.Node) bool {
-	if n.Spec.Unschedulable || !placementAdmits(&job.Spec.Template.Spec, n) {
+	return machineFitsRole(job, nil, n)
+}
+
+// machineFitsRole is machineFits for the ranks of one role of job (nil:
+// the job's own template and cards).
+func machineFitsRole(job *devpodv1alpha1.Job, role *devpodv1alpha1.JobRole, n *corev1.Node) bool {
+	tmpl, gpus, kind := &job.Spec.Template.Spec, int64(job.Spec.GPUsPerNode), jobGPUKind(job)
+	if role != nil {
+		tmpl, gpus = &role.Template.Spec, int64(role.GPUs)
+		if len(tmpl.Containers) > 0 {
+			kind = gpuKindOf(&tmpl.Containers[0])
+		}
+	}
+	if n.Spec.Unschedulable || !placementAdmits(tmpl, n) {
 		return false
 	}
-	if !taintsTolerated(&job.Spec.Template.Spec, job.Spec.GPUsPerNode > 0, n) {
+	if !taintsTolerated(tmpl, gpus > 0, n) {
 		return false
 	}
-	if job.Spec.GPUsPerNode > 0 {
-		q := n.Status.Allocatable[jobGPUKind(job)]
-		if q.Value() < int64(job.Spec.GPUsPerNode) {
+	if gpus > 0 {
+		q := n.Status.Allocatable[kind]
+		if q.Value() < gpus {
 			return false
 		}
 	}

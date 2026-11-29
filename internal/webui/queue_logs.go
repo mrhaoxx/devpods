@@ -69,7 +69,7 @@ func (s *Server) keepAndStop(ctx context.Context, cc *clusters.ClusterClients, j
 				}
 				done := make(chan opened, 1)
 				go func() {
-					rc, err := podLogs(octx, rankCluster(j, r), s.NS, rankName(j.Spec.Owner, j.Name, r), rankContainer(j), true)
+					rc, err := podLogs(octx, rankCluster(j, r), s.NS, rankNameOf(j, r), rankContainer(j), true)
 					done <- opened{rc, err}
 				}()
 				select {
@@ -154,7 +154,7 @@ func (s *Server) handleJobLogs(w http.ResponseWriter, r *http.Request) {
 		if n, err := strconv.ParseInt(q.Get("tailLines"), 10, 64); err == nil && n > 0 && grep == "" {
 			ctx = WithTailLines(ctx, n)
 		}
-		rc, err := s.PodLogs(ctx, rankCluster(j, int32(rank)), s.NS, rankName(j.Spec.Owner, j.Name, int32(rank)), rankContainer(j), follow)
+		rc, err := s.PodLogs(ctx, rankCluster(j, int32(rank)), s.NS, rankNameOf(j, int32(rank)), rankContainer(j), follow)
 		if err == nil {
 			defer func() { _ = rc.Close() }()
 			if grep != "" {
@@ -332,7 +332,7 @@ func (s *Server) followRanks(w http.ResponseWriter, r *http.Request, j *devpodv1
 	var mu sync.Mutex
 	var wg sync.WaitGroup
 	for rank := int32(0); rank < j.Spec.Ranks(); rank++ {
-		rc, err := s.PodLogs(ctx, rankCluster(j, rank), s.NS, rankName(j.Spec.Owner, j.Name, rank), rankContainer(j), true)
+		rc, err := s.PodLogs(ctx, rankCluster(j, rank), s.NS, rankNameOf(j, rank), rankContainer(j), true)
 		if err != nil {
 			continue // not there (yet, or any more)
 		}

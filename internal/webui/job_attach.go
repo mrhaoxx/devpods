@@ -96,7 +96,7 @@ func (s *Server) attachRank(w http.ResponseWriter, r *http.Request, j *devpodv1a
 		http.Error(w, "the job's cluster is away", http.StatusServiceUnavailable)
 		return
 	}
-	name := rankName(j.Spec.Owner, j.Name, int32(rank))
+	name := rankNameOf(j, int32(rank))
 	var dp devpodv1alpha1.DevPod
 	var pod corev1.Pod
 	container := rankContainer(j)

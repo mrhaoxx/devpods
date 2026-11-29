@@ -408,3 +408,30 @@ func TestListJobsIncludesQueuedDevPods(t *testing.T) {
 		t.Fatalf("bob's: %+v", theirs)
 	}
 }
+
+// jobRolesV: a job of roles as the API answers it (status: the answer's).
+type jobRolesV struct {
+	jobV
+	Tasks int32
+	Roles []struct {
+		Name, Image, Command string
+		Replicas, GPUs       int32
+		CPUs                 float64
+		Master               bool
+	}
+	status int
+}
+
+// submitRoles posts a job; want 0: any answer, its status in the result.
+func submitRoles(t *testing.T, p *placeRig, c *http.Cookie, body map[string]any, want int) jobRolesV {
+	t.Helper()
+	b, _ := json.Marshal(body)
+	rec := doJSON(t, p.s.HandleSubmitJobForTest(), "POST", "/api/jobs", nil, c, string(b))
+	var v jobRolesV
+	_ = json.Unmarshal(rec.Body.Bytes(), &v)
+	v.status = rec.Code
+	if want != 0 && rec.Code != want {
+		t.Fatalf("submit: %d %s", rec.Code, rec.Body)
+	}
+	return v
+}

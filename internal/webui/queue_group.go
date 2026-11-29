@@ -559,7 +559,7 @@ func (s *Server) queueGroup(ctx context.Context, group []string, jobsOf, endedOf
 				}
 			}
 		}
-		runs = append(runs, qRun{Key: st.Entry.Key, Job: j, Machines: st.Machines, Ask: st.Entry.Ask, Until: now.Add(st.Entry.Limit),
+		runs = append(runs, qRun{Key: st.Entry.Key, Job: j, Machines: st.Machines, Ask: st.Entry.Ask, PerRank: st.Entry.perRank(), Until: now.Add(st.Entry.Limit),
 			Preemptible: st.Entry.Preemptible, Priority: st.Entry.Priority, Started: now})
 	}
 	// where each waiting DevPod stands, written only when it changed (on
@@ -652,10 +652,23 @@ func (s *Server) startJobAt(ctx context.Context, j *devpodv1alpha1.Job, places [
 	}
 	// a port block no job on these machines has
 	j.Status.PortBase = pickPorts(j, keys, ports)
-	rank0 := rankName(j.Spec.Owner, j.Name, 0)
 	// a job across clusters is on the host network (its submission says
-	// so): every rank finds rank 0 at its machine's address
-	master := masterAddr(j, rank0, s.NS, j.Spec.Template.Spec.HostNetwork, internalIP(places[0].obj))
+	// so): every rank finds rank 0 at its machine's address. (A job of
+	// roles: the master role's first replica.)
+	lead := masterRank(j)
+	if int(lead) >= len(places) {
+		lead = 0
+	}
+	hostNet := j.Spec.Template.Spec.HostNetwork
+	master := masterAddr(j, rankNameOf(j, lead), s.NS, hostNet, internalIP(places[lead].obj))
+	// a job of roles tells each replica where the others are: by name, or
+	// (the host's network) each at its machine's address
+	var addrs []string
+	if j.Spec.HasRoles() && hostNet {
+		for _, pl := range places {
+			addrs = append(addrs, internalIP(pl.obj))
+		}
+	}
 	ranks := make([]devpodv1alpha1.JobRank, 0, len(places))
 	type madeAt struct {
 		dp *devpodv1alpha1.DevPod
@@ -687,8 +700,9 @@ func (s *Server) startJobAt(ctx context.Context, j *devpodv1alpha1.Job, places [
 		}
 	}
 	for r, pl := range places {
-		dp := rankDevPod(j, int32(r), pl.node, s.NS, master)
+		dp := rankDevPodAt(j, int32(r), pl.node, s.NS, master, addrs)
 		c := &dp.Spec.Pod.Spec.Containers[0]
+		cores := rankAsk(j, int32(r)).CPU // a job of roles: its role's
 		c.Env = append(c.Env, corev1.EnvVar{Name: "DEVPOD_LOCAL_TASK", Value: strconv.Itoa(local[r])},
 			corev1.EnvVar{Name: "DEVPOD_TASKS_HERE", Value: strconv.Itoa(here[pl.key])})
 		if req := request[pl.key]; req < cores && c.Resources.Requests != nil {
@@ -730,6 +744,9 @@ func (s *Server) startJobAt(ctx context.Context, j *devpodv1alpha1.Job, places [
 			made = append(made, madeAt{dp, pl})
 		}
 		rk := devpodv1alpha1.JobRank{Rank: int32(r), Node: node, DevPod: dp.Name}
+		if role, i := j.Spec.RoleOf(int32(r)); role != nil {
+			rk.Role, rk.RoleIndex = role.Name, i
+		}
 		if spans {
 			rk.Cluster = pl.cluster
 		}
