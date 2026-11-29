@@ -184,6 +184,65 @@ ssh alice+devpod@gateway stop $(ssh alice+devpod@gateway list --json | jq -r '.i
 
 An agent needs only an SSH key registered for its user: give it `ssh alice+devpod@gateway help` and `--json`. For finer-grained rights than "everything this user may do", use an API token with the REST API instead.
 
+## From a CI pipeline (dp with a token)
+
+Outside a DevPod — a CI runner, a script on a laptop — the same commands run
+through `dp` with a personal access token instead of an SSH key:
+
+```sh
+# the dp that matches the console (linux/amd64, linux/arm64, darwin/arm64, darwin/amd64)
+curl -fsSL "$DEVPOD_URL/dp/download/linux/amd64" -o dp && chmod +x dp
+export DEVPOD_URL=https://devpod.example.com   # the console
+export DEVPOD_TOKEN=dpt_…                       # 设置 → 访问令牌
+./dp whoami
+./dp job submit -f job.yaml -t 2h               # waits; its output here; exit code = the job's
+```
+
+- The token decides what can be done: every call a command makes is held to
+  its scopes. Submitting and following a job needs `jobs:write` and
+  `jobs:read`; starting a DevPod `devpods:power`; launching from a config
+  `configs:read` and `devpods:create`. A token limited to some DevPods cannot
+  submit jobs.
+- There is no "this DevPod": say what a job is made from (`--from-config`,
+  `--from-devpod`, or `-f job.yaml` for a job of roles), and its working
+  directory (`--workdir`) if it needs one.
+- Nothing of the runner's environment goes with a job (it holds the
+  pipeline's secrets): give what the job needs with `--env K=V`.
+- Waiting (no `-d`), the step ends when the job does, with its exit code; a
+  step cancelled (the runner kills `dp`) cancels the job. `-d` returns once it
+  is submitted; `--json` gives the API's answer.
+- `-f -` and `--script -` read standard input.
+- Not here: attaching to ranks (`srun --pty`), `job wait --port` (tried from
+  inside the cluster).
+
+GitHub Actions:
+
+```yaml
+- name: train
+  env:
+    DEVPOD_URL: https://devpod.example.com
+    DEVPOD_TOKEN: ${{ secrets.DEVPOD_TOKEN }}
+  run: |
+    curl -fsSL "$DEVPOD_URL/dp/download/linux/amd64" -o dp && chmod +x dp
+    ./dp job submit -f job.yaml --title "ci-${GITHUB_SHA::7}" -t 4h -- python train.py --rev "$GITHUB_SHA"
+```
+
+GitLab CI:
+
+```yaml
+train:
+  image: alpine:3.20
+  variables: {DEVPOD_URL: https://devpod.example.com}   # DEVPOD_TOKEN: a masked CI/CD variable
+  script:
+    - apk add --no-cache curl
+    - curl -fsSL "$DEVPOD_URL/dp/download/linux/amd64" -o dp && chmod +x dp
+    - ./dp job submit --from-config alice-train -N 2 --gpus 8 -t 12h -- torchrun train.py
+```
+
+The same is open to any HTTP client: `POST /api/cli` with
+`Authorization: Bearer dpt_…` and `{"argv": [...]}` answers newline-delimited
+JSON frames `{"o": …}`, `{"e": …}`, `{"x": <exit code>}`.
+
 ## What a CLI connection is not
 
 It only runs commands. Port forwarding, SFTP / scp, agent forwarding and X11 are refused, and it does not put you inside a DevPod: use the command `ssh <name>` prints for that.
