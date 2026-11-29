@@ -25,6 +25,7 @@ import (
 	"sync/atomic"
 	"syscall"
 
+	"github.com/mrhaoxx/devpod/internal/dpclient"
 	"github.com/mrhaoxx/devpod/internal/telemetry/config"
 )
 
@@ -63,9 +64,9 @@ func main() {
 	if strings.TrimPrefix(filepath.Base(os.Args[0]), "-") == "devpod-login" {
 		os.Exit(runLogin(os.Args[1:]))
 	}
-	// dp, and sbatch / squeue / scancel: the console's CLI (dp.go)
-	if name := filepath.Base(os.Args[0]); slices.Contains(dpNames, name) {
-		os.Exit(runDP(name, os.Args[1:]))
+	// dp, and sbatch / squeue / scancel: the console's CLI (internal/dpclient)
+	if name := filepath.Base(os.Args[0]); slices.Contains(dpclient.Names, name) {
+		os.Exit(dpclient.Run(name, os.Args[1:]))
 	}
 	if len(os.Args) >= 2 && os.Args[1] == "bootstrap" {
 		os.Exit(runBootstrap())
@@ -409,7 +410,7 @@ func runBootstrap() int {
 	if err := os.Symlink("../devpod-supervisor", link); err != nil {
 		fmt.Fprintf(os.Stderr, "supervisor bootstrap: devpod-login: %v\n", err)
 	}
-	for _, name := range dpNames {
+	for _, name := range dpclient.Names {
 		if err := os.Symlink("../devpod-supervisor", filepath.Join(dst, "bin", name)); err != nil {
 			fmt.Fprintf(os.Stderr, "supervisor bootstrap: %s: %v\n", name, err)
 		}

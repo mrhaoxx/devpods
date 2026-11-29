@@ -2,7 +2,7 @@
 //
 // SPDX-License-Identifier: Apache-2.0
 
-package main
+package dpclient
 
 import (
 	"bytes"
@@ -78,8 +78,8 @@ func TestDPArgvAndFiles(t *testing.T) {
 	if _, files, err := dpArgs("sbatch", []string{"-p", "gpu", "--allow-cross-cluster", "train.sh"}, "/w", read); err != nil || len(files) != 1 {
 		t.Fatalf("sbatch --allow-cross-cluster: %v %v", files, err)
 	}
-	if !slices.Contains(dpNames, "sinfo") {
-		t.Fatalf("dp does not answer as sinfo: %v", dpNames)
+	if !slices.Contains(Names, "sinfo") {
+		t.Fatalf("dp does not answer as sinfo: %v", Names)
 	}
 	if argv, _, err := dpArgs("sinfo", nil, "/w", read); err != nil || !reflect.DeepEqual(argv, []string{"sinfo"}) {
 		t.Fatalf("sinfo: %v %v", argv, err)

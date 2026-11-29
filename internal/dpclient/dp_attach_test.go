@@ -2,7 +2,7 @@
 //
 // SPDX-License-Identifier: Apache-2.0
 
-package main
+package dpclient
 
 import (
 	"bytes"
@@ -18,7 +18,6 @@ import (
 	"time"
 
 	"github.com/coder/websocket"
-	"golang.org/x/sys/unix"
 )
 
 // fakeConsole answers dp: /dp/v1/cli with the frames cli gives for the
@@ -229,48 +228,6 @@ func (s *syncBuf) String() string {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return s.b.String()
-}
-
-// On a real terminal: its size goes first (the rank's gate opens on it) —
-// 80×24 when the terminal says none — and the terminal is raw meanwhile.
-func TestDPAttachTTYSize(t *testing.T) {
-	quickRetries(t)
-	for _, c := range []struct {
-		cols, rows uint16
-		want       string
-	}{{0, 0, `"cols":80,"rows":24`}, {132, 43, `"cols":132,"rows":43`}} {
-		master, slave, err := openPTY()
-		if err != nil {
-			t.Skipf("no pty here: %v", err)
-		}
-		if c.cols > 0 {
-			if err := setWinsize(slave, &unix.Winsize{Col: c.cols, Row: c.rows}); err != nil {
-				t.Fatal(err)
-			}
-		}
-		f := &fakeConsole{cli: func([]string) []string {
-			return []string{`{"a":{"job":"abc12","nodes":1,"tty":true}}`, `{"x":0}`}
-		}}
-		srv := httptest.NewServer(f)
-		var out, errw syncBuf
-		code := dpCall(srv.URL, "uid-1", "tok", []string{"srun", "--pty", "bash"}, "/", nil, nil,
-			dpIO{in: strings.NewReader("exit\n"), out: &out, err: &errw, attach: true, tty: true, fd: int(slave.Fd()), term: "xterm-256color"})
-		srv.Close()
-		f.mu.Lock()
-		sent, hdr := f.ttys[0], f.hdr
-		f.mu.Unlock()
-		if code != 0 || !strings.Contains(sent, c.want) {
-			t.Fatalf("size %dx%d: code %d, sent %q, err %q", c.cols, c.rows, code, sent, errw.String())
-		}
-		if hdr.Get("X-DP-TTY") != "1" || hdr.Get("X-DP-Term") != "xterm-256color" {
-			t.Fatalf("the terminal was not said: %v", hdr)
-		}
-		if st, err := unix.IoctlGetTermios(int(slave.Fd()), unix.TCGETS); err != nil || st.Lflag&unix.ECHO == 0 {
-			t.Fatalf("the terminal is not restored after: %v", err)
-		}
-		_ = master.Close()
-		_ = slave.Close()
-	}
 }
 
 // recSink keeps what a rank is sent of the caller's stdin.

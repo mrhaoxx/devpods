@@ -124,6 +124,9 @@ func TestTokenCLI(t *testing.T) {
 	cancel()
 	<-done
 	// (a waiting job is cancelled by its phase; a running one by spec.cancelled)
-	waitFor(t, func() bool { j := jobNow(t, id); return j.Status.Phase == devpodv1alpha1.JobCancelled || j.Spec.Cancelled != nil })
+	waitFor(t, func() bool {
+		j := jobNow(t, id)
+		return j.Status.Phase == devpodv1alpha1.JobCancelled || j.Spec.Cancelled != nil
+	})
 	_ = io.Discard
 }

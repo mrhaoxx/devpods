@@ -2,7 +2,7 @@
 //
 // SPDX-License-Identifier: Apache-2.0
 
-package main
+package dpclient
 
 import (
 	"bufio"
@@ -34,8 +34,9 @@ import (
 // dpTokenPath: the DevPod's dp credential (render.SecretKeyDPToken).
 const dpTokenPath = "/etc/devpod/dp-token"
 
-// dpNames: the names the supervisor answers as dp.
-var dpNames = []string{"dp", "srun", "sbatch", "squeue", "scancel", "sinfo"}
+// Names: the names the supervisor answers as dp.
+// Names: what dp is also called (the supervisor links each to itself).
+var Names = []string{"dp", "srun", "sbatch", "squeue", "scancel", "sinfo"}
 
 // sbatchValueFlags: sbatch's flags that take the next word as their value
 // (so it is not the script).
@@ -101,8 +102,8 @@ func dpEnv(argv, environ []string) map[string]string {
 	return out
 }
 
-// runDP is dp (or sbatch, squeue, scancel: name) with args.
-func runDP(name string, args []string) int {
+// Run is dp (or sbatch, squeue, scancel: name) with args.
+func Run(name string, args []string) int {
 	b, err := os.ReadFile(config.ConfigPath)
 	tok, terr := os.ReadFile(dpTokenPath)
 	if err != nil || terr != nil {
