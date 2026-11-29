@@ -39,6 +39,7 @@ export function SubmitDialog({ onClose }: { onClose(): void }) {
   const [configCluster, setConfigCluster] = useState("");
   const [vars, setVars] = useState("");
   const [command, setCommand] = useState("");
+  const [roleCommands, setRoleCommands] = useState<Record<string, string>>({}); // a job of roles: a role's command, when not its YAML's
   const [workdir, setWorkdir] = useState("");
   const [title, setTitle] = useState("");
   const [nodes, setNodes] = useState("1");
@@ -90,6 +91,9 @@ export function SubmitDialog({ onClose }: { onClose(): void }) {
     if (lim && hours === "") setHours(String(lim.defaultTimeLimitSeconds / 3600));
   }, [lim, hours]);
 
+  // a config of several documents: a job of roles — each role's replicas, cards and command are the config's
+  const roles = kind === "config" ? (configs.data?.items.find((cf) => cf.name === ref)?.roles ?? null) : null;
+  const rolesJob = !!roles?.length;
   const n = Number(nodes);
   const k = Number(perNode);
   const g = Number(gpus);
@@ -100,17 +104,17 @@ export function SubmitDialog({ onClose }: { onClose(): void }) {
   const problem =
     !from
       ? "选择任务来自哪个 DevPod 或配置"
-      : !command.trim()
+      : !rolesJob && !command.trim()
         ? "填写要运行的命令"
-        : !(Number.isInteger(n) && n >= 1)
+        : !rolesJob && !(Number.isInteger(n) && n >= 1)
           ? "台数至少 1"
-          : !(Number.isInteger(k) && k >= 1)
+          : !rolesJob && !(Number.isInteger(k) && k >= 1)
             ? "每台任务数至少 1"
-          : !(Number.isInteger(g) && g >= 0)
+          : !rolesJob && !(Number.isInteger(g) && g >= 0)
             ? "每台卡数是个整数"
-            : g === 0 && c === undefined
+            : !rolesJob && g === 0 && c === undefined
               ? "不要卡时请填每台核数"
-              : c !== undefined && !(c > 0)
+              : !rolesJob && c !== undefined && !(c > 0)
                 ? "每台核数要大于 0"
                 : !(h > 0)
                   ? "填写时长上限"
@@ -130,15 +134,21 @@ export function SubmitDialog({ onClose }: { onClose(): void }) {
     if (!from) return undefined;
     const b: JobRequest = {
       from: kind === "devpod" ? { devpod: source?.metadata.name ?? ref } : { config: ref, ...(Object.keys(varsOf(vars)).length ? { vars: varsOf(vars) } : {}) },
-      command: command.trim(),
-      nodes: n,
-      gpus: g,
       timeLimitSeconds: Math.round(h * 3600),
       priority: p,
     };
-    if (k > 1) b.tasksPerNode = k;
-    if (chosenModel && g > 0) b.gpuModel = chosenModel;
-    if (c !== undefined) b.cpus = c;
+    if (rolesJob) {
+      // each role runs its YAML's command unless one is written here
+      const given = Object.fromEntries(Object.entries(roleCommands).filter(([name, cmd]) => cmd.trim() && roles!.some((r) => r.name === name)).map(([name, cmd]) => [name, cmd.trim()]));
+      if (Object.keys(given).length) b.roleCommands = given;
+    } else {
+      b.command = command.trim();
+      b.nodes = n;
+      b.gpus = g;
+      if (k > 1) b.tasksPerNode = k;
+      if (chosenModel && g > 0) b.gpuModel = chosenModel;
+      if (c !== undefined) b.cpus = c;
+    }
     if (preemptible) b.preemptible = true;
     if (!requeue) b.requeue = false;
     if (hostNetwork || privileged) b.privileges = { ...(hostNetwork ? { hostNetwork: true } : {}), ...(privileged ? { privileged: true } : {}) };
@@ -147,7 +157,8 @@ export function SubmitDialog({ onClose }: { onClose(): void }) {
     if (chosen) b.partition = chosen.name;
     if (crossing) b.allowCrossCluster = true;
     return b;
-  }, [from, kind, source, ref, vars, command, n, k, g, chosenModel, c, h, p, preemptible, requeue, hostNetwork, privileged, workdir, title, chosen, crossing]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [from, kind, source, ref, vars, command, n, k, g, chosenModel, c, h, p, preemptible, requeue, hostNetwork, privileged, workdir, title, chosen, crossing, rolesJob, roleCommands]);
 
   // where it would stand: asked again a moment after the form settles
   const [estimate, setEstimate] = useState<JobEstimate | undefined>();
@@ -269,6 +280,32 @@ export function SubmitDialog({ onClose }: { onClose(): void }) {
                 <Textarea aria-label="变量" rows={2} className="mono text-xs" value={vars} onChange={(e) => setVars(e.target.value)} />
               </Field>
             )}
+            {rolesJob && (
+              <fieldset aria-label="角色" className="space-y-2 rounded-md border border-line p-2 text-xs">
+                <legend className="px-1 text-muted">角色（这个配置有 {roles!.length} 个文档：一起排队、一起开始；主角色结束任务就结束）</legend>
+                {roles!.map((r) => (
+                  <div key={r.name}>
+                    <div className="mono mb-1">
+                      {`${r.name} ×${r.replicas}`}
+                      <span className="text-muted">{`${r.image ? `  ${r.image}` : ""}${r.gpus ? `  ${r.gpus} 卡` : ""}${r.master ? "  主" : ""}`}</span>
+                    </div>
+                    <Textarea
+                      aria-label={`${r.name} 的命令`}
+                      rows={1}
+                      className="mono text-xs"
+                      placeholder="留空：运行 YAML 里写的命令"
+                      value={roleCommands[r.name] ?? ""}
+                      onChange={(e) => setRoleCommands((m) => ({ ...m, [r.name]: e.target.value }))}
+                    />
+                  </div>
+                ))}
+                <p className="text-[11px] text-faint">
+                  每个副本都带 <span className="mono">ROLE</span>、<span className="mono">ROLE_INDEX</span>、<span className="mono">{"<角色>_ADDRS"}</span> 等变量；台数、卡数和核数以配置里的 YAML 为准。
+                </p>
+              </fieldset>
+            )}
+            {!rolesJob && (
+              <>
             <Field label="命令">
               <Textarea aria-label="命令" rows={2} className="mono text-xs" placeholder="torchrun --nnodes $WORLD_SIZE --node-rank $RANK … train.py" value={command} onChange={(e) => setCommand(e.target.value)} />
             </Field>
@@ -276,17 +313,24 @@ export function SubmitDialog({ onClose }: { onClose(): void }) {
               每台都在登录 bash 里运行，带 <span className="mono">RANK</span>、<span className="mono">WORLD_SIZE</span>、<span className="mono">MASTER_ADDR</span>、
               <span className="mono">MASTER_PORT</span>；所有台都结束任务才结束。
             </p>
+              </>
+            )}
             <div className="grid grid-cols-3 gap-3">
-              <Field label="台数">
-                <Input aria-label="台数" type="number" min={1} value={nodes} onChange={(e) => setNodes(e.target.value)} />
-              </Field>
-              <Field label="每台任务数" hint="几个 rank 共用一台">
-                <Input aria-label="每台任务数" type="number" min={1} value={perNode} onChange={(e) => setPerNode(e.target.value)} />
-              </Field>
+              {!rolesJob && (
+                <>
+                  <Field label="台数">
+                    <Input aria-label="台数" type="number" min={1} value={nodes} onChange={(e) => setNodes(e.target.value)} />
+                  </Field>
+                  <Field label="每台任务数" hint="几个 rank 共用一台">
+                    <Input aria-label="每台任务数" type="number" min={1} value={perNode} onChange={(e) => setPerNode(e.target.value)} />
+                  </Field>
+                </>
+              )}
               <Field label="时长上限（小时）" hint={lim ? `最长 ${lim.maxTimeLimitSeconds / 3600}` : undefined}>
                 <Input aria-label="时长上限（小时）" type="number" min={0} step="any" value={hours} onChange={(e) => setHours(e.target.value)} />
               </Field>
             </div>
+            {!rolesJob && (
             <div>
               <span className="mb-1 block text-xs font-medium text-ink">{k > 1 ? "每个任务" : "每台"}</span>
               <div className="flex flex-wrap items-center gap-2">
@@ -318,7 +362,8 @@ export function SubmitDialog({ onClose }: { onClose(): void }) {
               </div>
               <p className="mt-1 text-[11px] text-faint">核数留空时按卡数占机器的比例给。</p>
             </div>
-            {g > 0 && models.length > 0 && (
+            )}
+            {!rolesJob && g > 0 && models.length > 0 && (
               <Field label="GPU 型号">
                 <Select aria-label="GPU 型号" value={chosenModel} onChange={(e) => setModel(e.target.value)}>
                   <option value="">任意</option>

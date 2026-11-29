@@ -170,6 +170,36 @@ describe("JobPage", () => {
     expect((await screen.findByRole("link", { name: "← 全部任务" })).getAttribute("href")).toBe("/admin/queue");
   });
 
+  it("a job of roles: its roles, each replica by role, and a replica of a role that is not the master stopped or started again", async () => {
+    const roles = {
+      ...ended, id: "r1", phase: "Running", finishedAt: undefined, detail: undefined, command: undefined, nodes: 0, tasks: 3,
+      roles: [{ name: "ps", replicas: 1, cpus: 2, command: "python ps.py" }, { name: "worker", replicas: 2, master: true, gpus: 4, cpus: 8, command: "python train.py" }],
+      ranks: [
+        { rank: 0, role: "ps", roleIndex: 0, node: "g1", devpod: "u-r1-ps-0", phase: "Failed", exitCode: 1, restarts: 1 },
+        { rank: 1, role: "worker", roleIndex: 0, node: "g1", devpod: "u-r1-worker-0", phase: "Running" },
+        { rank: 2, role: "worker", roleIndex: 1, node: "g2", devpod: "u-r1-worker-1", phase: "Running" },
+      ],
+    };
+    const calls = stubFetch({
+      "/api/jobs/r1": roles,
+      "/api/jobs/r1/logs": () => new Response("", { status: 200, headers: { "Content-Type": "text/plain" } }),
+      "POST /api/jobs/r1/peers/ps/0/restart": { want: "restart", state: "ended" },
+    });
+    page("/queue/st/r1");
+    const said = within(await screen.findByRole("list", { name: "角色" })).getAllByRole("listitem").map((li) => li.textContent);
+    expect(said).toEqual(["ps ×1  2 核python ps.py", "worker ×2  4 卡  8 核  主python train.py"]);
+    const ranks = within(screen.getByRole("table", { name: "各台" }));
+    expect(ranks.getByText("ps/0")).toBeTruthy();
+    expect(ranks.getByText("worker/1")).toBeTruthy();
+    expect(ranks.getByText(/重启 1 次/)).toBeTruthy();
+    // the output's choice says the roles
+    expect(screen.getByRole("radio", { name: "worker/1" })).toBeTruthy();
+    // the master's replicas are not stopped; the ps, ended, may be started again
+    expect(ranks.queryByRole("button", { name: "停止" })).toBeNull();
+    fireEvent.click(ranks.getByRole("button", { name: "重启" }));
+    await waitFor(() => expect(calls.some((c) => c.method === "POST" && c.url.pathname === "/api/jobs/r1/peers/ps/0/restart")).toBe(true));
+  });
+
   it("a job of a partition across clusters: its partition, and each rank's cluster, its DevPod and SSH there", async () => {
     stubFetch({
       "/api/jobs/x1": {

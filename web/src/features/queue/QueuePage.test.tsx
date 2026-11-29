@@ -183,6 +183,35 @@ describe("QueuePage", () => {
     expect(await screen.findByText("job page")).toBeTruthy();
   });
 
+  it("a config of roles is submitted as a job of roles: its roles, a command for each if said, no sizes", async () => {
+    const calls = stubFetch({
+      "/api/jobs": { items: [] },
+      "/api/jobs/limits": { maxPriority: 0, unlimitedPriority: false, defaultTimeLimitSeconds: 86400, maxTimeLimitSeconds: 259200 },
+      "/api/devpods": { items: [] },
+      "/api/configs": { items: [{ name: "u-set", owner: "u", title: "Set", variables: [], roles: [{ name: "ps", replicas: 1, image: "my/ps:1" }, { name: "worker", replicas: 2, master: true, gpus: 4 }] }] },
+      "POST /api/jobs": (_u: URL, init?: RequestInit) => (JSON.parse(String(init?.body)).dryRun ? { position: 1, cpus: 8 } : { id: "new01", phase: "Queued" }),
+    });
+    page();
+    fireEvent.click(await screen.findByRole("button", { name: "提交任务…" }));
+    await screen.findByRole("option", { name: /Set/ }); // the configs have come
+    fireEvent.change(screen.getByLabelText("来自"), { target: { value: "config:u-set" } });
+    const roles = within(await screen.findByRole("group", { name: "角色" }));
+    expect(roles.getByText(/worker ×2/)).toBeTruthy();
+    expect(screen.queryByLabelText("台数")).toBeNull();
+    expect(screen.queryByLabelText("命令")).toBeNull();
+    fireEvent.change(roles.getByLabelText("worker 的命令"), { target: { value: "python other.py" } });
+    fireEvent.click(screen.getByRole("button", { name: "提交" }));
+    await waitFor(() => {
+      const sent = calls.filter((c) => c.method === "POST" && c.url.pathname === "/api/jobs").map((c) => JSON.parse(c.body ?? "{}")).find((b) => !b.dryRun);
+      expect(sent).toBeTruthy();
+      expect(sent.from).toEqual({ config: "u-set" });
+      expect(sent.roleCommands).toEqual({ worker: "python other.py" });
+      expect(sent.nodes).toBeUndefined();
+      expect(sent.gpus).toBeUndefined();
+      expect(sent.command).toBeUndefined();
+    });
+  });
+
   it("a working directory the machines may not share is warned of, not refused", async () => {
     const calls = stubFetch({
       "/api/jobs": { items: [] },

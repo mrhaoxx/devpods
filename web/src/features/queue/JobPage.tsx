@@ -5,7 +5,7 @@
 import { Fragment, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link, useNavigate, useParams, useSearchParams } from "react-router-dom";
-import { ApiFailure, cancelJob, getJob, getJobHistory, patchJob, resubmitJob, sshCommand } from "../../data/api";
+import { ApiFailure, cancelJob, getJob, getJobHistory, jobPeerAction, patchJob, resubmitJob, sshCommand, type JobRank } from "../../data/api";
 import { LogViewer } from "./LogViewer";
 import { PriorityDialog } from "./PriorityDialog";
 import { clusterSeg, segCluster } from "../../data/cluster";
@@ -76,6 +76,16 @@ export function JobPage() {
   ];
 
   const ranks = j.ranks ?? [];
+  // a job of roles: a rank is its role's replica; the master's end is the job's
+  const masterRole = j.roles?.find((r) => r.master)?.name;
+  const rankLabel = (r: JobRank) => (r.role ? `${r.role}/${r.roleIndex ?? 0}` : String(r.rank));
+  const rankPhase = (r: JobRank) => (r.phase === "Stopped" ? "已停止" : r.phase === "Restarting" ? "重启中" : r.phase === "Lost" ? "已丢失" : r.phase ? phaseLabel(r.phase) : "—");
+  // a replica of a role that is not the master may be stopped, or started again once it is not running
+  const controllable = (r: JobRank) => j.canManage && running && !!masterRole && !!r.role && r.role !== masterRole;
+  const act = (r: JobRank, action: "stop" | "restart") => {
+    setError("");
+    jobPeerAction(j.id, r.role!, r.roleIndex ?? 0, action).then(refresh, (e) => setError(failure(e)));
+  };
   const attempts = j.attempts ?? 1;
   const attempt = attemptPick !== null && attemptPick <= attempts ? attemptPick : attempts;
   const rankShown = shown === "all" && ranks.length > 1 ? "all" : shown === "all" ? (ranks[0]?.rank ?? 0) : shown;
@@ -156,6 +166,20 @@ export function JobPage() {
               </>
             )}
           </dl>
+          {j.roles && j.roles.length > 0 && (
+            <div>
+              <div className="mb-1 text-muted">角色</div>
+              <ul aria-label="角色" className="mono space-y-0.5">
+                {j.roles.map((r) => (
+                  <li key={r.name}>
+                    {`${r.name} ×${r.replicas}`}
+                    <span className="text-muted">{`${r.gpus ? `  ${r.gpus} 卡` : ""}  ${r.cpus} 核${r.master ? "  主" : ""}`}</span>
+                    {r.command && <div className="break-all text-muted">{r.command}</div>}
+                  </li>
+                ))}
+              </ul>
+            </div>
+          )}
           {ranks.length > 0 && (
             <div>
               <div className="mb-1 text-muted">各台{j.canManage && ranks.length > 1 ? "（点一台只看它的输出）" : ""}</div>
@@ -180,12 +204,41 @@ export function JobPage() {
                     return (
                       <Fragment key={r.rank}>
                         <tr onClick={pick} aria-selected={rankShown === r.rank} className={`border-t border-line ${tone}`}>
-                          <td className="mono py-1 pr-2 pl-1">{r.rank}</td>
+                          <td className="mono py-1 pr-2 pl-1 whitespace-nowrap">
+                            {rankLabel(r)}
+                            {r.role && r.role === masterRole && (
+                              <span title="主角色：它的副本都结束，任务就结束" className="ml-1 text-[11px] text-muted">
+                                主
+                              </span>
+                            )}
+                          </td>
                           {spans && <td className="mono py-1 pr-2">{r.cluster ?? "—"}</td>}
                           <td className="mono py-1 pr-2 break-all">{r.node ?? "—"}</td>
-                          <td className={`py-1 pr-2 whitespace-nowrap ${failed ? "text-fail" : "text-muted"}`}>{r.phase ? phaseLabel(r.phase) : "—"}</td>
+                          <td className={`py-1 pr-2 whitespace-nowrap ${failed ? "text-fail" : "text-muted"}`}>
+                            {rankPhase(r)}
+                            {r.want ? `（已要求${r.want === "stop" ? "停止" : "重启"}）` : ""}
+                            {r.restarts ? ` · 重启 ${r.restarts} 次` : ""}
+                          </td>
                           <td className={`mono py-1 pr-1 text-right ${failed ? "text-fail" : ""}`}>{r.exitCode ?? "—"}</td>
                         </tr>
+                        {controllable(r) && !r.want && (
+                          <tr className={tone} onClick={pick}>
+                            <td />
+                            <td colSpan={spans ? 4 : 3} className="pb-1.5" onClick={(e) => e.stopPropagation()}>
+                              {r.phase === "Running" ? (
+                                <Button onClick={() => act(r, "stop")} title="停掉这个副本；任务继续">
+                                  停止
+                                </Button>
+                              ) : (
+                                ["Succeeded", "Failed", "Stopped", "Lost"].includes(r.phase ?? "") && (
+                                  <Button onClick={() => act(r, "restart")} title="在原来的机器上，用原来的资源和命令再启动一次">
+                                    重启
+                                  </Button>
+                                )
+                              )}
+                            </td>
+                          </tr>
+                        )}
                         {links && (
                           // a running rank's DevPod and its SSH login, on a line of their own
                           <tr className={tone} onClick={pick}>
@@ -240,7 +293,7 @@ export function JobPage() {
                         onClick={() => setShown(r)}
                         className={`rounded px-2 py-0.5 ${rankShown === r ? "bg-surface font-medium shadow-sm" : "text-muted hover:text-ink"}`}
                       >
-                        {r === "all" ? "全部台" : r}
+                        {r === "all" ? "全部台" : rankLabel(ranks.find((x) => x.rank === r) ?? { rank: r })}
                       </button>
                     ))}
                   </div>

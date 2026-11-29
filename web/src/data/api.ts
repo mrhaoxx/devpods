@@ -730,7 +730,16 @@ export const deleteRegistry = (host: string) => req<void>("DELETE", `/api/me/reg
 // machines' unreserved capacity and run as one DevPod per rank.
 export type JobPhase = "Queued" | "Starting" | "Running" | "Succeeded" | "Failed" | "TimedOut" | "Cancelled";
 /** cluster: a job across clusters says each rank's own */
-export type JobRank = { rank: number; cluster?: string; node?: string; devpod?: string; phase?: string; exitCode?: number; log?: string };
+export type JobRank = {
+  rank: number; cluster?: string; node?: string; devpod?: string; phase?: string; exitCode?: number; log?: string;
+  /** of a job of roles: its role and its number in it; how often it was started again; what is asked of it and not done yet */
+  role?: string; roleIndex?: number; restarts?: number; want?: "stop" | "restart";
+};
+/** JobRole: one role of a job of roles — replicas that differ from the other roles' in image, cards, cores and command. */
+export type JobRole = { name: string; replicas: number; master?: boolean; image?: string; gpus?: number; cpus: number; command?: string };
+/** stop or start again a replica of a role that is not the job's master (done by the queue's next round) */
+export const jobPeerAction = (id: string, role: string, index: number, action: "stop" | "restart") =>
+  req<{ want?: string; state: string }>("POST", `/api/jobs/${id}/peers/${role}/${index}/${action}`);
 export type Job = {
   /** where it runs (a partition's job: once it starts) */
   cluster?: string;
@@ -779,6 +788,8 @@ export type Job = {
   args?: string[];
   workdir?: string;
   source?: { devpod?: string; config?: string; vars?: Record<string, string> };
+  /** a job of roles: its roles (ranks are their replicas, in this order) */
+  roles?: JobRole[];
 };
 export type JobRequest = {
   title?: string;
@@ -787,10 +798,12 @@ export type JobRequest = {
   args?: string[];
   workdir?: string;
   from: { devpod?: string; config?: string; vars?: Record<string, string> };
-  nodes: number;
+  /** a job of roles (a config of several documents): a role's command in place of its YAML's; its sizes are the YAML's (no nodes, gpus) */
+  roleCommands?: Record<string, string>;
+  nodes?: number;
   tasks?: number;
   tasksPerNode?: number;
-  gpus: number;
+  gpus?: number;
   gpuModel?: string;
   cpus?: number;
   timeLimitSeconds?: number;
