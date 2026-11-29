@@ -288,12 +288,6 @@ func jobArg0(job *devpodv1alpha1.Job) string {
 	return job.Name
 }
 
-// setJobResources gives c the job's cards (of the type its source had,
-// NVIDIA's by default) and cores, limits and requests alike.
-func setJobResources(c *corev1.Container, job *devpodv1alpha1.Job) {
-	setRankResources(c, int64(job.Spec.GPUsPerNode), job.Spec.CPUsPerNode)
-}
-
 // setRankResources gives c gpus cards (of the type it had, NVIDIA's by
 // default) and cpus cores, limits and requests alike.
 func setRankResources(c *corev1.Container, gpus int64, cpus resource.Quantity) {

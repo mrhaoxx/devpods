@@ -8,11 +8,12 @@ import (
 	"crypto/subtle"
 	"encoding/json"
 	"io"
-	"k8s.io/apimachinery/pkg/types"
 	"log/slog"
 	"net/http"
 	"strings"
 	"sync"
+
+	"k8s.io/apimachinery/pkg/types"
 
 	devpodv1alpha1 "github.com/mrhaoxx/devpod/api/v1alpha1"
 
