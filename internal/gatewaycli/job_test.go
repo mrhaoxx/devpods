@@ -808,3 +808,36 @@ func TestJobSubmitWaitRefused(t *testing.T) {
 		t.Fatalf("%d %q", code, errs)
 	}
 }
+
+// A job of roles' size is its roles': not its largest ask times all its ranks.
+func TestJobSizeOfRoles(t *testing.T) {
+	var j jobView
+	if err := json.Unmarshal([]byte(`{"nodes":0,"tasks":4,"gpus":8,"cpus":127,"roles":[{"name":"prefill","replicas":1,"gpus":8,"cpus":127},{"name":"decode","replicas":2,"gpus":8,"cpus":127},{"name":"router","replicas":1,"cpus":8}]}`), &j); err != nil {
+		t.Fatal(err)
+	}
+	if got := jobSize(j); got != "prefill 8 GPU + decode 2×8 GPU + router 8 CPU" {
+		t.Fatal(got)
+	}
+}
+
+// Its time is counted from its start being made: starting counts too.
+func TestJobStateCountsStarting(t *testing.T) {
+	now := time.Date(2026, 11, 30, 12, 0, 0, 0, time.UTC)
+	attempt, started := now.Add(-3*time.Hour), now.Add(-2*time.Hour)
+	if got := jobState(jobView{Phase: "Running", TimeLimitSeconds: 12 * 3600, AttemptAt: &attempt, StartedAt: &started}, now); got != "running 3h (≤9h)" {
+		t.Fatal(got)
+	}
+	if got := jobState(jobView{Phase: "Starting", TimeLimitSeconds: 12 * 3600, AttemptAt: &attempt}, now); got != "starting 3h (≤9h)" {
+		t.Fatal(got)
+	}
+}
+
+// Another's job waiting for room: the console does not say what is free
+// for it (counted over its owner's machines), and dp does not make up a
+// count either.
+func TestJobStateCapacityWithoutFree(t *testing.T) {
+	j := jobView{Phase: "Queued", Position: 2, Reason: "capacity", Nodes: 2, GPUs: 8, Detail: map[string]string{"need": "16"}}
+	if s := jobState(j, time.Now()); s != "#2 capacity: 2×8 GPU waits for room" {
+		t.Fatalf("%q", s)
+	}
+}

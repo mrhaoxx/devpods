@@ -57,7 +57,7 @@ describe("LogViewer", () => {
     const first = calls.find((c) => c.url.pathname === "/api/jobs/abc12/logs")!;
     expect(first.url.searchParams.get("tail")).toBe(String(256 << 10));
     expect(first.url.searchParams.get("rank")).toBe("0");
-    expect(screen.getByText("red").style.color).toBe("rgb(255, 123, 114)"); // coloured, the code not shown
+    expect(screen.getByText("red").style.color).toBe("var(--term-1)"); // coloured as the theme says, the code not shown
     expect(screen.getByRole("button", { name: /加载更早的输出/ })).toBeTruthy();
     expect(screen.queryByText("early one")).toBeNull();
     fireEvent.scroll(log(), { target: { scrollTop: 0 } });
@@ -165,5 +165,13 @@ describe("LogViewer", () => {
     expect(screen.getByText("a long line").closest("[data-line]")!.className).toContain("whitespace-pre-wrap");
     fireEvent.click(screen.getByRole("button", { name: "全屏" }));
     expect(screen.getByRole("button", { name: "退出全屏" })).toBeTruthy();
+  });
+
+  it("the output's colours are the theme's: no fixed colour in its code", () => {
+    const sources = import.meta.glob(["/src/features/queue/LogViewer.tsx", "/src/features/queue/logLines.ts"], { query: "?raw", import: "default", eager: true }) as Record<string, string>;
+    const fixed = Object.entries(sources).flatMap(([file, text]) =>
+      text.split("\n").flatMap((line, i) => (/#[0-9a-fA-F]{3,8}\b|rgba?\(\d/.test(line) ? [`${file}:${i + 1}: ${line.trim()}`] : [])),
+    );
+    expect(fixed).toEqual([]);
   });
 });

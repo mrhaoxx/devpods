@@ -778,6 +778,8 @@ export type Job = {
   canManage: boolean;
   submitted: string;
   expectedStart?: string;
+  /** its start made: its time limit counts from it */
+  attemptAt?: string;
   startedAt?: string;
   finishedAt?: string;
   attempts?: number;
@@ -886,9 +888,25 @@ export const getPriorityRules = () => req<{ items: PriorityRule[] }>("GET", "/ap
 export const putPriorityRules = (items: PriorityRule[]) => req<{ items: PriorityRule[] }>("PUT", "/api/admin/job-priority-rules", { items });
 /** what the queue can use now in a cluster: free cards and cores, the most cards one machine has */
 /** ModelFree: one GPU model's cards on the queue's machines — free now, and in all. */
-export type ModelFree = { model: string; gpu: number; total: number; machines: number };
+export type ModelFree = { model: string; gpu: number; total: number; machines: number; nodes?: NodeFree[] };
+/** NodeFree: one machine's cards, free now and in all (a console of before says none). */
+export type NodeFree = { name: string; gpu: number; total: number };
 export type QueueFree = { cluster?: string; gpu: number; cpu: number; maxGPU: number; machines: number; models?: ModelFree[] };
 export const jobsFree = () => req<{ items: QueueFree[] }>("GET", "/api/jobs/free");
+/** 集群状态: what holds a machine (a reservation: will, from–until), and the machines one may use. */
+export type MachineHolder = { what: "job" | "devpod" | "reservation"; id?: string; owner: string; mine?: boolean; gpus: number; cpus: number; from?: string; until?: string };
+export type ClusterMachine = { cluster?: string; name: string; model?: string; gpu: number; gpuTotal: number; cpu: number; cpuTotal: number; holders: MachineHolder[] };
+export type ClusterState = { cluster?: string; error?: string; away?: string; machines: ClusterMachine[] };
+export const clusterState = () => req<{ items: ClusterState[] }>("GET", "/api/cluster");
+/** A waiting job's picture (GET /api/jobs/{id}/wait): what holds a machine — "held" when the viewer may not see whose. */
+export type WaitHolder = { what: "job" | "devpod" | "reservation" | "held"; id?: string; owner?: string; from?: string; until?: string };
+/** WaitMachine: a machine a part may use — free now and in all; for the job being placed, its ranks there and when it has room. */
+export type WaitMachine = { cluster?: string; name: string; model?: string; gpu: number; gpuTotal: number; cpu: number; cpuTotal: number; picks?: number; roomAt?: string; holders?: WaitHolder[] };
+/** WaitPart: a role (a job without roles: itself, its role empty). */
+export type WaitPart = { role?: string; replicas: number; gpus: number; cpus: number; nodes?: number; perNode?: number; fits?: boolean; machines: WaitMachine[] };
+export type WaitGroup = { clusters: string[]; error?: string; parts?: WaitPart[] };
+export type WaitView = { at: string; position?: number; expectedStart?: string; reason?: string; placing: boolean; groups: WaitGroup[] };
+export const jobWait = (id: string) => req<WaitView>("GET", `/api/jobs/${encodeURIComponent(id)}/wait`);
 /** Partition: a named set of clusters a job may be submitted to (those of them the caller is shown). */
 export type Partition = { name: string; clusters: string[] };
 /** listPartitions: none from a console of before partitions. */

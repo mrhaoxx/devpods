@@ -162,8 +162,8 @@ func (s *Server) replaceDevPodSpec(r *http.Request, sess Session, dp *devpodv1al
 	// a new node, or starting on the one it has: it has to be there
 	if node := pinnedNode(dp); node != "" && (node != pinnedNode(before) || (dp.Spec.Running && !before.Spec.Running)) {
 		var n corev1.Node
-		if err := s.k(r).Client.Get(r.Context(), types.NamespacedName{Name: node}, &n); err != nil {
-			return PatchResponse{}, badRequest("node %q not found", node)
+		if err := s.k(r).Client.Get(r.Context(), types.NamespacedName{Name: node}, &n); err != nil || s.unseenNode(r.Context(), sess, node) {
+			return PatchResponse{}, noSuchNode(node)
 		}
 	}
 	if dp.Spec.Running {

@@ -31,7 +31,7 @@ describe("LineBuffer", () => {
     const [l] = b.lines;
     expect(l.text).toBe("plain red bold green back");
     expect(l.spans.map((s) => s.text)).toEqual(["plain ", "red ", "bold green", " back"]);
-    expect(l.spans[1].fg).toBe("#ff7b72");
+    expect(l.spans[1].fg).toBe("var(--term-1)");
     expect(l.spans[2].bold).toBe(true);
     expect(l.spans[2].fg).toBe("#00ff00");
     expect(l.spans[3].fg).toBeUndefined();
@@ -43,14 +43,24 @@ describe("LineBuffer", () => {
     expect(b.lines[3].spans[0].fg).toBe("rgb(1,2,3)");
   });
 
+  it("the 16 colours are the theme's (light or dark), the 256 and true colours as given", () => {
+    const b = new LineBuffer();
+    b.push(0, "\x1b[91;44ma\x1b[38;5;9;48;5;0mb\x1b[38;5;46mc\x1b[0m\n");
+    expect(b.lines[0].spans.map((s) => [s.text, s.fg, s.bg])).toEqual([
+      ["a", "var(--term-9)", "var(--term-4)"],
+      ["b", "var(--term-9)", "var(--term-0)"],
+      ["c", "#00ff00", "var(--term-0)"],
+    ]);
+  });
+
   it("a colour in effect when a line is redrawn carries over the carriage return", () => {
     const b = new LineBuffer();
     b.push(0, "\x1b[32mfoo\rbar\n\x1b[0mplain\n");
-    expect(b.lines.map((l) => [l.text, l.spans[0].fg])).toEqual([["bar", "#3fb950"], ["plain", undefined]]);
+    expect(b.lines.map((l) => [l.text, l.spans[0].fg])).toEqual([["bar", "var(--term-2)"], ["plain", undefined]]);
     const e = new LineBuffer();
     e.event(0, "cr", "\x1b[31m 1/2");
     e.event(0, "part", " 2/2");
-    expect(e.lines[0].spans[0].fg).toBe("#ff7b72");
+    expect(e.lines[0].spans[0].fg).toBe("var(--term-1)");
   });
 
   it("an escape sequence split across chunks is put together", () => {
@@ -59,7 +69,7 @@ describe("LineBuffer", () => {
     b.push(0, "1mb\x1b");
     b.push(0, "[0mc\n");
     expect(texts(b)).toEqual(["abc"]);
-    expect(b.lines[0].spans.map((s) => [s.text, s.fg])).toEqual([["a", undefined], ["b", "#ff7b72"], ["c", undefined]]);
+    expect(b.lines[0].spans.map((s) => [s.text, s.fg])).toEqual([["a", undefined], ["b", "var(--term-1)"], ["c", undefined]]);
   });
 
   it("ranks merge in the order their lines come, each with its own open line", () => {

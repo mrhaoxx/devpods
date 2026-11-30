@@ -669,9 +669,17 @@ func (s *Server) answerEvents(w http.ResponseWriter, r *http.Request, sess Sessi
 	if items == nil {
 		items = []store.EventRow{}
 	}
+	sees, hidden := s.nodeSight(r.Context(), sess), s.nodeHidden(r.Context(), sess)
 	for i := range items {
 		if !auditor && items[i].Actor != sess.User {
 			items[i].ClientIP = ""
+		}
+		// one who reads another's history (a collaborator) is not told of a machine they may not use
+		if it := &items[i]; !auditor && it.Owner != sess.User {
+			if it.Node != "" && !sees(it.Cluster, it.Node) {
+				it.Node = ""
+			}
+			it.Detail = redactNodes(it.Detail, func(w string) bool { return hidden(it.Cluster, w) })
 		}
 	}
 	s.writeJSON(w, http.StatusOK, page[store.EventRow]{Items: items, Next: next})

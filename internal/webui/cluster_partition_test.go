@@ -8,6 +8,7 @@ import (
 	"context"
 	"io"
 	"net/http"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -460,5 +461,41 @@ func TestOneClusterConsoleReadsNoClusters(t *testing.T) {
 	}
 	if got := s.ClusterNamesForTest(context.Background()); got != nil {
 		t.Fatalf("clusters: %v", got)
+	}
+}
+
+// A partition job's picture has a group per cluster of it — only those
+// the viewer is shown (as the free cards are).
+func TestJobWaitPartitionClusters(t *testing.T) {
+	w := partitionWorld(t, "pw", map[string]int64{"pw-a1": 8}, map[string]int64{"pw-b1": 8})
+	w.s.SetOtherUsageForTest(func(c string) map[string]agent.NodeUsage {
+		return map[string]agent.NodeUsage{"pw-a1": {GPU: 8}, "pw-b1": {GPU: 8}}
+	})
+	id := submitTo(t, w, "pw", `"nodes":1,"gpus":8,"cpus":4,"command":"true"`)
+	w.until("it waits", func() bool {
+		w.s.QueueRound(context.Background())
+		var j devpodv1alpha1.Job
+		return w.a.Get(context.Background(), types.NamespacedName{Name: id}, &j) == nil && j.Status.Phase == devpodv1alpha1.JobQueued && j.Status.Reason != ""
+	})
+	groups := func(user string) []string {
+		code, out, _ := w.call(user, "GET", "/api/jobs/"+id+"/wait", "")
+		if code != http.StatusOK {
+			t.Fatalf("%s: %d %v", user, code, out)
+		}
+		var cs []string
+		for _, g := range out["groups"].([]any) {
+			for _, c := range g.(map[string]any)["clusters"].([]any) {
+				cs = append(cs, c.(string))
+			}
+		}
+		slices.Sort(cs)
+		return cs
+	}
+	if got := groups("pw-alice"); !slices.Equal(got, []string{"a", "b"}) {
+		t.Fatalf("the owner: %v", got)
+	}
+	setRules(t, devpodv1alpha1.AccessRule{Cluster: "b", Subject: &devpodv1alpha1.AccessSubject{Kind: "some", Users: []string{"pw-carol"}}})
+	if got := groups("pw-carol"); !slices.Equal(got, []string{"a"}) {
+		t.Fatalf("carol, not shown b: %v", got)
 	}
 }

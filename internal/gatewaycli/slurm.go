@@ -358,8 +358,8 @@ func runSqueue(e *Env, a *parsed) int {
 				continue
 			}
 			ran := "0:00"
-			if j.StartedAt != nil && j.Phase == "Running" {
-				d := now.Sub(*j.StartedAt).Round(time.Second)
+			if since := j.since(); since != nil && (j.Phase == "Running" || j.Phase == "Starting") {
+				d := now.Sub(*since).Round(time.Second)
 				ran = fmt.Sprintf("%d:%02d:%02d", int(d.Hours()), int(d.Minutes())%60, int(d.Seconds())%60)
 			}
 			where := ""

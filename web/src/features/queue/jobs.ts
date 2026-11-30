@@ -1,6 +1,7 @@
 // How the queue says a job (design 2026-11-26): its size, its time limit,
 // where it is and why — in a few words.
 import type { Job } from "../../data/api";
+import type { Tone } from "../../design/Badge";
 import { dayStart, fmtClock, fmtTime } from "../../lib/reservations";
 
 /** fmtHours: 3h, 1h30m, 40m. */
@@ -15,8 +16,14 @@ export function fmtHours(ms: number): string {
 /** ranksOf: how many ranks a job has. */
 export const ranksOf = (j: Pick<Job, "nodes" | "tasks">) => (j.tasks && j.tasks > 0 ? j.tasks : j.nodes);
 
-/** sizeText: "2 台 × 8 卡" (one rank on each machine), "1 台 × 2 任务 × 1 卡", "6 任务 × 1 卡" (packed), cores for a job without cards, its GPU model after. */
-export const sizeText = (j: Pick<Job, "nodes" | "gpus" | "cpus"> & Partial<Pick<Job, "tasks" | "tasksPerNode" | "gpuModel">>) => {
+/** askText: a role's ask — "8 卡", "2×8 卡 B300" (model given), "8 核". */
+export const askText = (r: { replicas: number; gpus?: number; cpus: number }, model?: string) =>
+  `${r.replicas > 1 ? `${r.replicas}×` : ""}${r.gpus ? `${r.gpus} 卡${model ? ` ${model}` : ""}` : `${r.cpus} 核`}`;
+
+/** sizeText: "2 台 × 8 卡" (one rank on each machine), "1 台 × 2 任务 × 1 卡", "6 任务 × 1 卡" (packed), cores for a job without cards, its GPU model after;
+ * a job of roles by its roles, "prefill 8 卡 + decode 2×8 卡 + router 8 核" (its own fields are a summary: the largest ask, all the ranks). */
+export const sizeText = (j: Pick<Job, "nodes" | "gpus" | "cpus"> & Partial<Pick<Job, "tasks" | "tasksPerNode" | "gpuModel" | "roles">>) => {
+  if (j.roles?.length) return j.roles.map((r) => `${r.name} ${askText(r)}`).join(" + ");
   const each = j.gpus > 0 ? `${j.gpus} 卡${j.gpuModel ? `（${j.gpuModel}）` : ""}` : `${j.cpus} 核`;
   const ranks = ranksOf(j);
   if (ranks === j.nodes) return `${j.nodes} 台 × ${each}`;
@@ -34,17 +41,112 @@ export function whenText(t: string, now: number): string {
 
 export const jobEnded = (j: Pick<Job, "phase">) => j.phase === "Succeeded" || j.phase === "Failed" || j.phase === "TimedOut" || j.phase === "Cancelled";
 
+export type LifeSegment = { kind: "wait" | "start" | "run" | "left"; from: number; to: number; failed?: boolean };
+export type Life = { from: number; to: number; segments: LifeSegment[]; now?: number; end?: { at: number; word: string }; limitAt?: number };
+
+const END_WORDS: Record<string, string> = { Succeeded: "完成", Failed: "失败", TimedOut: "超时", Cancelled: "取消" };
+
+/** lifeOf: a job's timeline (ms since epoch) — waited (submit → its start made), starting (→ it ran), ran (→ its end, or now),
+ * and what is left to its limit while it goes; null for a queued job (its wait picture stands in). A console of before
+ * says no attempt: its start is when it ran. Each boundary is at least the one before it (a start made again after an
+ * earlier run, skewed clocks). */
+export function lifeOf(j: Job, now: number): Life | null {
+  if (j.phase === "Queued") return null;
+  const at = (s?: string) => (s ? Date.parse(s) : undefined);
+  const after = (t: number | undefined, floor: number) => (t === undefined ? undefined : Math.max(t, floor));
+  const ended = jobEnded(j);
+  const going = j.phase === "Starting" || j.phase === "Running";
+  const submit = Date.parse(j.submitted);
+  const attempt = after(at(j.attemptAt ?? j.startedAt), submit);
+  const started = after(at(j.startedAt), attempt ?? submit);
+  const endAt = ended ? after(at(j.finishedAt), started ?? attempt ?? submit) : undefined;
+  const last = endAt ?? Math.max(now, started ?? attempt ?? submit);
+  const limitAt = going && attempt !== undefined ? attempt + j.timeLimitSeconds * 1000 : undefined;
+  const segments: LifeSegment[] = [];
+  const add = (kind: LifeSegment["kind"], from: number, to: number, failed = false) => {
+    if (to > from) segments.push(failed ? { kind, from, to, failed } : { kind, from, to });
+  };
+  add("wait", submit, attempt ?? last);
+  if (attempt !== undefined) add("start", attempt, started ?? last);
+  if (started !== undefined) add("run", started, last, j.phase === "Failed" || j.phase === "TimedOut");
+  if (limitAt !== undefined) add("left", last, limitAt);
+  return {
+    from: submit,
+    to: Math.max(last, limitAt ?? last),
+    segments,
+    now: ended ? undefined : now,
+    end: endAt !== undefined ? { at: endAt, word: END_WORDS[j.phase] ?? "" } : undefined,
+    limitAt,
+  };
+}
+
+/** commandLines: a command split for display — the program and its first words, then one line per `--flag` and its
+ * values; quoted parts, and the lines of a command written on several, stay whole. Display only: copy the command. */
+export function commandLines(cmd: string): string[] {
+  if (cmd.trimEnd().includes("\n")) return cmd.split("\n").map((l) => l.trimEnd()).filter((l) => l.trim() !== "");
+  const tokens: string[] = [];
+  let cur = "";
+  let quote = "";
+  for (const ch of cmd) {
+    if (quote) {
+      cur += ch;
+      if (ch === quote) quote = "";
+    } else if (ch === "'" || ch === '"') {
+      quote = ch;
+      cur += ch;
+    } else if (/\s/.test(ch)) {
+      if (cur) tokens.push(cur);
+      cur = "";
+    } else cur += ch;
+  }
+  if (cur) tokens.push(cur);
+  const lines: string[][] = [];
+  for (const t of tokens) {
+    if (lines.length === 0 || t.startsWith("--")) lines.push([t]);
+    else lines[lines.length - 1].push(t);
+  }
+  return lines.map((l) => l.join(" "));
+}
+
+/** commandText: a command to read whole — one written on several lines (a script) as written, one line with a
+ * continuation before each `--flag`. Display only: copy the command. */
+export function commandText(cmd: string): string {
+  const lines = commandLines(cmd);
+  return cmd.trimEnd().includes("\n") ? lines.join("\n") : lines.join(" \\\n  ");
+}
+
+/** waitLine: the job page's state line for the job being placed — its place and expected start alone (its picture says the rest). */
+export function waitLine(j: Job, now: number): string {
+  return `○ 等待${j.position ? ` · 排第 ${j.position}` : ""}${j.expectedStart ? ` · 预计 ${whenText(j.expectedStart, now)}` : ""}`;
+}
+
+/** stateParts: a job's state as a badge — its word and tone — and the words after it, from stateText
+ * (placing: the job being placed says its place and expected start alone, waitLine). */
+export function stateParts(j: Job, now: number, placing = false): { word: string; tone: Tone; detail: string } {
+  const line = (placing ? waitLine(j, now) : stateText(j, now)).replace(/^[●○⏸]\s*/u, "");
+  const m = /^([^\s·（]+)(?:（(.*)）)?(?:\s*·\s*(.*))?$/su.exec(line);
+  const tone: Tone =
+    j.phase === "Running" || j.phase === "Succeeded" ? "run"
+    : j.phase === "Starting" ? "warm"
+    : j.phase === "Failed" || j.phase === "TimedOut" ? "fail"
+    : j.phase === "Cancelled" || j.held ? "idle"
+    : "accent";
+  return { word: m?.[1] ?? line, tone, detail: [m?.[2], m?.[3]].filter(Boolean).join(" · ") };
+}
+
 /** stateText: where a job is, and why it waits. */
 export function stateText(j: Job, now: number): string {
   const d = j.detail ?? {};
   switch (j.phase) {
-    case "Running": {
-      if (!j.startedAt) return "● 运行中";
-      const ran = now - Date.parse(j.startedAt);
-      return `● 运行中 · 已 ${fmtHours(ran)}，最多再 ${fmtHours(j.timeLimitSeconds * 1000 - ran)}`;
+    case "Running":
+    case "Starting": {
+      // its time, from its start being made (a console of before: from when it ran)
+      const word = j.phase === "Running" ? "● 运行中" : "● 启动中";
+      const since = j.attemptAt ?? (j.phase === "Running" ? j.startedAt : undefined);
+      if (!since) return word;
+      const ran = now - Date.parse(since);
+      return `${word} · 已 ${fmtHours(ran)}，最多再 ${fmtHours(j.timeLimitSeconds * 1000 - ran)}`;
     }
-    case "Starting":
-      return "● 启动中";
     case "Succeeded":
       return "已完成";
     case "Failed":
@@ -61,7 +163,16 @@ export function stateText(j: Job, now: number): string {
   let why = "等待";
   switch (j.reason) {
     case "capacity":
-      if (d.fit !== undefined && j.nodes === 0 && (j.tasks ?? 0) > 0)
+      if (d.free === undefined && d.freeCPU === undefined)
+        // another's: what is free for it is counted over its owner's machines, theirs to know
+        why = j.gpus > 0 ? "空闲卡不够" : "空闲核不够";
+      else if (d.fit !== undefined && j.roles?.length)
+        // a job of roles: how many of its ranks fit, each where its role may go
+        why =
+          j.gpus > 0
+            ? `空闲卡不够（${sizeText(j)}，${ranksOf(j)} 个里只放得下 ${d.fit} 个，共空 ${d.free ?? "?"} 卡）`
+            : `空闲核不够（${sizeText(j)}，${ranksOf(j)} 个里只放得下 ${d.fit} 个，共空 ${d.freeCPU ?? "?"} 核）`;
+      else if (d.fit !== undefined && j.nodes === 0 && (j.tasks ?? 0) > 0)
         // packed: how many of its ranks fit
         why =
           j.gpus > 0

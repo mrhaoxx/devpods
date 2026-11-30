@@ -71,6 +71,7 @@ export function Sidebar({ me, onNavigate }: { me: Me; onNavigate?: () => void })
     { to: "/configs", label: "配置", icon: "▧" },
     ...(me.features.reservations ? [{ to: "/reservations", label: "节点预约", icon: "▥" }] : []),
     ...(me.features.queue ? [{ to: "/queue", label: "我的任务", icon: "☰" }] : []),
+    ...(me.features.queue ? [{ to: "/cluster", label: "集群状态", icon: "▣" }] : []),
     ...(audit ? [{ to: "/sessions", label: "我的会话", icon: "◷" }] : []),
   ];
   const settings: Item[] = [{ to: "/settings", label: "密钥与凭证", icon: "⚙", hint: "SSH 公钥、访问令牌、镜像仓库凭证" }];

@@ -50,6 +50,7 @@ func jobListAsked(r *http.Request) bool {
 // starting, running); none: all. owner is an admin's to say.
 func (s *Server) listJobsFiltered(w http.ResponseWriter, r *http.Request, sess Session) {
 	ctx, q := r.Context(), r.URL.Query()
+	sees := s.nodeSight(ctx, sess)
 	want := map[string]bool{}
 	for _, st := range q["state"] {
 		if st == "active" {
@@ -103,7 +104,7 @@ func (s *Server) listJobsFiltered(w http.ResponseWriter, r *http.Request, sess S
 		return j.Spec.Owner == sess.User || sess.Admin || slices.ContainsFunc(jobClustersOf(j, partitions), shown)
 	}
 	view := func(j *devpodv1alpha1.Job) jobView {
-		v := viewOfJob(j, sess.User, sess.Admin)
+		v := viewOfJob(j, sess.User, sess.Admin, sees)
 		v.Cluster = jobCluster(j)
 		return v
 	}

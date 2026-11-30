@@ -31,10 +31,12 @@ describe("Sidebar", () => {
     const off = stubMe();
     const first = renderWithProviders(<Sidebar me={off} />, { me: off });
     expect(screen.queryByRole("link", { name: /任务/ })).toBeNull();
+    expect(screen.queryByRole("link", { name: /集群状态/ })).toBeNull();
     first.unmount();
     const on = stubMe({ features: { ...stubMe().features, queue: true } });
     const second = renderWithProviders(<Sidebar me={on} />, { me: on });
     expect(screen.getByRole("link", { name: /我的任务/ }).getAttribute("href")).toBe("/queue");
+    expect(screen.getByRole("link", { name: /集群状态/ }).getAttribute("href")).toBe("/cluster");
     expect(screen.queryByRole("link", { name: /全部任务/ })).toBeNull();
     second.unmount();
     const admin = stubMe({ admin: true, features: { ...stubMe().features, queue: true } });

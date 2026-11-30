@@ -1,6 +1,6 @@
 import type { ReactNode } from "react";
 
-type Tone = "neutral" | "accent" | "run" | "warm" | "fail" | "idle";
+export type Tone = "neutral" | "accent" | "run" | "warm" | "fail" | "idle";
 const tones: Record<Tone, string> = {
   neutral: "bg-sunk text-muted",
   accent: "bg-accent-soft text-accent",
@@ -10,9 +10,11 @@ const tones: Record<Tone, string> = {
   idle: "bg-idle-soft text-idle",
 };
 
-export function Badge({ tone = "neutral", children, title }: { tone?: Tone; children: ReactNode; title?: string }) {
+const sizes = { sm: "h-[18px] px-1.5 text-[11px]", md: "h-6 px-2 text-[13px]" };
+
+export function Badge({ tone = "neutral", size = "sm", children, title }: { tone?: Tone; size?: keyof typeof sizes; children: ReactNode; title?: string }) {
   return (
-    <span title={title} className={`inline-flex h-[18px] items-center rounded px-1.5 text-[11px] font-medium whitespace-nowrap ${tones[tone]}`}>
+    <span title={title} className={`inline-flex items-center rounded font-medium whitespace-nowrap ${sizes[size]} ${tones[tone]}`}>
       {children}
     </span>
   );

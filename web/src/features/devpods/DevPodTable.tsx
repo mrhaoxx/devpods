@@ -23,12 +23,12 @@ import {
 import { useDevPods, useMe, useNodeCeilings, useRecent } from "../../data/queries";
 import { devpodsStream } from "../../data/live/streams";
 import { useLiveEnabled, useLiveRow, useLiveValues } from "../../data/live/hooks";
+import { FilterBox } from "../../design/FilterBox";
 import { DataTable, type RowAction } from "../../design/DataTable";
 import { ActionMenu } from "../../design/ActionMenu";
 import { BulkToast, type BulkOutcome, type BulkProgress } from "../../design/BulkToast";
 import { Chip } from "../../design/Chip";
 import { Button } from "../../design/Button";
-import { Input } from "../../design/Form";
 import { ConfirmDialog } from "../../design/ConfirmDialog";
 import { EmptyState } from "../../design/EmptyState";
 import { copyText } from "../../design/Copy";
@@ -37,7 +37,6 @@ import { useUrlState, type Schema } from "../../lib/urlState";
 import { runBulk } from "../../lib/bulk";
 import { BulkDialog, type BulkKind } from "./BulkDialog";
 import { useNow } from "../../lib/useNow";
-import { useDebounced } from "../../lib/useDebounced";
 import { TableCtx, devpodColumns, sharedWithMe, toRow, type Pending, type Row } from "./columns";
 import { useReservationsNow } from "../reservations/useReservationsNow";
 import { groupRows } from "./groups";
@@ -107,21 +106,6 @@ const flat = (rows: Row[]): Row[] => {
   return rows.flatMap((r) => r.group?.members ?? [r]).filter((r) => !seen.has(keyOf(r)) && seen.add(keyOf(r)));
 };
 
-// The filter box keeps what is typed and hands it on once typing pauses:
-// with a thousand rows, redrawing the table on every key lags. A query
-// changed elsewhere (back, a link) shows in the box.
-function FilterBox({ value, onChange }: { value: string; onChange: (q: string) => void }) {
-  const [text, setText] = useDebounced(value, onChange);
-  return (
-    <Input
-      aria-label="过滤"
-      placeholder="过滤：Running gpu>0 owner: node: image:"
-      value={text}
-      onChange={(e) => setText(e.target.value)}
-      className="mono !h-7 w-72 text-xs max-[700px]:w-full"
-    />
-  );
-}
 
 export function DevPodTable({ scope }: { scope: "mine" | "all" }) {
   const me = useMe().data;
@@ -330,7 +314,7 @@ export function DevPodTable({ scope }: { scope: "mine" | "all" }) {
     <TableCtx.Provider value={{ scope, now, recent: recent.data, pending, reservations, ceiling }}>
       <div className="flex h-full min-h-0 flex-col">
         <div className="flex flex-wrap items-center gap-2 border-b border-line px-3 py-2">
-          <FilterBox value={url.q} onChange={(q) => setUrl({ q })} />
+          <FilterBox placeholder="过滤：Running gpu>0 owner: node: image:" value={url.q} onChange={(q) => setUrl({ q })} />
           {PHASES.map((p) => (
             <Chip
               key={p}

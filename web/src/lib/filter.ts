@@ -16,7 +16,8 @@ export type Filterable = { name: string; owner: string; node?: string; phase?: s
 
 const PHASES = new Set(["running", "pending", "stopped", "failed"]);
 
-function tokens(s: string): string[] {
+/** tokens: the box's terms — split at spaces, "quoted text" one term, a lone "+" none. */
+export function tokens(s: string): string[] {
   const out: string[] = [];
   const re = /"([^"]*)"|(\S+)/g;
   for (let m = re.exec(s); m; m = re.exec(s)) out.push(m[1] ?? m[2]);

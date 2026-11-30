@@ -20,6 +20,7 @@ import { ManagedNodesPage } from "../features/nodes/ManagedNodesPage";
 import { HttpAuthPage } from "../features/devpods/HttpAuthPage";
 import { ReservationsPage } from "../features/reservations/ReservationsPage";
 import { QueuePage } from "../features/queue/QueuePage";
+import { ClusterPage } from "../features/cluster/ClusterPage";
 import { JobPage } from "../features/queue/JobPage";
 import { AdminQueuePage } from "../features/queue/AdminQueuePage";
 import { AccessPage } from "../features/access/AccessPage";
@@ -49,6 +50,7 @@ export function AppRoutes() {
         <Route path="reservations" element={<ReservationsPage />} />
         <Route path="queue" element={<QueuePage />} />
         <Route path="queue/:cluster/:id" element={<JobPage />} />
+        <Route path="cluster" element={<ClusterPage />} />
         <Route path="images" element={<ImagesPage />} />
         <Route path="configs" element={<ConfigsPage />} />
         <Route path="configs/new" element={<ConfigEditor key="new" />} />

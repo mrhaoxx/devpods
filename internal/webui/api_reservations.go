@@ -667,6 +667,12 @@ func (s *Server) handleCreateReservation(w http.ResponseWriter, r *http.Request)
 		}
 		user = req.User
 	}
+	// a machine the caller may not know of is not there — before it is said
+	// to be reservable or not, or how much it has
+	if !sess.Admin && !s.mayManageReservation(r.Context(), sess, req.Node) && s.unseenNode(r.Context(), sess, req.Node) {
+		s.writeServerErr(w, noSuchNode(req.Node))
+		return
+	}
 	n, apiErr := s.reservableNode(r.Context(), req.Node)
 	if apiErr != nil {
 		s.writeServerErr(w, apiErr)
@@ -690,6 +696,10 @@ func (s *Server) handleCreateReservation(w http.ResponseWriter, r *http.Request)
 	switch {
 	case err != nil:
 		s.writeErr(w, http.StatusInternalServerError, "INTERNAL", err.Error(), nil)
+		return
+	case !d.Allow && user == sess.User && !sess.Admin && !s.mayManageReservation(r.Context(), sess, n.Name):
+		// one's own, on a machine one may not use: not there (the rules may have changed since the check above)
+		s.writeServerErr(w, noSuchNode(n.Name))
 		return
 	case !d.Allow:
 		s.writeErr(w, http.StatusForbidden, "ACL_DENIED", fmt.Sprintf("%s may not use node %s", user, n.Name), nil)
@@ -950,6 +960,10 @@ func (s *Server) handleSetReservable(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		if !gs.Has(devpodv1alpha1.PermSetReservable, sess.User, groups, s.resCluster(r.Context()), &access.Node{Name: n.Name, Labels: n.Labels}) {
+			if s.unseenNode(r.Context(), sess, n.Name) { // not one to know of: as if not there
+				s.writeErr(w, http.StatusNotFound, "NOT_FOUND", "node not found", nil)
+				return
+			}
 			s.writeErr(w, http.StatusForbidden, "FORBIDDEN", "you may not switch this machine reservable", nil)
 			return
 		}

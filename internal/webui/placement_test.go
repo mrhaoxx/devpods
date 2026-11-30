@@ -222,7 +222,8 @@ func TestLaunchConfigChecks(t *testing.T) {
 	bob := p.as("lc-bob")
 	apiCall(t, srv, "POST", "/api/configs", bob, jsonBody(map[string]any{"id": "pin", "title": "pin", "content": launchYAML("${NAME}", "1", pinExtra)}), http.StatusCreated)
 	items := launchItems(t, apiCall(t, srv, "POST", "/api/configs/lc-bob-pin/launch", bob, jsonBody(map[string]any{"vars": map[string]string{"NAME": "x"}, "nodes": []string{p.n1}}), http.StatusUnprocessableEntity))
-	if len(items) != 1 || items[0].OK || !strings.Contains(items[0].Code+items[0].Message, "ACL_DENIED") && !strings.Contains(items[0].Message, "may not use") {
+	// a machine bob may not use is not his to know of: as if not there
+	if len(items) != 1 || items[0].OK || items[0].Message != fmt.Sprintf("node %q not found", p.n1) {
 		t.Fatalf("launch: %+v", items)
 	}
 	if devpodExists(t, "lc-bob-x") {

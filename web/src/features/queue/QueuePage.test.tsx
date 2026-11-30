@@ -24,7 +24,7 @@ describe("QueuePage", () => {
     vi.useRealTimers();
   });
 
-  it("my jobs in progress: what each is doing and where; the tabs say how many; no help paragraph", async () => {
+  it("my jobs in one list, every state: what each is doing and where; the state chips say how many; no tabs", async () => {
     vi.useFakeTimers({ toFake: ["Date"] });
     vi.setSystemTime(new Date("2026-11-27T04:00:00Z"));
     const running = { ...jobs[0], owner: "u", mine: true, canManage: true, cluster: "st", ranks: [{ rank: 0, node: "g1" }, { rank: 1, node: "g2" }] };
@@ -36,9 +36,13 @@ describe("QueuePage", () => {
     await screen.findByText(/run01 · sft/);
     const first = calls.find((c) => c.url.pathname === "/api/jobs")!;
     expect(first.url.searchParams.get("mine")).toBe("1");
-    expect(first.url.searchParams.getAll("state")).toEqual(["active"]);
-    expect(within(screen.getByRole("button", { name: /进行中/ })).getByText("2")).toBeTruthy();
-    expect(within(screen.getByRole("button", { name: /已结束/ })).getByText("1284")).toBeTruthy();
+    expect(first.url.searchParams.getAll("state")).toEqual(["Queued", "Starting", "Running", "Succeeded", "Failed", "Cancelled", "TimedOut"]);
+    expect(within(screen.getByRole("button", { name: /^排队/ })).getByText("1")).toBeTruthy();
+    expect(within(screen.getByRole("button", { name: /^运行中/ })).getByText("1")).toBeTruthy();
+    expect(within(screen.getByRole("button", { name: /^成功/ })).getByText("1280")).toBeTruthy();
+    expect(within(screen.getByRole("button", { name: /^失败/ })).getByText("4")).toBeTruthy();
+    for (const tab of ["全部", "进行中", "已结束"]) expect(screen.queryByRole("button", { name: new RegExp(`^${tab}`) })).toBeNull();
+    expect(screen.getByLabelText("过滤")).toBeTruthy();
     const table = screen.getByRole("table");
     for (const h of ["任务", "状态", "在哪", "规模"]) expect(within(table).getByText(h)).toBeTruthy();
     expect(within(table).queryByText("用户")).toBeNull(); // they are all mine
@@ -50,40 +54,31 @@ describe("QueuePage", () => {
     expect(await screen.findByText("job page")).toBeTruthy();
   });
 
-  it("the top bar's cluster choice narrows my lists; with no history kept, 已结束 says so", async () => {
+  it("the top bar's cluster choice narrows my list; with no history kept, it says so; no line page, no free cards (集群状态 says them)", async () => {
     const calls = stubFetch({ "/api/jobs": { items: [], counts: {} }, "/api/jobs/free": { items: [] } });
     renderWithProviders(
       <Routes>
         <Route path="/queue" element={<QueuePage />} />
       </Routes>,
-      { me: stubMe({ features: { ...stubMe().features, queue: true, audit: false } }), route: "/queue?cluster=st&tab=ended" },
+      { me: stubMe({ features: { ...stubMe().features, queue: true, audit: false } }), route: "/queue?cluster=st" },
     );
-    await waitFor(() => expect(calls.filter((c) => c.url.pathname === "/api/jobs").length).toBeGreaterThan(1));
+    await waitFor(() => expect(calls.filter((c) => c.url.pathname === "/api/jobs").length).toBeGreaterThan(0));
     expect(calls.filter((c) => c.url.pathname === "/api/jobs").every((c) => c.url.searchParams.get("cluster") === "st")).toBe(true);
     expect(await screen.findByText(/这个控制台没有保留历史任务/)).toBeTruthy();
-  });
-
-  it("the cards free now: a card for each cluster with some and each partition, the rest folded", async () => {
-    const free = (cluster: string, gpu: number, total: number) => ({ cluster, gpu, cpu: 10, maxGPU: gpu, machines: 1, models: total ? [{ model: "A100", gpu, total, machines: 1 }] : [] });
-    stubFetch({
-      "/api/jobs": { items: [] },
-      "/api/jobs/free": { items: [free("mulan", 16, 64), free("st", 0, 32), free("yc", 0, 0)] },
-      "/api/partitions": { items: [{ name: "gpu", clusters: ["mulan", "st"] }] },
-    });
-    page();
-    const mulan = within(await screen.findByRole("group", { name: "mulan 空闲" }));
-    expect(mulan.getByText("16")).toBeTruthy();
-    expect(mulan.getByText("/ 64 卡")).toBeTruthy();
-    expect(within(await screen.findByRole("group", { name: "分区 gpu（mulan、st） 空闲" })).getByText("/ 96 卡")).toBeTruthy();
-    expect(screen.queryByRole("group", { name: "st 空闲" })).toBeNull();
-    fireEvent.click(screen.getByRole("button", { name: /另 2 个集群没有空卡/ }));
-    expect(screen.getByRole("group", { name: "st 空闲" })).toBeTruthy();
+    expect(screen.queryByRole("link", { name: /队列/ })).toBeNull();
+    expect(calls.some((c) => c.url.pathname === "/api/jobs/free")).toBe(false);
   });
 
   it("a failed refresh keeps what was shown, saying so", async () => {
-    let n = 0;
+    // each list's first answer, then the server is down
+    const seen = new Set<string>();
     stubFetch({
-      "/api/jobs": () => (n++ === 0 ? { items: jobs } : new Response(JSON.stringify({ code: "UNAVAILABLE", message: "down" }), { status: 503 })),
+      "/api/jobs": (u: URL) => {
+        const k = u.searchParams.getAll("state").join();
+        if (seen.has(k)) return new Response(JSON.stringify({ code: "UNAVAILABLE", message: "down" }), { status: 503 });
+        seen.add(k);
+        return { items: jobs };
+      },
     });
     const { client } = page();
     await screen.findByText(/run01 · sft/);
@@ -118,12 +113,12 @@ describe("QueuePage", () => {
     await waitFor(() => expect(calls.some((c) => c.method === "PATCH" && c.url.pathname === "/api/devpods/u-dev" && c.body === JSON.stringify({ running: false }))).toBe(true));
   });
 
-  it("已结束 lists my ended jobs, the last to end first, a page at a time; the search is the server's", async () => {
+  it("the chips and the filter box are the server's: states, cluster, name; the ended come as the list scrolls", async () => {
     const old = (id: string, finishedAt: string) => ({ ...jobs[1], id, phase: "Succeeded", position: undefined, reason: undefined, detail: undefined, finishedAt });
-    const ended = (u: URL) => u.searchParams.getAll("state").includes("Succeeded");
+    const succeeded = (u: URL) => u.searchParams.getAll("state").join() === "Succeeded";
     const calls = stubFetch({
       "/api/jobs": (u: URL) =>
-        !ended(u) ? { items: [jobs[1]], counts: { Queued: 1, Succeeded: 2 } } : u.searchParams.get("cursor") === "c2" ? { items: [old("old02", "2026-11-26T01:00:00Z")], next: "" } : { items: [old("old01", "2026-11-27T01:00:00Z")], next: "c2" },
+        !succeeded(u) ? { items: [jobs[1]], counts: { Queued: 1, Succeeded: 2 } } : u.searchParams.get("cursor") === "c2" ? { items: [old("old02", "2026-11-26T01:00:00Z")], next: "" } : { items: [old("old01", "2026-11-27T01:00:00Z")], next: "c2" },
       "/api/jobs/free": { items: [] },
     });
     // the table's box has a height (jsdom gives none): its end is in sight
@@ -137,50 +132,22 @@ describe("QueuePage", () => {
     try {
       page();
       await screen.findByText(/mine1/);
-      fireEvent.click(screen.getByRole("button", { name: /已结束/ }));
+      fireEvent.click(screen.getByRole("button", { name: /^成功/ }));
       expect(await screen.findByText(/old01/)).toBeTruthy();
       expect(await screen.findByText(/old02/)).toBeTruthy();
-      const pages = calls.filter((c) => c.url.pathname === "/api/jobs" && ended(c.url));
-      expect(pages[0].url.searchParams.getAll("state")).toEqual(["Succeeded", "Failed", "TimedOut", "Cancelled"]);
+      const pages = calls.filter((c) => c.url.pathname === "/api/jobs" && succeeded(c.url));
       expect(pages[0].url.searchParams.get("mine")).toBe("1");
       expect(pages.some((c) => c.url.searchParams.get("cursor") === "c2")).toBe(true);
-      fireEvent.change(screen.getByLabelText("搜索名称或 ID"), { target: { value: "sft" } });
-      await waitFor(() => expect(calls.some((c) => c.url.pathname === "/api/jobs" && ended(c.url) && c.url.searchParams.get("q") === "sft")).toBe(true));
+      fireEvent.change(screen.getByLabelText("过滤"), { target: { value: "cluster:st sft 失败" } });
+      await waitFor(() =>
+        expect(
+          calls.some((c) => c.url.pathname === "/api/jobs" && c.url.searchParams.get("cluster") === "st" && c.url.searchParams.get("q") === "sft" && c.url.searchParams.getAll("state").join() === "Succeeded,Failed"),
+        ).toBe(true),
+      );
     } finally {
       if (own) Object.defineProperty(HTMLElement.prototype, "clientHeight", own);
       else delete (HTMLElement.prototype as { clientHeight?: number }).clientHeight;
     }
-  });
-
-  it("队列 shows the line as everyone sees it, read only: others' rows have no menu and do not open, mine are marked and open", async () => {
-    const calls = stubFetch({
-      "/api/jobs": (u: URL) =>
-        u.searchParams.get("mine") === "1"
-          ? { items: [jobs[1]], counts: { Queued: 1 } }
-          : { items: [{ ...jobs[0], position: undefined }, { ...jobs[1], position: 1 }], devpods: [{ owner: "carol", mine: false, priority: 0, position: 2, reason: "capacity", queuedAt: "2026-11-27T01:00:00Z", gpus: 1, cpus: 4 }] },
-      "/api/jobs/free": { items: [] },
-    });
-    page();
-    await screen.findByText(/mine1/);
-    fireEvent.click(screen.getByRole("button", { name: "队列" }));
-    await screen.findByText(/run01 · sft/);
-    const lineCall = calls.find((c) => c.url.pathname === "/api/jobs" && c.url.searchParams.get("mine") !== "1")!;
-    expect(lineCall.url.searchParams.getAll("state")).toEqual(["active"]);
-    const table = screen.getByRole("table");
-    for (const h of ["排位", "任务", "用户", "状态", "规模"]) expect(within(table).getByText(h)).toBeTruthy();
-    expect(within(table).getByText("u（我）")).toBeTruthy();
-    expect(within(table).getByText("alice")).toBeTruthy();
-    expect(screen.queryByRole("button", { name: /操作$/ })).toBeNull();
-    expect(screen.queryByLabelText("选择 /mine1")).toBeNull();
-    // in the line's order: the one under way, then by place — a DevPod in line among the jobs
-    const texts = screen.getAllByRole("row").map((r) => r.textContent ?? "");
-    const at = (t: string) => texts.findIndex((x) => x.includes(t));
-    expect(at("run01")).toBeLessThan(at("mine1"));
-    expect(at("mine1")).toBeLessThan(at("DevPod"));
-        fireEvent.click(screen.getByText(/run01 · sft/)); // another's: stays
-    expect(screen.queryByText("job page")).toBeNull();
-    fireEvent.click(screen.getByText(/mine1 · eval/));
-    expect(await screen.findByText("job page")).toBeTruthy();
   });
 
   it("a config of roles is submitted as a job of roles: its roles, a command for each if said, no sizes", async () => {

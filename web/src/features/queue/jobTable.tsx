@@ -4,7 +4,7 @@
 import { useMemo, useRef, useState, type ReactNode } from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import type { ColumnDef } from "@tanstack/react-table";
-import { cancelJob, patchDevPod, patchJob, resubmitJob, setQueuePriority, type Job, type QueuedDevPod } from "../../data/api";
+import { cancelJob, patchDevPod, patchJob, resubmitJob, setQueuePriority, type Job, type JobPage, type QueuedDevPod } from "../../data/api";
 import { ActionMenu } from "../../design/ActionMenu";
 import { ConfirmDialog } from "../../design/ConfirmDialog";
 import type { RowAction } from "../../design/DataTable";
@@ -45,6 +45,15 @@ export function inLine(items: Job[], devpods: QueuedDevPod[] | undefined): Job[]
     .sort((a, b) => rank(a.j) - rank(b.j) || (rank(a.j) === 1 ? (a.j.position ?? 0) - (b.j.position ?? 0) : 0) || a.i - b.i)
     .map((x) => x.j);
 }
+/** listRows: a paged job list's rows — the first page's under way in the
+ * line's order (the DevPods waiting among them), then its ended, then the
+ * later pages as they came. */
+export function listRows(pages: JobPage[] | undefined): Job[] {
+  const first = pages?.[0]?.items ?? [];
+  const going = first.filter((j) => !jobEnded(j));
+  return [...inLine(going, pages?.[0]?.devpods), ...first.filter(jobEnded), ...(pages?.slice(1).flatMap((p) => p.items) ?? [])];
+}
+
 export const rowId = (j: Job) => `${j.cluster ?? ""}/${j.id}`;
 
 /** where: the cluster a job runs in (and its machines), or the partition it waits in. */
@@ -135,7 +144,7 @@ export function useJobTable(opts: { columns: JobColumn[]; now: number; readOnly?
           </span>
         ),
       },
-      owner: { id: "owner", header: "用户", meta: { priority: 1, width: 100, mono: true }, cell: ({ row }) => (row.original.mine ? `${row.original.owner}（我）` : row.original.owner) },
+      owner: { id: "owner", header: "用户", meta: { priority: 1, width: 100, mono: true }, cell: ({ row }) => row.original.owner },
       state: { id: "state", header: "状态", meta: { priority: 1, width: 360 }, cell: ({ row }) => stateText(row.original, now) },
       where: { id: "where", header: "在哪", meta: { priority: 1, width: 190, mono: true }, cell: ({ row }) => whereText(row.original) },
       cluster: { id: "cluster", header: "集群", meta: { priority: 2, width: 110, mono: true }, cell: ({ row }) => row.original.cluster ?? (row.original.partition ? `分区 ${row.original.partition}` : "") },

@@ -206,7 +206,7 @@ func rankDevPodAt(job *devpodv1alpha1.Job, rank int32, node, ns, master string, 
 	dropHostnameAffinity(spec)
 	// Kubernetes ends it too if nobody else does (the console away at the
 	// time limit): its time limit and some more — the console's end, from
-	// when all ranks run, comes first
+	// its start being made (jobSince), comes first
 	deadline := int64(job.Spec.TimeLimit.Duration/time.Second) + jobDeadlineSlack
 	spec.ActiveDeadlineSeconds = &deadline
 

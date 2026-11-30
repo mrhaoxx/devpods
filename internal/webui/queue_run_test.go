@@ -344,3 +344,37 @@ func TestQueueTwoRanksOneMachine(t *testing.T) {
 		t.Fatalf("rank 1: %d, rank 2: %d", logs("1"), logs("2"))
 	}
 }
+
+// The time limit counts from the start being made: a job still starting
+// when it is up ends timed out (its machines are not held past it).
+func TestTimeLimitCountsStarting(t *testing.T) {
+	p, clock := queueRig(t, "tl", "tl-alice")
+	p.s.Queue.GangTimeout = 2 * time.Hour
+	id := submit(t, p, "tl-alice", 1, 4, map[string]any{"timeLimitSeconds": 1800})
+	roundUntil(t, p, id, devpodv1alpha1.JobStarting)
+	*clock = clock.Add(31 * time.Minute)
+	if j := roundUntil(t, p, id, devpodv1alpha1.JobTimedOut); j.Status.Reason != "time-limit" {
+		t.Fatalf("%+v", j.Status)
+	}
+}
+
+// A job ended while its ranks run (cancelled here) says them stopped: a
+// rank's last phase seen is not left "Running" on a job that ended.
+func TestEndedJobRanksStopped(t *testing.T) {
+	p, _ := queueRig(t, "es", "es-alice")
+	id := submit(t, p, "es-alice", 1, 1, nil)
+	roundUntil(t, p, id, devpodv1alpha1.JobStarting)
+	setRank(t, ranksBecome(t, id, 1)[0].Name, devpodv1alpha1.DevPodRunning, nil)
+	roundUntil(t, p, id, devpodv1alpha1.JobRunning)
+	roundsUntil(t, p, "rank seen running", func() bool {
+		j := jobNow(t, id)
+		return len(j.Status.Ranks) == 1 && j.Status.Ranks[0].Phase == string(devpodv1alpha1.DevPodRunning)
+	})
+	if rec := doJSON(t, p.s.HandleCancelJobForTest(), "DELETE", "/api/jobs/"+id, map[string]string{"id": id}, p.as("es-alice"), ""); rec.Code != http.StatusNoContent {
+		t.Fatalf("cancel: %d %s", rec.Code, rec.Body)
+	}
+	j := roundUntil(t, p, id, devpodv1alpha1.JobCancelled)
+	if got := j.Status.Ranks[0].Phase; got != "Stopped" {
+		t.Fatalf("rank after the job was cancelled: %q", got)
+	}
+}

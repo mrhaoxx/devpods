@@ -369,7 +369,8 @@ func TestReservationNeedsRule(t *testing.T) {
 		t.Fatalf("no need, reserved anyway: %d %+v", code, v)
 	}
 	setRules(t, onNode(node, devpodv1alpha1.AccessEffect{}))
-	if code, v := reserveAs(t, s, alice, node, slot, slot.Add(time.Hour)); code != http.StatusForbidden || v.Code != "ACL_DENIED" {
+	// a machine one may not use is not one's to know of: as if not there
+	if code, v := reserveAs(t, s, alice, node, slot, slot.Add(time.Hour)); code != http.StatusBadRequest || v.Message != fmt.Sprintf("node %q not found", node) {
 		t.Fatalf("denied: %d %+v", code, v)
 	}
 }

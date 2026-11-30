@@ -668,3 +668,28 @@ func TestPartitionEntryClusters(t *testing.T) {
 		}
 	}
 }
+
+// A job of roles waiting for room says its roles' own asks: what it needs
+// is theirs added up (not its largest ask times all its ranks), and what
+// fits is its ranks placed on the room there is, the largest first — one
+// free machine is one GPU role's, not both — the cards free those of the
+// machines its card roles may have.
+func TestPlanRolesShortfall(t *testing.T) {
+	j := qjob("r", 0, 0, 8, time.Hour, 0)
+	j.Spec.Tasks, j.Spec.CPUsPerNode = 3, resource.MustParse("127")
+	role := func(name string, gpus int32, cpus string) devpodv1alpha1.JobRole {
+		return devpodv1alpha1.JobRole{Name: name, Replicas: 1, GPUs: gpus, CPUs: resource.MustParse(cpus)}
+	}
+	j.Spec.Roles = []devpodv1alpha1.JobRole{role("prefill", 8, "127"), role("decode", 8, "127"), role("router", 0, "8")}
+	busy := qrun("busy", 0, false, 8, time.Hour, -time.Minute, "a")
+	p := planQueue(view([]qMachine{machine8("a"), machine8("b")}, []qRun{busy}, j))
+	w := p.Waits["r"]
+	if started(p, "r") != nil || w.Reason != "capacity" {
+		t.Fatalf("%+v", w)
+	}
+	for k, want := range map[string]string{"need": "16", "needCPU": "262", "fit": "2", "free": "8"} {
+		if w.Detail[k] != want {
+			t.Errorf("%s = %q, want %q (%v)", k, w.Detail[k], want, w.Detail)
+		}
+	}
+}

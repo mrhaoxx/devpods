@@ -32,22 +32,33 @@ describe("JobPage", () => {
       "/api/jobs/abc12/logs": (u: URL) => new Response(`output of rank ${u.searchParams.get("rank")}\n`, { status: 200, headers: { "Content-Type": "text/plain" } }),
     });
     page();
-    expect(await screen.findByText("失败（退出码 3）")).toBeTruthy();
-    expect(screen.getByText("torchrun t.py")).toBeTruthy();
-    const ranks = within(screen.getByRole("table", { name: "各台" }));
-    expect(ranks.getByText("g2")).toBeTruthy();
-    expect(ranks.getByText("3")).toBeTruthy();
+    // its state a badge, the words after it
+    const state = await screen.findByLabelText("状态");
+    expect(within(state).getByText("失败")).toBeTruthy();
+    expect(state.textContent).toContain("退出码 3");
+    expect(screen.getByLabelText("命令").textContent).toContain("torchrun t.py");
+    expect(screen.getByRole("group", { name: "时间线" }).textContent).toContain("失败");
+    // not today: its day said too
+    expect(screen.getByRole("group", { name: "时间线" }).textContent).toContain("11-27 08:00 提交");
+    const squares = within(screen.getByRole("list", { name: "角色" }));
+    // its size whole, each machine's cores too
+    expect(squares.getByTitle("2 台 × 8 卡 · 每台 96 核")).toBeTruthy();
+    expect(squares.getByRole("img", { name: "1 · g2 · 失败 · 退出码 3" })).toBeTruthy();
+    // every replica said, each on its line, whatever the output shows
+    const each = () => within(screen.getByRole("list", { name: "各台" })).getAllByRole("listitem").map((li) => li.textContent);
+    expect(each()).toEqual(["0g1已完成退出码 0", "1g2失败退出码 3"]);
     // all ranks together at first, each line saying its rank; the output has most of the page
     const out = within(screen.getByRole("region", { name: "输出" }));
     await out.findByText(/output of rank 1/);
     expect(Array.from(out.getByRole("log").querySelectorAll("[data-line]")).map((r) => r.textContent)).toEqual(["0│ output of rank 0", "1│ output of rank 1"]);
-    // one rank: from the choice above the output, or by clicking it in 各台
+    // one rank: from the choice above the output
     fireEvent.click(out.getByRole("radio", { name: "1" }));
     await waitFor(() => expect(Array.from(out.getByRole("log").querySelectorAll("[data-line]")).map((r) => r.textContent)).toEqual(["output of rank 1"]));
     expect(calls.some((c) => c.url.pathname === "/api/jobs/abc12/logs" && c.url.searchParams.get("rank") === "1" && c.url.searchParams.has("tail") && !c.url.searchParams.has("follow"))).toBe(true);
     expect(screen.getByRole("link", { name: "下载" }).getAttribute("href")).toBe("/api/jobs/abc12/logs?rank=1");
-    fireEvent.click(ranks.getByText("g1"));
-    await waitFor(() => expect(out.getByRole("radio", { name: "0" }).getAttribute("aria-checked")).toBe("true"));
+    // the squares are to look at: they pick nothing, and the lines stay
+    expect(squares.queryAllByRole("button")).toHaveLength(0);
+    expect(each()).toHaveLength(2);
   });
 
   it("a job's owner changes its priority up to the cap, and holds and releases it while it waits", async () => {
@@ -76,9 +87,11 @@ describe("JobPage", () => {
     const held = { ...ended, phase: "Queued", reason: "held", held: true, ranks: undefined, startedAt: undefined, finishedAt: undefined, detail: undefined };
     const calls = stubFetch({ "/api/jobs/abc12": held, "PATCH /api/jobs/abc12": held, "/api/jobs/abc12/history": { items: [], next: "" } });
     page();
-    expect(await screen.findByText("⏸ 已暂停 · 恢复后回到原来的位置")).toBeTruthy();
+    expect((await screen.findByLabelText("状态")).textContent).toBe("已暂停恢复后回到原来的位置");
     fireEvent.click(screen.getByRole("button", { name: "恢复" }));
     await waitFor(() => expect(calls.some((c) => c.method === "PATCH" && c.body === JSON.stringify({ held: false }))).toBe(true));
+    // held: out of the line, no waiting picture asked for
+    expect(calls.some((c) => c.url.pathname.endsWith("/wait"))).toBe(false);
   });
 
   it("a job that ends when stopped says so", async () => {
@@ -87,21 +100,7 @@ describe("JobPage", () => {
       "/api/jobs/abc12/logs": () => new Response("", { status: 200, headers: { "Content-Type": "text/plain" } }),
     });
     page();
-    expect(await screen.findByText("结束，不再排队")).toBeTruthy();
-  });
-
-  it("记录 lists what was done to the job", async () => {
-    stubFetch({
-      "/api/jobs/abc12": ended,
-      "/api/jobs/abc12/logs": () => new Response("", { status: 200, headers: { "Content-Type": "text/plain" } }),
-      "/api/jobs/abc12/history": {
-        items: [{ ts: "2026-11-27T09:00:00Z", kind: "job", object: "abc12", owner: "alice", actor: "system:queue", via: "system", action: "start", detail: "g1,g2" }],
-        next: "",
-      },
-    });
-    page();
-    expect(await screen.findByText("启动")).toBeTruthy();
-    expect(screen.getByText("g1,g2")).toBeTruthy();
+    expect(await screen.findByText(/被停即结束/)).toBeTruthy();
   });
 
   it("a job started more than once: each start's output, the last first", async () => {
@@ -111,6 +110,8 @@ describe("JobPage", () => {
     });
     page();
     expect((await screen.findAllByText(/attempt last/)).length).toBe(2); // both ranks'
+    // started again: what came before its last start is not all waiting
+    expect(screen.getByRole("group", { name: "时间线" }).textContent).toContain("此前 1h");
     fireEvent.click(screen.getByRole("radio", { name: "0" }));
     fireEvent.change(screen.getByLabelText("看第几次"), { target: { value: "1" } });
     expect(await screen.findByText(/attempt 1/)).toBeTruthy();
@@ -125,19 +126,22 @@ describe("JobPage", () => {
       "/api/jobs/abc12/logs": new Response("x", { status: 200 }),
     });
     const { client } = page();
-    expect(await screen.findByText("失败（退出码 3）")).toBeTruthy();
+    expect((await screen.findByLabelText("状态")).textContent).toContain("退出码 3");
     await act(() => client.refetchQueries({ queryKey: ["job", "abc12"] }));
     expect(await screen.findByText(/刷新失败/)).toBeTruthy();
-    expect(screen.getByText("失败（退出码 3）")).toBeTruthy();
+    expect(screen.getByLabelText("状态").textContent).toContain("退出码 3");
   });
 
   it("another user's job: no output, no command, no buttons", async () => {
     stubFetch({ "/api/jobs/abc12": { ...ended, owner: "carol", mine: false, canManage: false, command: undefined, workdir: undefined, phase: "Running", detail: undefined } });
     page();
-    expect(await screen.findByText(/运行中/)).toBeTruthy();
+    expect((await screen.findByLabelText("状态")).textContent).toContain("运行中");
     expect(screen.queryByLabelText("看第几台")).toBeNull();
     expect(screen.queryByText("torchrun t.py")).toBeNull();
     expect(screen.queryByRole("button", { name: "取消任务" })).toBeNull();
+    expect(screen.getByText("输出只有任务的主人和管理员能看")).toBeTruthy();
+    expect(screen.getByText(/^用户 carol/)).toBeTruthy();
+    expect(screen.queryByLabelText("命令")).toBeNull();
   });
 
   it("取消 asks first, then cancels", async () => {
@@ -186,17 +190,26 @@ describe("JobPage", () => {
       "POST /api/jobs/r1/peers/ps/0/restart": { want: "restart", state: "ended" },
     });
     page("/queue/st/r1");
-    const said = within(await screen.findByRole("list", { name: "角色" })).getAllByRole("listitem").map((li) => li.textContent);
-    expect(said).toEqual(["ps ×1  2 核python ps.py", "worker ×2  4 卡  8 核  主python train.py"]);
-    const ranks = within(screen.getByRole("table", { name: "各台" }));
-    expect(ranks.getByText("ps/0")).toBeTruthy();
-    expect(ranks.getByText("worker/1")).toBeTruthy();
-    expect(ranks.getByText(/重启 1 次/)).toBeTruthy();
+    const rows = within(await screen.findByRole("list", { name: "角色" }));
+    const worker = within(rows.getByRole("listitem", { name: "worker" }));
+    expect(worker.getByText("主")).toBeTruthy();
+    expect(worker.getByText("2×4 卡")).toBeTruthy();
+    expect(worker.getAllByRole("img")).toHaveLength(2);
+    // running: no waiting picture asked for
+    expect(calls.some((c) => c.url.pathname.endsWith("/wait"))).toBe(false);
     // the output's choice says the roles
     expect(screen.getByRole("radio", { name: "worker/1" })).toBeTruthy();
-    // the master's replicas are not stopped; the ps, ended, may be started again
-    expect(ranks.queryByRole("button", { name: "停止" })).toBeNull();
-    fireEvent.click(ranks.getByRole("button", { name: "重启" }));
+    // the master role's command
+    expect(screen.getByLabelText("命令").textContent).toContain("python train.py");
+    // each replica its line: a replica of the master is not stopped; the ps, ended, may be started again
+    const lines = within(screen.getByRole("list", { name: "各台" }));
+    expect(lines.getAllByRole("listitem")).toHaveLength(3);
+    const w1 = within(lines.getByRole("listitem", { name: "worker/1" }));
+    expect(w1.getByRole("link", { name: "u-r1-worker-1" })).toBeTruthy();
+    expect(w1.queryByRole("button", { name: "停止" })).toBeNull();
+    const ps = within(lines.getByRole("listitem", { name: "ps/0" }));
+    expect(ps.getByText(/重启 1 次/)).toBeTruthy();
+    fireEvent.click(ps.getByRole("button", { name: "重启" }));
     await waitFor(() => expect(calls.some((c) => c.method === "POST" && c.url.pathname === "/api/jobs/r1/peers/ps/0/restart")).toBe(true));
   });
 
@@ -213,9 +226,120 @@ describe("JobPage", () => {
     });
     page("/queue/a/x1");
     expect(await screen.findByText("分区 gpu（可跨集群）")).toBeTruthy();
-    const ranks = within(screen.getByRole("table", { name: "各台" }));
-    expect(ranks.getByText("集群")).toBeTruthy();
-    expect(ranks.getByText("b")).toBeTruthy();
-    expect(ranks.getByRole("link", { name: "u-x1-1" }).getAttribute("href")).toBe("/devpods/b/u-x1-1");
+    const one = within(within(screen.getByRole("list", { name: "各台" })).getByRole("listitem", { name: "1" }));
+    expect(one.getByText(/b\/h1/)).toBeTruthy();
+    expect(one.getByRole("link", { name: "u-x1-1" }).getAttribute("href")).toBe("/devpods/b/u-x1-1");
+  });
+
+  it("a job that never ran: its wait drawn, its roles not started, no output", async () => {
+    stubFetch({
+      "/api/jobs/abc12": {
+        ...ended, phase: "Cancelled", startedAt: undefined, finishedAt: "2026-11-27T00:02:00Z", ranks: undefined, detail: undefined, nodes: 0, tasks: 2,
+        roles: [{ name: "big", replicas: 1, master: true, cpus: 10 }, { name: "small", replicas: 1, cpus: 1 }],
+      },
+    });
+    page();
+    const life = await screen.findByRole("group", { name: "时间线" });
+    expect(life.textContent).toContain("等待 2m");
+    expect(life.textContent).toContain("取消");
+    expect(within(screen.getByRole("list", { name: "角色" })).getByLabelText("big/0 · 未开始")).toBeTruthy();
+    expect(screen.queryByRole("region", { name: "输出" })).toBeNull();
+    expect(screen.queryByText("还没有输出")).toBeNull();
+    expect(screen.queryByRole("list", { name: "各台" })).toBeNull();
+  });
+
+  it("many replicas: a square each, the machine named only in its label", async () => {
+    const ranks = Array.from({ length: 12 }, (_, i) => ({ rank: i, role: "w", roleIndex: i, node: `g${i + 1}`, devpod: `u-m1-w-${i}`, phase: "Running" }));
+    stubFetch({
+      "/api/jobs/m1": { ...ended, id: "m1", phase: "Running", finishedAt: undefined, detail: undefined, nodes: 0, tasks: 12, roles: [{ name: "w", replicas: 12, master: true, gpus: 8, cpus: 8 }], ranks },
+      "/api/jobs/m1/logs": () => new Response("", { status: 200, headers: { "Content-Type": "text/plain" } }),
+    });
+    page("/queue/st/m1");
+    const w = within(await screen.findByRole("listitem", { name: "w" }));
+    expect(w.getAllByRole("img")).toHaveLength(12);
+    expect(w.queryByText("g12")).toBeNull();
+    expect(w.getByRole("img", { name: /^w\/11 · g12/ })).toBeTruthy();
+  });
+
+  it("全文 › shows each role's command one flag per line, and copies it whole", async () => {
+    const writeText = vi.fn(() => Promise.resolve());
+    vi.stubGlobal("navigator", { ...navigator, clipboard: { writeText } });
+    stubFetch({
+      "/api/jobs/r2": {
+        ...ended, id: "r2", phase: "Running", finishedAt: undefined, detail: undefined, command: undefined, nodes: 0, tasks: 2,
+        roles: [{ name: "ps", replicas: 1, cpus: 2, command: "python ps.py" }, { name: "worker", replicas: 1, master: true, gpus: 4, cpus: 8, command: "python train.py --lr 1e-4 --epochs 3" }],
+        ranks: [{ rank: 0, role: "ps", roleIndex: 0, node: "g1", phase: "Running" }, { rank: 1, role: "worker", roleIndex: 0, node: "g2", phase: "Running" }],
+      },
+      "/api/jobs/r2/logs": () => new Response("", { status: 200, headers: { "Content-Type": "text/plain" } }),
+    });
+    page("/queue/st/r2");
+    fireEvent.click(await screen.findByRole("button", { name: "全文 ›" }));
+    const d = within(await screen.findByRole("dialog"));
+    expect(d.getByRole("radio", { name: "命令" }).getAttribute("aria-checked")).toBe("true");
+    expect(d.getByLabelText("worker 的命令").textContent).toBe("python train.py \\\n  --lr 1e-4 \\\n  --epochs 3");
+    expect(d.getByLabelText("ps 的命令").textContent).toBe("python ps.py");
+    fireEvent.click(d.getByRole("button", { name: "复制 worker 的命令" }));
+    await waitFor(() => expect(writeText).toHaveBeenCalledWith("python train.py --lr 1e-4 --epochs 3"));
+    expect(d.getByText("/home/u/x")).toBeTruthy();
+  });
+
+  it("记录 › lists what was done to the job", async () => {
+    stubFetch({
+      "/api/jobs/abc12": ended,
+      "/api/jobs/abc12/logs": () => new Response("", { status: 200, headers: { "Content-Type": "text/plain" } }),
+      "/api/jobs/abc12/history": {
+        items: [{ ts: "2026-11-27T09:00:00Z", kind: "job", object: "abc12", owner: "alice", actor: "system:queue", via: "system", action: "start", detail: "g1,g2" }],
+        next: "",
+      },
+    });
+    page();
+    fireEvent.click(await screen.findByRole("button", { name: "记录 ›" }));
+    const d = within(await screen.findByRole("dialog"));
+    expect(await d.findByText("启动")).toBeTruthy();
+    expect(d.getByText("g1,g2")).toBeTruthy();
+    fireEvent.click(d.getByRole("radio", { name: "命令" }));
+    expect(d.getByText("torchrun t.py")).toBeTruthy();
+  });
+
+  it("without an audit history: no 记录", async () => {
+    stubFetch({ "/api/jobs/abc12": ended, "/api/jobs/abc12/logs": () => new Response("", { status: 200, headers: { "Content-Type": "text/plain" } }) });
+    renderWithProviders(
+      <Routes>
+        <Route path="/queue/:cluster/:id" element={<JobPage />} />
+      </Routes>,
+      { me: stubMe({ user: "u", features: { ...stubMe().features, queue: true, audit: false } }), route: "/queue/st/abc12" },
+    );
+    expect(await screen.findByRole("button", { name: "全文 ›" })).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "记录 ›" })).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "全文 ›" }));
+    const d = within(await screen.findByRole("dialog"));
+    expect(d.queryByRole("radio", { name: "记录" })).toBeNull();
+  });
+
+  it("a part shorter than a minute is said so, not 0m", async () => {
+    stubFetch({ "/api/jobs/abc12": { ...ended, phase: "Cancelled", startedAt: undefined, finishedAt: "2026-11-27T00:00:30Z", ranks: undefined, detail: undefined } });
+    page();
+    expect((await screen.findByRole("group", { name: "时间线" })).textContent).toContain("等待 <1m");
+  });
+
+  it("a script is shown as it was written, not as one command continued", async () => {
+    stubFetch({ "/api/jobs/abc12": { ...ended, command: "set -e\ncd /w\npython t.py --lr 1e-4\n" }, "/api/jobs/abc12/logs": () => new Response("", { status: 200 }) });
+    page();
+    fireEvent.click(await screen.findByRole("button", { name: "全文 ›" }));
+    const d = within(await screen.findByRole("dialog"));
+    expect(d.getByLabelText("命令全文").textContent).toBe("set -e\ncd /w\npython t.py --lr 1e-4");
+  });
+
+  it("an ended job's ranks last seen running are said stopped (a record from before ranks were settled at the end)", async () => {
+    stubFetch({
+      "/api/jobs/abc12": { ...ended, phase: "Cancelled", detail: undefined, ranks: [{ rank: 0, node: "g1", devpod: "u-abc12-0", phase: "Running" }, { rank: 1, node: "g2", devpod: "u-abc12-1", phase: "Succeeded", exitCode: 0 }] },
+      "/api/jobs/abc12/logs": () => new Response("", { status: 200 }),
+    });
+    page();
+    const lines = within(await screen.findByRole("list", { name: "各台" }));
+    expect(within(lines.getByRole("listitem", { name: "0" })).getByText("已停止")).toBeTruthy();
+    expect(within(lines.getByRole("listitem", { name: "1" })).getByText("已完成")).toBeTruthy();
+    expect(screen.queryByText("运行中")).toBeNull();
+    expect(within(screen.getByRole("list", { name: "角色" })).getByRole("img", { name: "0 · g1 · 已停止" })).toBeTruthy();
   });
 });

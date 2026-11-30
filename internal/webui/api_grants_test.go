@@ -206,7 +206,8 @@ func TestSetReservableByGrant(t *testing.T) {
 		var n corev1.Node
 		return k8sClient.Get(context.Background(), client.ObjectKey{Name: "sr-n2"}, &n) == nil && n.Labels[devpodv1alpha1.ReservableNodeLabel] == "true"
 	})
-	if code := put("sr-bob", "sr-n1"); code != http.StatusForbidden {
+	// sr-n1 bob may neither use nor switch: not his to know of
+	if code := put("sr-bob", "sr-n1"); code != http.StatusNotFound {
 		t.Fatalf("bob on sr-n1: %d", code)
 	}
 	if code := put("sr-carol", "sr-n2"); code != http.StatusForbidden {

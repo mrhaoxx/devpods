@@ -1,25 +1,29 @@
-// A job's page (design 2026-11-29): its facts and its ranks on the left —
-// the machine and DevPod of each, how each ended, the SSH login of a
-// running one — and, for its owner, its output beside them, taking the
-// rest of the page: all ranks together or one (LogViewer).
-import { Fragment, useState } from "react";
+// A job's page (design 2026-11-29, top to bottom 2026-11-30): its state, a
+// timeline of its life (a waiting job: its wait picture), a row of squares
+// per role — one per replica — and each replica's line (where, how, its
+// DevPod and SSH), one line of its command, one of what it was given; below,
+// for its owner, its output at full width: all replicas together or one,
+// chosen there (LogViewer). A job that never ran ends at what it was given.
+import { useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link, useNavigate, useParams, useSearchParams } from "react-router-dom";
-import { ApiFailure, cancelJob, getJob, getJobHistory, jobPeerAction, patchJob, resubmitJob, sshCommand, type JobRank } from "../../data/api";
+import { ApiFailure, cancelJob, getJob, jobPeerAction, patchJob, resubmitJob, sshCommand, type JobRank } from "../../data/api";
 import { LogViewer } from "./LogViewer";
 import { PriorityDialog } from "./PriorityDialog";
 import { clusterSeg, segCluster } from "../../data/cluster";
 import { useMe } from "../../data/queries";
-import { HistoryList } from "../audit/History";
+import { Badge } from "../../design/Badge";
 import { Button } from "../../design/Button";
 import { ConfirmDialog } from "../../design/ConfirmDialog";
 import { copyText } from "../../design/Copy";
 import { EmptyState } from "../../design/EmptyState";
 import { Notice, Select } from "../../design/Form";
-import { phaseLabel } from "../../design/StatusDot";
-import { fmtTime } from "../../lib/reservations";
 import { useNow } from "../../lib/useNow";
-import { fmtHours, jobEnded, sizeText, stateText } from "./jobs";
+import { JobDrawer, type DrawerTab } from "./JobDrawer";
+import { fmtHours, jobEnded, stateParts } from "./jobs";
+import { JobTimeline } from "./JobTimeline";
+import { JobWait } from "./JobWait";
+import { machineOf, rankLabel, rankState, rankTone, RoleSquares, settledRanks } from "./RoleSquares";
 
 const failure = (e: unknown) => (e instanceof ApiFailure ? e.body.message : String(e));
 
@@ -45,9 +49,10 @@ export function JobPage() {
   const cancel = useMutation({ mutationFn: () => cancelJob(id), onSuccess: refresh, onError: (e) => setError(failure(e)) });
   const hold = useMutation({ mutationFn: (held: boolean) => patchJob(id, { held }), onSuccess: refresh, onError: (e) => setError(failure(e)) });
   const [prioritizing, setPrioritizing] = useState(false);
-  // the output shown: all ranks together, or one; of which start
+  // the output shown: all replicas together, or one; of which start
   const [shown, setShown] = useState<number | "all">("all");
   const [attemptPick, setAttemptPick] = useState<number | null>(null);
+  const [drawer, setDrawer] = useState<DrawerTab | null>(null); // its commands, its record
   const again = useMutation({
     mutationFn: () => resubmitJob(id),
     onSuccess: (j) => {
@@ -62,24 +67,12 @@ export function JobPage() {
   if (!j) return <EmptyState title="加载中…" />;
   const ended = jobEnded(j);
   const running = j.phase === "Running" || j.phase === "Starting";
+  const waiting = j.phase === "Queued" && !j.held; // its wait picture says its roles and machines
   const spans = (j.ranks ?? []).some((r) => !!r.cluster); // across clusters: each rank says its own
-  const meta: [string, string][] = [
-    ["规模", sizeText(j) + (j.gpus > 0 ? ` · 每台 ${j.cpus} 核` : "")],
-    ["优先级", `${j.priority}${j.preemptible ? " · ⚡ 可被抢占" : ""}`],
-    ["被停时", j.requeue === false ? "结束，不再排队" : "重新排队"],
-    ["时长上限", fmtHours(j.timeLimitSeconds * 1000)],
-    ["提交", fmtTime(j.submitted)],
-    ...(j.startedAt ? ([["开始", fmtTime(j.startedAt)]] as [string, string][]) : []),
-    ...(j.finishedAt ? ([["结束", fmtTime(j.finishedAt)]] as [string, string][]) : []),
-    ...(j.attempts && j.attempts > 1 ? ([["启动", `${j.attempts} 次`]] as [string, string][]) : []),
-    ...(j.preemptions ? ([["被抢占", `${j.preemptions} 次`]] as [string, string][]) : []),
-  ];
 
-  const ranks = j.ranks ?? [];
+  const ranks = settledRanks(j);
   // a job of roles: a rank is its role's replica; the master's end is the job's
   const masterRole = j.roles?.find((r) => r.master)?.name;
-  const rankLabel = (r: JobRank) => (r.role ? `${r.role}/${r.roleIndex ?? 0}` : String(r.rank));
-  const rankPhase = (r: JobRank) => (r.phase === "Stopped" ? "已停止" : r.phase === "Restarting" ? "重启中" : r.phase === "Lost" ? "已丢失" : r.phase ? phaseLabel(r.phase) : "—");
   // a replica of a role that is not the master may be stopped, or started again once it is not running
   const controllable = (r: JobRank) => j.canManage && running && !!masterRole && !!r.role && r.role !== masterRole;
   const act = (r: JobRank, action: "stop" | "restart") => {
@@ -90,20 +83,69 @@ export function JobPage() {
   const attempt = attemptPick !== null && attemptPick <= attempts ? attemptPick : attempts;
   const rankShown = shown === "all" && ranks.length > 1 ? "all" : shown === "all" ? (ranks[0]?.rank ?? 0) : shown;
 
+  // its command: the master role's (a role without its own: the job's); each role's in the drawer
+  const cmdRole = j.roles?.length ? (masterRole ?? j.roles[0].name) : undefined;
+  const command = cmdRole ? (j.roles?.find((r) => r.name === cmdRole)?.command ?? j.command) : j.command;
+  const given = [
+    `用户 ${j.owner}`,
+    j.source ? (j.source.devpod ? `来自 DevPod ${j.source.devpod}` : `来自 配置 ${j.source.config ?? ""}`) : "",
+    `优先级 ${j.priority}${j.preemptible ? " · ⚡ 可被抢占" : ""}`,
+    `时限 ${fmtHours(j.timeLimitSeconds * 1000)}`,
+    j.requeue === false ? "被停即结束" : "",
+  ].filter(Boolean);
+  const startsSaid = [attempts > 1 ? `启动 ${attempts} 次` : "", j.preemptions ? `被抢占 ${j.preemptions} 次` : ""].filter(Boolean);
+  const state = stateParts(j, now, j.phase === "Queued" && j.reason === "capacity");
+
+  // a replica in words: where, how it is, its DevPod and SSH while it runs, stopped or started again
+  const rankLine = (r: JobRank) => {
+    const where = r.cluster ?? j.cluster ?? cluster; // a job across clusters: the rank's own
+    const up = running && r.phase !== "Succeeded" && r.phase !== "Failed";
+    return (
+      <li key={r.rank} aria-label={rankLabel(r)} className="flex flex-wrap items-center gap-1.5 rounded-md bg-sunk px-2 py-1 text-xs">
+        <span className="mono mr-0.5">{rankLabel(r)}</span>
+        <Badge>{machineOf(r, spans)}</Badge>
+        <Badge tone={rankTone(r)}>{rankState(r)}</Badge>
+        {r.exitCode !== undefined && <Badge tone={r.exitCode ? "fail" : "neutral"}>{`退出码 ${r.exitCode}`}</Badge>}
+        {r.restarts ? <span className="text-muted">{`重启 ${r.restarts} 次`}</span> : null}
+        {r.want && <span className="text-muted">{`（已要求${r.want === "stop" ? "停止" : "重启"}）`}</span>}
+        {up && j.canManage && r.devpod && (
+          <>
+            <Link to={`/devpods/${clusterSeg(where)}/${r.devpod}`} className="mono text-accent hover:underline" title="这一台的 DevPod">
+              {r.devpod}
+            </Link>
+            {me && (
+              <Button onClick={() => void copyText(sshCommand(me, j.owner, r.devpod!, where))} title={sshCommand(me, j.owner, r.devpod!, where)}>
+                复制 SSH
+              </Button>
+            )}
+          </>
+        )}
+        {controllable(r) &&
+          !r.want &&
+          (r.phase === "Running" ? (
+            <Button onClick={() => act(r, "stop")} title="停掉这个副本；任务继续">
+              停止
+            </Button>
+          ) : (
+            ["Succeeded", "Failed", "Stopped", "Lost"].includes(r.phase ?? "") && (
+              <Button onClick={() => act(r, "restart")} title="在原来的机器上，用原来的资源和命令再启动一次">
+                重启
+              </Button>
+            )
+          ))}
+      </li>
+    );
+  };
+
   return (
-    <div className="flex h-full min-h-0 flex-col">
+    <div className="relative flex h-full min-h-0 flex-col overflow-auto">
       <header className="flex flex-wrap items-center gap-2 border-b border-line px-3 py-2">
         <Link to={fromAll ? "/admin/queue" : "/queue"} className="text-xs text-accent hover:underline">
           {fromAll ? "← 全部任务" : "← 我的任务"}
         </Link>
         <h2 className="mono text-base font-semibold">{`${j.id}${j.title ? ` · ${j.title}` : ""}`}</h2>
-        {j.cluster && <span className="rounded border border-line px-1.5 text-[11px] text-muted">{j.cluster}</span>}
-        {j.partition && (
-          <span className="rounded border border-line px-1.5 text-[11px] text-muted" title="提交到分区：去其中先有空位的集群">
-            {`分区 ${j.partition}${j.allowCrossCluster ? "（可跨集群）" : ""}`}
-          </span>
-        )}
-        <span className="text-xs">{stateText(j, now)}</span>
+        {j.cluster && <Badge>{j.cluster}</Badge>}
+        {j.partition && <Badge title="提交到分区：去其中先有空位的集群">{`分区 ${j.partition}${j.allowCrossCluster ? "（可跨集群）" : ""}`}</Badge>}
         <span className="flex-1" />
         {j.canManage && !ended && (
           <Button onClick={() => setPrioritizing(true)} title="数字大的先运行；运行中的也可以改（关系到会不会被别的任务挤掉）">
@@ -136,185 +178,80 @@ export function JobPage() {
           <Notice tone="warm">刷新失败（{failure(q.error)}），显示的是上次的数据。</Notice>
         </div>
       )}
-      <div className="flex min-h-0 flex-1 flex-col lg:flex-row">
-        <aside className="relative shrink-0 space-y-3 overflow-auto border-b border-line p-3 text-xs lg:w-[340px] lg:border-b-0 lg:border-r">
-          <dl className="grid grid-cols-[auto_1fr] gap-x-3 gap-y-1">
-            <dt className="text-muted">用户</dt>
-            <dd className="mono">{j.owner}</dd>
-            {meta.map(([k, v]) => (
-              <div key={k} className="contents">
-                <dt className="text-muted">{k}</dt>
-                <dd>{v}</dd>
-              </div>
-            ))}
-            {j.source && (
-              <>
-                <dt className="text-muted">来自</dt>
-                <dd className="mono">{j.source.devpod ? `DevPod ${j.source.devpod}` : `配置 ${j.source.config ?? ""}`}</dd>
-              </>
-            )}
-            {j.command && (
-              <>
-                <dt className="text-muted">命令</dt>
-                <dd className="mono whitespace-pre-wrap break-all">{j.command}</dd>
-              </>
-            )}
-            {j.workdir && (
-              <>
-                <dt className="text-muted">工作目录</dt>
-                <dd className="mono break-all">{j.workdir}</dd>
-              </>
-            )}
-          </dl>
-          {j.roles && j.roles.length > 0 && (
-            <div>
-              <div className="mb-1 text-muted">角色</div>
-              <ul aria-label="角色" className="mono space-y-0.5">
-                {j.roles.map((r) => (
-                  <li key={r.name}>
-                    {`${r.name} ×${r.replicas}`}
-                    <span className="text-muted">{`${r.gpus ? `  ${r.gpus} 卡` : ""}  ${r.cpus} 核${r.master ? "  主" : ""}`}</span>
-                    {r.command && <div className="break-all text-muted">{r.command}</div>}
-                  </li>
-                ))}
-              </ul>
-            </div>
-          )}
-          {ranks.length > 0 && (
-            <div>
-              <div className="mb-1 text-muted">各台{j.canManage && ranks.length > 1 ? "（点一台只看它的输出）" : ""}</div>
-              <table aria-label="各台" className="w-full">
-                <thead className="sr-only">
-                  <tr>
-                    <th>序号</th>
-                    {spans && <th>集群</th>}
-                    <th>机器</th>
-                    <th>状态</th>
-                    <th>退出码</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {ranks.map((r) => {
-                    const up = running && r.phase !== "Succeeded" && r.phase !== "Failed";
-                    const where = r.cluster ?? j.cluster ?? cluster; // a job across clusters: the rank's own
-                    const failed = r.phase === "Failed" || (r.exitCode !== undefined && r.exitCode !== 0);
-                    const pick = () => j.canManage && setShown(r.rank);
-                    const tone = `${j.canManage ? "cursor-pointer" : ""} ${rankShown === r.rank ? "bg-accent-soft" : "hover:bg-sunk"}`;
-                    const links = up && j.canManage && !!r.devpod;
-                    return (
-                      <Fragment key={r.rank}>
-                        <tr onClick={pick} aria-selected={rankShown === r.rank} className={`border-t border-line ${tone}`}>
-                          <td className="mono py-1 pr-2 pl-1 whitespace-nowrap">
-                            {rankLabel(r)}
-                            {r.role && r.role === masterRole && (
-                              <span title="主角色：它的副本都结束，任务就结束" className="ml-1 text-[11px] text-muted">
-                                主
-                              </span>
-                            )}
-                          </td>
-                          {spans && <td className="mono py-1 pr-2">{r.cluster ?? "—"}</td>}
-                          <td className="mono py-1 pr-2 break-all">{r.node ?? "—"}</td>
-                          <td className={`py-1 pr-2 whitespace-nowrap ${failed ? "text-fail" : "text-muted"}`}>
-                            {rankPhase(r)}
-                            {r.want ? `（已要求${r.want === "stop" ? "停止" : "重启"}）` : ""}
-                            {r.restarts ? ` · 重启 ${r.restarts} 次` : ""}
-                          </td>
-                          <td className={`mono py-1 pr-1 text-right ${failed ? "text-fail" : ""}`}>{r.exitCode ?? "—"}</td>
-                        </tr>
-                        {controllable(r) && !r.want && (
-                          <tr className={tone} onClick={pick}>
-                            <td />
-                            <td colSpan={spans ? 4 : 3} className="pb-1.5" onClick={(e) => e.stopPropagation()}>
-                              {r.phase === "Running" ? (
-                                <Button onClick={() => act(r, "stop")} title="停掉这个副本；任务继续">
-                                  停止
-                                </Button>
-                              ) : (
-                                ["Succeeded", "Failed", "Stopped", "Lost"].includes(r.phase ?? "") && (
-                                  <Button onClick={() => act(r, "restart")} title="在原来的机器上，用原来的资源和命令再启动一次">
-                                    重启
-                                  </Button>
-                                )
-                              )}
-                            </td>
-                          </tr>
-                        )}
-                        {links && (
-                          // a running rank's DevPod and its SSH login, on a line of their own
-                          <tr className={tone} onClick={pick}>
-                            <td />
-                            <td colSpan={spans ? 4 : 3} className="pb-1.5" onClick={(e) => e.stopPropagation()}>
-                              <span className="flex flex-wrap items-center gap-2">
-                                <Link to={`/devpods/${clusterSeg(where)}/${r.devpod}`} className="mono text-accent hover:underline" title="这一台的 DevPod">
-                                  {r.devpod}
-                                </Link>
-                                {me && (
-                                  <Button onClick={() => void copyText(sshCommand(me, j.owner, r.devpod!, where))} title={sshCommand(me, j.owner, r.devpod!, where)}>
-                                    复制 SSH
-                                  </Button>
-                                )}
-                              </span>
-                            </td>
-                          </tr>
-                        )}
-                      </Fragment>
-                    );
-                  })}
-                </tbody>
-              </table>
-            </div>
-          )}
+      <div className="flex shrink-0 flex-col gap-2.5 border-b border-line px-3 py-3">
+        <div role="group" aria-label="状态" className="flex flex-wrap items-center gap-x-2 gap-y-1">
+          <Badge tone={state.tone} size="md">
+            {state.word}
+          </Badge>
+          {state.detail && <span className="text-sm">{state.detail}</span>}
+          {startsSaid.length > 0 && <span className="text-xs text-muted">{startsSaid.join(" · ")}</span>}
+        </div>
+        {waiting ? <JobWait job={j} /> : <JobTimeline job={j} now={now} />}
+        {!waiting && <RoleSquares job={j} />}
+        {ranks.length > 0 && (
+          <ul aria-label="各台" className="flex flex-col gap-1">
+            {ranks.map(rankLine)}
+          </ul>
+        )}
+        {command && (
+          <div aria-label="命令" className="flex min-w-0 items-baseline gap-2 text-xs">
+            {cmdRole && <span className="mono shrink-0 text-muted">{cmdRole}</span>}
+            <span className="mono min-w-0 flex-1 truncate" title={command}>
+              {command}
+            </span>
+            <button type="button" onClick={() => setDrawer("command")} className="shrink-0 text-accent hover:underline">
+              全文 ›
+            </button>
+          </div>
+        )}
+        <div className="flex items-baseline gap-2 text-xs text-muted">
+          <span className="min-w-0 flex-1">{given.join(" · ")}</span>
           {me?.features.audit && (
-            <details>
-              <summary className="cursor-pointer text-muted">记录</summary>
-              <div className="mt-1">
-                <HistoryList queryKey={["job-history", j.id]} load={(cursor) => getJobHistory(j.id, cursor)} />
-              </div>
-            </details>
+            <button type="button" onClick={() => setDrawer("history")} className="shrink-0 text-accent hover:underline">
+              记录 ›
+            </button>
           )}
-        </aside>
-        <section aria-label="输出" className="flex min-h-[320px] min-w-0 flex-1 flex-col">
-          {!j.canManage ? (
-            <EmptyState title="只有任务的主人和管理员能看它的输出" />
-          ) : ranks.length === 0 ? (
-            <EmptyState title="还没有输出" hint={ended ? "这个任务没有运行过。" : "任务开始运行后，输出会显示在这里。"} />
-          ) : (
-            <>
-              <div className="flex flex-wrap items-center gap-2 border-b border-line px-3 py-1.5 text-xs">
-                <span className="font-medium">输出</span>
-                {ranks.length > 1 && (
-                  <div role="radiogroup" aria-label="看哪一台" className="inline-flex flex-wrap rounded-md border border-line bg-sunk p-0.5">
-                    {(["all", ...ranks.map((r) => r.rank)] as (number | "all")[]).map((r) => (
-                      <button
-                        key={r}
-                        type="button"
-                        role="radio"
-                        aria-checked={rankShown === r}
-                        onClick={() => setShown(r)}
-                        className={`rounded px-2 py-0.5 ${rankShown === r ? "bg-surface font-medium shadow-sm" : "text-muted hover:text-ink"}`}
-                      >
-                        {r === "all" ? "全部台" : rankLabel(ranks.find((x) => x.rank === r) ?? { rank: r })}
-                      </button>
-                    ))}
-                  </div>
-                )}
-                {attempts > 1 && (
-                  <Select aria-label="看第几次" value={String(attempt)} onChange={(e) => setAttemptPick(Number(e.target.value))} className="!h-7 !w-auto text-xs">
-                    {Array.from({ length: attempts }, (_, i) => attempts - i).map((n) => (
-                      <option key={n} value={n}>
-                        {n === attempts ? `第 ${n} 次（最近）` : `第 ${n} 次`}
-                      </option>
-                    ))}
-                  </Select>
-                )}
-              </div>
-              <div className="min-h-0 flex-1">
-                <LogViewer job={j} rank={rankShown} attempt={attempt} />
-              </div>
-            </>
-          )}
-        </section>
+        </div>
       </div>
+      {ranks.length > 0 &&
+        (j.canManage ? (
+          <section aria-label="输出" className="flex min-h-[320px] min-w-0 flex-1 flex-col">
+            <div className="flex flex-wrap items-center gap-2 border-b border-line px-3 py-1.5 text-xs">
+              <span className="font-medium">输出</span>
+              {ranks.length > 1 && (
+                <div role="radiogroup" aria-label="看哪一台" className="inline-flex flex-wrap rounded-md border border-line bg-sunk p-0.5">
+                  {(["all", ...ranks.map((r) => r.rank)] as (number | "all")[]).map((r) => (
+                    <button
+                      key={r}
+                      type="button"
+                      role="radio"
+                      aria-checked={rankShown === r}
+                      onClick={() => setShown(r)}
+                      className={`rounded px-2 py-0.5 ${rankShown === r ? "bg-surface font-medium shadow-sm" : "text-muted hover:text-ink"}`}
+                    >
+                      {r === "all" ? "全部台" : rankLabel(ranks.find((x) => x.rank === r) ?? { rank: r })}
+                    </button>
+                  ))}
+                </div>
+              )}
+              {attempts > 1 && (
+                <Select aria-label="看第几次" value={String(attempt)} onChange={(e) => setAttemptPick(Number(e.target.value))} className="!h-7 !w-auto text-xs">
+                  {Array.from({ length: attempts }, (_, i) => attempts - i).map((n) => (
+                    <option key={n} value={n}>
+                      {n === attempts ? `第 ${n} 次（最近）` : `第 ${n} 次`}
+                    </option>
+                  ))}
+                </Select>
+              )}
+            </div>
+            <div className="min-h-0 flex-1">
+              <LogViewer job={j} rank={rankShown} attempt={attempt} />
+            </div>
+          </section>
+        ) : (
+          <p className="px-3 py-2 text-xs text-muted">输出只有任务的主人和管理员能看</p>
+        ))}
+      <JobDrawer job={j} tab={drawer} history={!!me?.features.audit} onTab={setDrawer} onClose={() => setDrawer(null)} />
       {prioritizing && (
         <PriorityDialog
           title={`任务 ${j.id} 的优先级`}

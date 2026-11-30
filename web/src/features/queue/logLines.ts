@@ -10,8 +10,9 @@ export type LineEvent = "line" | "cr" | "nl" | "part";
 type Style = Omit<Span, "text" | "hit">;
 
 // the 16 colours on a dark terminal (GitHub dark's)
-const BASE = ["#484f58", "#ff7b72", "#3fb950", "#d29922", "#58a6ff", "#bc8cff", "#39c5cf", "#b1bac4"];
-const BRIGHT = ["#6e7681", "#ffa198", "#56d364", "#e3b341", "#79c0ff", "#d2a8ff", "#56d4dd", "#f0f6fc"];
+// the 16 colours are the theme's (index.css --term-0…15): readable on a light page and a dark one
+const BASE = Array.from({ length: 8 }, (_, i) => `var(--term-${i})`);
+const BRIGHT = Array.from({ length: 8 }, (_, i) => `var(--term-${i + 8})`);
 const hex = (n: number) => n.toString(16).padStart(2, "0");
 function colour256(n: number): string {
   if (n < 8) return BASE[n];

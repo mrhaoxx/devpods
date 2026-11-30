@@ -229,3 +229,22 @@ func TestSlurmGPUsCommandLineWins(t *testing.T) {
 		t.Fatalf("two that agree: gpus %d (%v)", o.gpus, err)
 	}
 }
+
+// squeue's TIME counts from the start being made: a job still starting
+// has used some of its time limit already.
+func TestSqueueTimeFromStart(t *testing.T) {
+	f := newFakeAPI(t)
+	f.routes["GET /api/jobs"] = map[string]any{"items": []any{
+		map[string]any{"cluster": "st", "id": "sta01", "title": "big", "owner": "alice", "phase": "Starting", "nodes": 1, "gpus": 8, "attemptAt": "2026-11-27T03:30:00Z"},
+		map[string]any{"cluster": "st", "id": "run02", "title": "sft", "owner": "alice", "phase": "Running", "nodes": 1, "gpus": 8, "attemptAt": "2026-11-27T02:00:00Z", "startedAt": "2026-11-27T03:00:00Z"},
+	}}
+	code, out, errs := f.runFrom("squeue", nil, nil)
+	if code != 0 {
+		t.Fatalf("squeue: %d %q", code, errs)
+	}
+	for _, want := range []string{"0:30:00", "2:00:00"} {
+		if !strings.Contains(out, want) {
+			t.Errorf("no %q in\n%s", want, out)
+		}
+	}
+}

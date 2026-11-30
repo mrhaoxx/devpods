@@ -227,7 +227,7 @@ func (s *Server) checkVarValue(r *http.Request, sess Session, d VarDecl, v strin
 		}
 	case VarNode:
 		var n corev1.Node
-		if err := s.k(r).Reader.Get(r.Context(), types.NamespacedName{Name: v}, &n); err != nil {
+		if err := s.k(r).Reader.Get(r.Context(), types.NamespacedName{Name: v}, &n); err != nil || s.unseenNode(r.Context(), sess, v) {
 			return fmt.Errorf("%s: %q is not a node", d.Name, v)
 		}
 		if apiErr := s.nodeErr(r.Context(), sess.User, v, true); apiErr != nil {

@@ -12,6 +12,7 @@ import (
 	"reflect"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
@@ -215,6 +216,10 @@ func (s *Server) followJob(ctx context.Context, cc *clusters.ClusterClients, j *
 		s.endJob(ctx, cc, j, devpodv1alpha1.JobFailed, "rank-failed", detail, now)
 	case allDone:
 		s.endJob(ctx, cc, j, devpodv1alpha1.JobSucceeded, "", nil, now)
+	case (j.Status.Phase == devpodv1alpha1.JobRunning || j.Status.Phase == devpodv1alpha1.JobStarting) &&
+		(j.Status.AttemptAt != nil || j.Status.StartedAt != nil) && !now.Before(jobSince(j, now).Add(limit)):
+		// its time, counted from its start being made: starting counts
+		s.endJob(ctx, cc, j, devpodv1alpha1.JobTimedOut, "time-limit", nil, now)
 	case j.Status.Phase == devpodv1alpha1.JobStarting && allStarted:
 		t := metav1.NewTime(now)
 		j.Status.Phase, j.Status.StartedAt = devpodv1alpha1.JobRunning, &t
@@ -227,8 +232,6 @@ func (s *Server) followJob(ctx context.Context, cc *clusters.ClusterClients, j *
 			return
 		}
 		s.requeueJob(ctx, cc, j, "gang-timeout")
-	case j.Status.Phase == devpodv1alpha1.JobRunning && j.Status.StartedAt != nil && !now.Before(j.Status.StartedAt.Add(limit)):
-		s.endJob(ctx, cc, j, devpodv1alpha1.JobTimedOut, "time-limit", nil, now)
 	case changed:
 		s.writeJobStatus(ctx, j)
 	}
@@ -342,6 +345,15 @@ func (s *Server) endJob(ctx context.Context, cc *clusters.ClusterClients, j *dev
 	t := metav1.NewTime(now)
 	j.Status.Phase, j.Status.Reason, j.Status.Detail, j.Status.FinishedAt = phase, reason, detail, &t
 	j.Status.Position, j.Status.ExpectedStart = 0, nil
+	// its ranks still going stop with it (cleanUpJob): said so, not left as
+	// last seen — no round looks at an ended job's ranks again
+	for i := range j.Status.Ranks {
+		switch rk := &j.Status.Ranks[i]; devpodv1alpha1.DevPodPhase(rk.Phase) {
+		case devpodv1alpha1.DevPodSucceeded, devpodv1alpha1.DevPodFailed, devpodv1alpha1.DevPodStopped, rankLost:
+		default:
+			rk.Phase, rk.Want = rankStopped, ""
+		}
+	}
 	if s.keepsRankLogs() {
 		for i := range j.Status.Ranks {
 			if rk := &j.Status.Ranks[i]; rk.Log == "" {
@@ -494,6 +506,30 @@ func internalIP(n *corev1.Node) string {
 	return ""
 }
 
+// activeIn: of jobs, those starting or running in cluster.
+func activeIn(jobs map[string]*devpodv1alpha1.Job, cluster string) []*devpodv1alpha1.Job {
+	var out []*devpodv1alpha1.Job
+	for _, j := range jobs {
+		if jobIn(j, cluster) && (j.Status.Phase == devpodv1alpha1.JobStarting || j.Status.Phase == devpodv1alpha1.JobRunning) {
+			out = append(out, j)
+		}
+	}
+	return out
+}
+
+// jobSince: when job's time began — its attempt's start (its start being
+// made: starting counts against its time limit), else when its ranks all
+// ran (a job of before attempts were kept), else now.
+func jobSince(j *devpodv1alpha1.Job, now time.Time) time.Time {
+	switch {
+	case j.Status.AttemptAt != nil:
+		return j.Status.AttemptAt.Time
+	case j.Status.StartedAt != nil:
+		return j.Status.StartedAt.Time
+	}
+	return now
+}
+
 // queueViewFor: what the planner plans cluster's queue from — its
 // reservable, ready machines with their reservations and what
 // interactive DevPods take outside reservations, the jobs running, the
@@ -545,12 +581,18 @@ func (s *Server) queueViewFor(ctx context.Context, cc *clusters.ClusterClients, 
 			}
 			interactive = append(interactive, p)
 		}
+		var devpods []qDevPod
+		for _, p := range interactive {
+			if p.DP != nil {
+				devpods = append(devpods, qDevPod{Name: p.DP.Name, Owner: p.DP.Spec.Owner, Ask: p.Ask})
+			}
+		}
 		c := capacityOf(n)
 		// other pods' cards are no one's; their cores are not counted
 		// against a job, whose ranks are made to fit beside them (a
 		// DevPod's room counts them: planQueue)
 		machines = append(machines, qMachine{Name: n.Name, Cap: c, Interactive: loadAt(c, rs, interactive, now, "").with(amount{GPU: others[n.Name].GPU}).outside(), Rs: rs, Reservable: reservable,
-			Models: gpures.Models(n), OthersCPU: others[n.Name].CPU})
+			Models: gpures.Models(n), OthersCPU: others[n.Name].CPU, DevPods: devpods})
 		left := c.CPU - others[n.Name].CPU
 		for _, p := range on[n.Name] {
 			left -= p.Ask.CPU
@@ -569,13 +611,7 @@ func (s *Server) queueViewFor(ctx context.Context, cc *clusters.ClusterClients, 
 				}
 			}
 		}
-		since := now
-		switch {
-		case j.Status.StartedAt != nil:
-			since = j.Status.StartedAt.Time
-		case j.Status.AttemptAt != nil:
-			since = j.Status.AttemptAt.Time
-		}
+		since := jobSince(j, now)
 		running = append(running, qRun{Key: j.Name, Job: j, Machines: ms, Ask: jobAsk(j), PerRank: each, Until: since.Add(j.Spec.TimeLimit.Duration),
 			Preemptible: j.Spec.Preemptible, Priority: j.Spec.Priority, Started: since})
 	}
@@ -586,7 +622,10 @@ func (s *Server) queueViewFor(ctx context.Context, cc *clusters.ClusterClients, 
 	// a job's ranks run only on reservable machines, where its source's
 	// placement and the rules let them; a DevPod on any machine its own
 	// spec fits that its owner may use without a reservation
+	var mu sync.Mutex // its answers are filled as asked, and a view may serve several at once (the wait view's)
 	mayRun := func(e qEntry, machine string) bool {
+		mu.Lock()
+		defer mu.Unlock()
 		key := e.Key + "/" + machine
 		if e.Role != nil {
 			key = e.Key + "/" + e.Role.Name + "/" + machine
@@ -691,13 +730,7 @@ func (s *Server) jobHolds(ctx context.Context, cluster, node string, now time.Ti
 		if !jobIn(j, cluster) || j.Spec.Preemptible || (j.Status.Phase != devpodv1alpha1.JobStarting && j.Status.Phase != devpodv1alpha1.JobRunning) {
 			continue
 		}
-		since := now
-		switch {
-		case j.Status.StartedAt != nil:
-			since = j.Status.StartedAt.Time
-		case j.Status.AttemptAt != nil:
-			since = j.Status.AttemptAt.Time
-		}
+		since := jobSince(j, now)
 		for _, r := range j.Status.Ranks {
 			if r.Node != node || rankCluster(j, r.Rank) != cluster {
 				continue
@@ -727,16 +760,25 @@ type queueFree struct {
 }
 
 // modelFree: one model's cards on the queue's machines — free now, and
-// in all.
+// in all; and on each machine (free cards spread thin are not a machine's).
 type modelFree struct {
-	Model    string `json:"model"`
-	GPU      int64  `json:"gpu"`
-	Total    int64  `json:"total"`
-	Machines int    `json:"machines"`
+	Model    string     `json:"model"`
+	GPU      int64      `json:"gpu"`
+	Total    int64      `json:"total"`
+	Machines int        `json:"machines"`
+	Nodes    []nodeFree `json:"nodes"`
+}
+
+// nodeFree: one machine's cards — free now, and in all.
+type nodeFree struct {
+	Name  string `json:"name"`
+	GPU   int64  `json:"gpu"`
+	Total int64  `json:"total"`
 }
 
 // handleJobsFree serves GET /api/jobs/free: queueFree of each cluster
-// shown to the caller that takes jobs.
+// shown to the caller that takes jobs — over the machines they may use (an
+// admin: all); one the access rules keep them off is in no count.
 func (s *Server) handleJobsFree(w http.ResponseWriter, r *http.Request) {
 	sess, ok := s.sessionFrom(w, r)
 	if !ok {
@@ -747,32 +789,26 @@ func (s *Server) handleJobsFree(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	now := s.Queue.now()
-	jobs := s.jobsByID(r.Context())
-	shown := s.clusterGate(r.Context(), sess)
+	sight := s.sightOf(r.Context(), sess)
 	items := []queueFree{}
-	for _, cc := range s.ks(r) {
-		ctx := s.in(r.Context(), cc)
-		cluster := s.resCluster(ctx)
-		if !shown(cc.Name) || !s.takesJobs(ctx, cluster) {
-			continue
+	s.eachQueueCluster(r, sess, func(label, cluster string, cv cachedView, away *time.Time) {
+		if away != nil {
+			return // what is free there is not known
 		}
-		var active []*devpodv1alpha1.Job
-		for _, j := range jobs {
-			if jobIn(j, cluster) && (j.Status.Phase == devpodv1alpha1.JobStarting || j.Status.Phase == devpodv1alpha1.JobRunning) {
-				active = append(active, j)
-			}
+		v, nodes := cv.v, cv.nodes
+		if cv.err != nil {
+			slog.Warn("queue_free", "cluster", cluster, "err", cv.err)
+			return
 		}
-		v, _, err := s.queueViewFor(ctx, cc, active, nil, now)
-		if err != nil {
-			slog.Warn("queue_free", "cluster", cluster, "err", err)
-			continue
-		}
-		f := queueFree{Cluster: s.clusterLabel(cc), Models: []modelFree{}}
+		f := queueFree{Cluster: label, Models: []modelFree{}}
 		var sum amount
 		byModel := map[string]*modelFree{}
 		for _, m := range v.Machines {
 			if !m.Reservable {
 				continue // the queue's jobs run only on reservable machines
+			}
+			if n := nodes[m.Name]; n == nil || !sight(cluster, n) {
+				continue
 			}
 			f.Machines++
 			free := freeFor(m, v.Running, now, time.Minute).clamped()
@@ -785,15 +821,17 @@ func (s *Server) handleJobsFree(w http.ResponseWriter, r *http.Request) {
 				}
 				mf := byModel[name]
 				mf.GPU, mf.Total, mf.Machines = mf.GPU+free.GPU, mf.Total+m.Cap.GPU, mf.Machines+1
+				mf.Nodes = append(mf.Nodes, nodeFree{Name: m.Name, GPU: free.GPU, Total: m.Cap.GPU})
 			}
 		}
 		f.GPU, f.CPU = sum.GPU, float64(sum.CPU)/1000
 		for _, mf := range byModel {
+			slices.SortFunc(mf.Nodes, func(a, b nodeFree) int { return cmp.Compare(a.Name, b.Name) })
 			f.Models = append(f.Models, *mf)
 		}
 		slices.SortFunc(f.Models, func(a, b modelFree) int { return cmp.Compare(a.Model, b.Model) })
 		items = append(items, f)
-	}
+	})
 	s.writeJSON(w, http.StatusOK, map[string]any{"items": items})
 }
 
@@ -822,13 +860,7 @@ func (s *Server) jobHoldViews(ctx context.Context, cluster, label, user string, 
 		if !jobIn(j, cluster) || (j.Status.Phase != devpodv1alpha1.JobStarting && j.Status.Phase != devpodv1alpha1.JobRunning) {
 			continue
 		}
-		since := now
-		switch {
-		case j.Status.StartedAt != nil:
-			since = j.Status.StartedAt.Time
-		case j.Status.AttemptAt != nil:
-			since = j.Status.AttemptAt.Time
-		}
+		since := jobSince(j, now)
 		for _, r := range j.Status.Ranks {
 			if r.Node == "" || rankCluster(j, r.Rank) != cluster || (j.Spec.Owner != user && !show(r.Node)) {
 				continue

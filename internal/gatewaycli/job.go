@@ -110,8 +110,13 @@ func jobCommands() []*command {
 }
 
 type jobView struct {
-	// Roles: a job of roles' roles (only that there are some is used here)
-	Roles            []json.RawMessage `json:"roles"`
+	// Roles: a job of roles' roles, each so many replicas of its own ask
+	Roles []struct {
+		Name     string  `json:"name"`
+		Replicas int     `json:"replicas"`
+		GPUs     int     `json:"gpus"`
+		CPUs     float64 `json:"cpus"`
+	} `json:"roles"`
 	Cluster          string            `json:"cluster"` // where it runs
 	Partition        string            `json:"partition"`
 	CrossCluster     bool              `json:"allowCrossCluster"`
@@ -135,6 +140,7 @@ type jobView struct {
 	Submitted        time.Time         `json:"submitted"`
 	ExpectedStart    *time.Time        `json:"expectedStart"`
 	Attempts         int               `json:"attempts"`
+	AttemptAt        *time.Time        `json:"attemptAt"` // its start made: its time counts from it
 	StartedAt        *time.Time        `json:"startedAt"`
 	FinishedAt       *time.Time        `json:"finishedAt"`
 	Ranks            []jobRank         `json:"ranks"`
@@ -1023,6 +1029,21 @@ func jobList(e *Env, a *parsed) int {
 }
 
 func jobSize(j jobView) string {
+	if len(j.Roles) > 0 {
+		// its roles' own asks (its own fields: the largest, for all its ranks)
+		parts := make([]string, len(j.Roles))
+		for i, r := range j.Roles {
+			each := strconv.FormatFloat(r.CPUs, 'f', -1, 64) + " CPU"
+			if r.GPUs > 0 {
+				each = fmt.Sprintf("%d GPU", r.GPUs)
+			}
+			if r.Replicas > 1 {
+				each = fmt.Sprintf("%d×%s", r.Replicas, each)
+			}
+			parts[i] = r.Name + " " + each
+		}
+		return strings.Join(parts, " + ")
+	}
 	each := strconv.FormatFloat(j.CPUs, 'f', -1, 64) + " CPU"
 	if j.GPUs > 0 {
 		each = fmt.Sprintf("%d GPU", j.GPUs)
@@ -1039,6 +1060,15 @@ func jobSize(j jobView) string {
 		return fmt.Sprintf("%d %s × %d %s × %s", j.Nodes, plural(strconv.Itoa(j.Nodes), "machine", "machines"), per, plural(strconv.Itoa(per), "rank", "ranks"), each)
 	}
 	return fmt.Sprintf("%d %s × %s", ranks, plural(strconv.Itoa(ranks), "rank", "ranks"), each)
+}
+
+// since: when j's time began — its start being made (starting counts), or
+// for a console of before attempts were said, when it ran; nil: not yet.
+func (j jobView) since() *time.Time {
+	if j.AttemptAt == nil && j.Phase == "Running" {
+		return j.StartedAt
+	}
+	return j.AttemptAt
 }
 
 // ranks: how many ranks j has.
@@ -1067,14 +1097,13 @@ func fmtDur(d time.Duration) string {
 func jobState(j jobView, now time.Time) string {
 	limit := time.Duration(j.TimeLimitSeconds) * time.Second
 	switch j.Phase {
-	case "Running":
-		if j.StartedAt != nil {
-			ran := now.Sub(*j.StartedAt)
-			return fmt.Sprintf("running %s (≤%s)", fmtDur(ran), fmtDur(limit-ran))
+	case "Running", "Starting":
+		word := strings.ToLower(j.Phase)
+		if since := j.since(); since != nil {
+			ran := now.Sub(*since)
+			return fmt.Sprintf("%s %s (≤%s)", word, fmtDur(ran), fmtDur(limit-ran))
 		}
-		return "running"
-	case "Starting":
-		return "starting"
+		return word
 	case "Succeeded":
 		return "done"
 	case "Failed":
@@ -1103,6 +1132,8 @@ func jobState(j jobView, now time.Time) string {
 	switch j.Reason {
 	case "capacity":
 		switch fit := j.Detail["fit"]; {
+		case j.Detail["free"] == "" && j.Detail["freeCPU"] == "": // another's: what is free for it is its owner's to know
+			s += "capacity: " + jobSize(j) + " waits for room"
 		case fit == "":
 			s += fmt.Sprintf("capacity: needs %s, %s free", j.Detail["need"], j.Detail["free"])
 		case j.Nodes == 0 && j.Tasks > 0: // packed: the ranks that fit

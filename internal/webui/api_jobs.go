@@ -5,6 +5,7 @@
 package webui
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -121,6 +122,7 @@ type jobView struct {
 	CanManage     bool                      `json:"canManage"`
 	Submitted     time.Time                 `json:"submitted"`
 	ExpectedStart *time.Time                `json:"expectedStart,omitempty"`
+	AttemptAt     *time.Time                `json:"attemptAt,omitempty"` // its start made: its time limit counts from it
 	StartedAt     *time.Time                `json:"startedAt,omitempty"`
 	FinishedAt    *time.Time                `json:"finishedAt,omitempty"`
 	Attempts      int32                     `json:"attempts,omitempty"`
@@ -154,13 +156,17 @@ func timeOf(t *metav1.Time) *time.Time {
 	return &v
 }
 
-func viewOfJob(j *devpodv1alpha1.Job, me string, admin bool) jobView {
+// viewOfJob: j as me sees it — one who may not manage it is not told what
+// it keeps (its command, its logs), nor where it runs on a machine sees
+// says they may not know of (nil: all), nor the free cards its wait counts
+// over its owner's machines.
+func viewOfJob(j *devpodv1alpha1.Job, me string, admin bool, sees func(cluster, node string) bool) jobView {
 	v := jobView{
 		ID: j.Name, Title: j.Spec.Title, Owner: j.Spec.Owner, Phase: j.Status.Phase, Reason: j.Status.Reason, Detail: j.Status.Detail,
 		Position: j.Status.Position, Nodes: j.Spec.Nodes, Tasks: j.Spec.Ranks(), TasksPerNode: j.Spec.TasksPerNode, GPUModel: j.Spec.GPUModel, GPUs: j.Spec.GPUsPerNode, CPUs: float64(j.Spec.CPUsPerNode.MilliValue()) / 1000,
 		TimeLimitSeconds: int64(j.Spec.TimeLimit.Duration / time.Second), Priority: j.Spec.Priority, Preemptible: j.Spec.Preemptible,
 		Requeue: j.Spec.Requeues(), Held: j.Spec.Held, Mine: j.Spec.Owner == me, Submitted: j.CreationTimestamp.Time.UTC(), ExpectedStart: timeOf(j.Status.ExpectedStart),
-		StartedAt: timeOf(j.Status.StartedAt), FinishedAt: timeOf(j.Status.FinishedAt), Attempts: j.Status.Attempts,
+		AttemptAt: timeOf(j.Status.AttemptAt), StartedAt: timeOf(j.Status.StartedAt), FinishedAt: timeOf(j.Status.FinishedAt), Attempts: j.Status.Attempts,
 		Preemptions: j.Status.Preemptions, Ranks: j.Status.Ranks, Partition: j.Spec.Partition, CrossCluster: j.Spec.AllowCrossCluster,
 	}
 	if v.Phase == "" {
@@ -185,10 +191,17 @@ func viewOfJob(j *devpodv1alpha1.Job, me string, admin bool) jobView {
 		src := j.Spec.Source
 		v.Source = &src
 	} else {
-		// others see where it runs, not what it keeps there
+		// others see where it runs, if they may know of the machine — not
+		// what it keeps there (a copy: the job's own ranks are the cache's)
+		v.Ranks = slices.Clone(v.Ranks)
 		for i := range v.Ranks {
-			v.Ranks[i].Log = ""
+			r := &v.Ranks[i]
+			r.Log = ""
+			if c := r.Cluster; r.Node != "" && sees != nil && !sees(cmp.Or(c, jobCluster(j)), r.Node) {
+				r.Node = ""
+			}
 		}
+		v.Detail = othersDetail(v.Detail)
 	}
 	return v
 }
@@ -479,7 +492,7 @@ func (s *Server) handleSubmitJob(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.recordJob(ctx, eventFrom(r, sess), job, "submit", jobSummary(job))
-	v := viewOfJob(job, sess.User, sess.Admin)
+	v := viewOfJob(job, sess.User, sess.Admin, nil)
 	v.Cluster = s.clusterLabel(s.kc(ctx))
 	v.Warnings = warnings
 	s.writeJSON(w, http.StatusCreated, v)
@@ -930,6 +943,7 @@ func (s *Server) handleListJobs(w http.ResponseWriter, r *http.Request) {
 		s.listJobsFiltered(w, r, sess)
 		return
 	}
+	sees := s.nodeSight(r.Context(), sess)
 	q := r.URL.Query()
 	mine, ended := q.Get("mine") == "1" || q.Get("mine") == "true", q.Get("ended") == "1" || q.Get("ended") == "true"
 	var all devpodv1alpha1.JobList
@@ -951,7 +965,7 @@ func (s *Server) handleListJobs(w http.ResponseWriter, r *http.Request) {
 			if (jobCluster(j) != cluster && (!unplaced || !slices.Contains(partitions[j.Spec.Partition], cluster))) || listed[j.Name] || j.DeletionTimestamp != nil {
 				continue
 			}
-			v := viewOfJob(j, sess.User, sess.Admin)
+			v := viewOfJob(j, sess.User, sess.Admin, sees)
 			if (mine && !v.Mine) || (!v.CanManage && !shown(cc.Name)) || jobEnded(v.Phase) != ended {
 				continue
 			}
@@ -996,7 +1010,7 @@ func (s *Server) handleListJobs(w http.ResponseWriter, r *http.Request) {
 			if err != nil {
 				continue
 			}
-			v := viewOfJob(j, sess.User, sess.Admin)
+			v := viewOfJob(j, sess.User, sess.Admin, sees)
 			if (mine && !v.Mine) || (!v.CanManage && !slices.ContainsFunc(jobClustersOf(j, partitions), shown)) {
 				continue
 			}
@@ -1038,6 +1052,7 @@ type queuedDevPodView struct {
 // (mine: theirs only), by place.
 func (s *Server) queuedDevPods(r *http.Request, sess Session, mine bool, shown func(string) bool) []queuedDevPodView {
 	out := []queuedDevPodView{}
+	sees := s.nodeSight(r.Context(), sess)
 	for _, cc := range s.ks(r) {
 		var dps devpodv1alpha1.DevPodList
 		if err := cc.Client.List(r.Context(), &dps, client.InNamespace(s.NS)); err != nil {
@@ -1058,13 +1073,17 @@ func (s *Server) queuedDevPods(r *http.Request, sess Session, mine bool, shown f
 				Position: st.Position, Reason: st.Reason, Detail: st.Detail, ExpectedStart: timeUTC(st.Expected), QueuedAt: since.UTC()}
 			if own || sess.Admin {
 				v.Name = dp.Name
+			} else {
+				v.Detail = othersDetail(v.Detail) // counted over its owner's machines
 			}
 			if dp.Spec.Pod != nil {
 				a := askOfPod(&dp.Spec.Pod.Spec)
 				v.GPUs, v.CPUs = a.GPU, float64(a.CPU)/1000
 			}
 			if _, _, auto := autoPin(dp); !auto {
-				v.Node = pinnedNode(dp)
+				if n := pinnedNode(dp); own || sess.Admin || (n != "" && sees(cc.Name, n)) {
+					v.Node = n
+				}
 			}
 			out = append(out, v)
 		}
@@ -1116,7 +1135,7 @@ func (s *Server) handleGetJob(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	v := viewOfJob(j, sess.User, sess.Admin)
+	v := viewOfJob(j, sess.User, sess.Admin, s.nodeSight(r.Context(), sess))
 	v.Cluster = jobCluster(j)
 	s.writeJSON(w, http.StatusOK, v)
 }
@@ -1200,7 +1219,7 @@ func (s *Server) handleResubmitJob(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.recordJob(ctx, eventFrom(r, sess), again, "resubmit", "again of "+j.Name+"; "+jobSummary(again))
-	v := viewOfJob(again, sess.User, sess.Admin)
+	v := viewOfJob(again, sess.User, sess.Admin, nil)
 	v.Cluster = again.Spec.Cluster
 	s.writeJSON(w, http.StatusCreated, v)
 }
@@ -1306,7 +1325,7 @@ func (s *Server) handlePatchJob(w http.ResponseWriter, r *http.Request) {
 		s.recordJob(ctx, ev, j, "release", "")
 	}
 	s.nudgeQueue() // planned anew soon
-	v := viewOfJob(j, sess.User, sess.Admin)
+	v := viewOfJob(j, sess.User, sess.Admin, nil)
 	v.Cluster = jobCluster(j)
 	s.writeJSON(w, http.StatusOK, v)
 }

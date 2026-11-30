@@ -75,6 +75,9 @@ type Server struct {
 	Clusters *clusters.Registry
 	// clusterObjects: tests only — read Cluster objects without a registry.
 	clusterObjects bool
+	// waitViews: each cluster's planner view as a waiting job's picture
+	// reads it (cachedView), for a few seconds
+	waitViews sync.Map
 	// DPDir: where the dp program is, one <os>-<arch>/dp each, served at
 	// /dp/download/<os>/<arch> ("": none)
 	DPDir string
@@ -432,7 +435,27 @@ func (s *Server) handleListDevPods(w http.ResponseWriter, r *http.Request) {
 	if items == nil {
 		items = []InCluster{}
 	}
-	out := map[string]any{"items": items, "pods": s.podInfos(r.Context(), items)}
+	// another's (shared with me): not the machines I may not know of
+	sees, hidden := s.nodeSight(r.Context(), sess), s.nodeHidden(r.Context(), sess)
+	var others []int
+	for i := range items {
+		if it := &items[i]; it.Spec.Owner != sess.User && !sess.Admin {
+			it.DevPod = *sharedView(&it.DevPod, func(n string) bool { return sees(it.Cluster, n) }, func(w string) bool { return hidden(it.Cluster, w) })
+			others = append(others, i)
+		}
+	}
+	pods := s.podInfos(r.Context(), items)
+	for _, i := range others {
+		key := items[i].Name
+		if items[i].Cluster != "" {
+			key = items[i].Cluster + "/" + key
+		}
+		if p, ok := pods[key]; ok && p.Node != "" && !sees(items[i].Cluster, p.Node) {
+			p.Node = ""
+			pods[key] = p
+		}
+	}
+	out := map[string]any{"items": items, "pods": pods}
 	if stale := s.staleOf(w, s.ks(r)); stale != nil {
 		out["stale"] = stale // cluster → since when its rows are the last known state
 	}
@@ -562,8 +585,8 @@ func (s *Server) prepareDevPod(r *http.Request, sess Session, req CreateRequest,
 	}
 	if node := pinnedNode(dp); node != "" {
 		var n corev1.Node
-		if err := s.k(r).Client.Get(r.Context(), types.NamespacedName{Name: node}, &n); err != nil {
-			return nil, &serverErr{http.StatusBadRequest, "BAD_REQUEST", fmt.Sprintf("node %q not found", node), nil}
+		if err := s.k(r).Client.Get(r.Context(), types.NamespacedName{Name: node}, &n); err != nil || s.unseenNode(r.Context(), sess, node) {
+			return nil, noSuchNode(node)
 		}
 	}
 	// where it may run (the access rules): made running, it starts as any
@@ -1053,8 +1076,8 @@ func (s *Server) applyNode(r *http.Request, sess Session, dp *devpodv1alpha1.Dev
 		return nil
 	}
 	var n corev1.Node
-	if err := s.k(r).Client.Get(r.Context(), types.NamespacedName{Name: node}, &n); err != nil {
-		return &serverErr{http.StatusBadRequest, "BAD_REQUEST", fmt.Sprintf("node %q not found", node), nil}
+	if err := s.k(r).Client.Get(r.Context(), types.NamespacedName{Name: node}, &n); err != nil || s.unseenNode(r.Context(), sess, node) {
+		return noSuchNode(node)
 	}
 	if sel == nil {
 		sel = map[string]string{}

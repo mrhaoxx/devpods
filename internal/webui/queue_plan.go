@@ -34,11 +34,20 @@ type qMachine struct {
 	Models           []string // its cards' (gpures.Models)
 	// Cluster: its cluster, in a view of several (Name is cluster/node there)
 	Cluster string
+	// DevPods: the DevPods on it outside the jobs running — whose, how
+	// much (what holds it, as a waiting job's picture and 集群状态 say)
+	DevPods []qDevPod
 	// OthersCPU: the cores other pods (not DevPods) hold — counted against
 	// a DevPod (its pod asks for all it says), not against a job (its
 	// ranks ask Kubernetes for what is left: startJob). Their cards are in
 	// Interactive, against both.
 	OthersCPU int64
+}
+
+// qDevPod: a DevPod on a machine outside the jobs running, and what it asks.
+type qDevPod struct {
+	Name, Owner string
+	Ask         amount
 }
 
 // qEntry: something waiting in the line — a job, or a DevPod to start.
@@ -178,24 +187,11 @@ func (r qRun) on(m string) amount {
 // turn — the role asking most cards first — beside the runs and the roles
 // placed before it; all of them, or none (nil). The machines come by rank.
 func (v queueView) chooseParts(e qEntry, runs []qRun, at time.Time, exclude []string) []string {
-	order := make([]int, len(e.Parts))
-	for i := range order {
-		order[i] = i
-	}
-	sort.SliceStable(order, func(a, b int) bool {
-		pa, pb := e.Parts[order[a]].Ask, e.Parts[order[b]].Ask
-		if pa.GPU != pb.GPU {
-			return pa.GPU > pb.GPU
-		}
-		return pa.CPU > pb.CPU
-	})
 	placed := slices.Clone(runs)
 	got := make([][]string, len(e.Parts))
-	for _, i := range order {
+	for _, i := range e.partOrder() {
 		p := e.Parts[i]
-		sub := e
-		sub.Parts, sub.Role, sub.Ask, sub.Tasks, sub.Nodes, sub.PerMachine = nil, p.Role, p.Ask, p.Tasks, 0, 0
-		ms := v.choose(sub, placed, at, exclude)
+		ms := v.choose(e.partEntry(p), placed, at, exclude)
 		if ms == nil {
 			return nil
 		}
@@ -207,6 +203,31 @@ func (v queueView) chooseParts(e qEntry, runs []qRun, at time.Time, exclude []st
 		out = append(out, ms...)
 	}
 	return out
+}
+
+// partOrder: the order e's parts are placed in — the one asking most cards
+// first, then most cores — as indexes of e.Parts.
+func (e qEntry) partOrder() []int {
+	order := make([]int, len(e.Parts))
+	for i := range order {
+		order[i] = i
+	}
+	sort.SliceStable(order, func(a, b int) bool {
+		pa, pb := e.Parts[order[a]].Ask, e.Parts[order[b]].Ask
+		if pa.GPU != pb.GPU {
+			return pa.GPU > pb.GPU
+		}
+		return pa.CPU > pb.CPU
+	})
+	return order
+}
+
+// partEntry: part p of e as an entry of its own — its role, its ranks of its
+// ask, packed — as its placement places it.
+func (e qEntry) partEntry(p qPart) qEntry {
+	sub := e
+	sub.Parts, sub.Role, sub.Ask, sub.Tasks, sub.Nodes, sub.PerMachine = nil, p.Role, p.Ask, p.Tasks, 0, 0
+	return sub
 }
 
 // qRun: a job running (or starting) — where, how much on each machine,
@@ -872,6 +893,9 @@ func (v queueView) packedVictims(j qEntry, runs []qRun) ([]qRun, []string) {
 // how much of it fits (fixed: the machines with room for their share;
 // packed: the ranks), for saying why it waits.
 func (v queueView) shortfall(j qEntry, runs []qRun) map[string]string {
+	if len(j.Parts) > 0 {
+		return v.partsShortfall(j, runs)
+	}
 	ask := j.Ask
 	per := j.perMachine()
 	var free amount
@@ -896,6 +920,56 @@ func (v queueView) shortfall(j qEntry, runs []qRun) map[string]string {
 	return map[string]string{
 		"need": strconv.FormatInt(ask.GPU*n, 10), "free": strconv.FormatInt(free.GPU, 10),
 		"needCPU": coresOf(ask.CPU * n), "freeCPU": coresOf(free.CPU),
+		"fit": strconv.FormatInt(fit, 10),
+	}
+}
+
+// partsShortfall: shortfall of a job of roles — what its roles ask added
+// up (not its summary: the largest ask times all the ranks); the cards
+// free on the machines a role with cards may have, the cores on those any
+// of its roles may; and how many of its ranks the room there is now takes,
+// placed role by role as chooseParts does (the largest ask first), each
+// rank where its role may go.
+func (v queueView) partsShortfall(j qEntry, runs []qRun) map[string]string {
+	now, left := map[string]amount{}, map[string]amount{}
+	cards, cores := map[string]bool{}, map[string]bool{}
+	var need, free amount
+	var fit int64
+	for _, i := range j.partOrder() {
+		p := j.Parts[i]
+		sub := j.partEntry(p)
+		need = need.add(p.Ask.times(int64(p.Tasks)))
+		var may []string
+		for _, m := range v.Machines {
+			if !v.mayHave(sub, m) {
+				continue
+			}
+			if _, seen := now[m.Name]; !seen {
+				now[m.Name] = freeFor(m, runs, v.Now, v.window(j))
+				left[m.Name] = now[m.Name]
+			}
+			f := now[m.Name].clamped()
+			if p.Ask.GPU > 0 && !cards[m.Name] {
+				cards[m.Name], free.GPU = true, free.GPU+f.GPU
+			}
+			if !cores[m.Name] {
+				cores[m.Name], free.CPU = true, free.CPU+f.CPU
+			}
+			may = append(may, m.Name)
+		}
+		for range p.Tasks {
+			for _, name := range may {
+				if p.Ask.fits(left[name]) {
+					left[name] = left[name].add(p.Ask.times(-1))
+					fit++
+					break
+				}
+			}
+		}
+	}
+	return map[string]string{
+		"need": strconv.FormatInt(need.GPU, 10), "free": strconv.FormatInt(free.GPU, 10),
+		"needCPU": coresOf(need.CPU), "freeCPU": coresOf(free.CPU),
 		"fit": strconv.FormatInt(fit, 10),
 	}
 }

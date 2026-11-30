@@ -40,6 +40,21 @@ func (s *Server) handleWatchDevPods(w http.ResponseWriter, r *http.Request) {
 	}
 	shared := !all && sharedWanted(r)
 	visible := func(dp *devpodv1alpha1.DevPod) bool { return all || mineOrShared(dp, sess.User, shared) }
+	sees, hidden := s.nodeSight(r.Context(), sess), s.nodeHidden(r.Context(), sess)
+	// another's DevPod (shared with me) says no machine I may not know of
+	scrub := func(cluster string, ev watchEvent) watchEvent {
+		if ev.DevPod == nil || ev.DevPod.Spec.Owner == sess.User || sess.Admin {
+			return ev
+		}
+		seen := func(n string) bool { return sees(cluster, n) }
+		ev.DevPod = sharedView(ev.DevPod, seen, func(w string) bool { return hidden(cluster, w) })
+		if ev.Pod != nil && ev.Pod.Node != "" && !seen(ev.Pod.Node) {
+			p := *ev.Pod
+			p.Node = ""
+			ev.Pod = &p
+		}
+		return ev
+	}
 	flusher, ok := w.(http.Flusher)
 	if !ok {
 		s.writeErr(w, http.StatusInternalServerError, "INTERNAL", "streaming unsupported", nil)
@@ -77,7 +92,7 @@ func (s *Server) handleWatchDevPods(w http.ResponseWriter, r *http.Request) {
 			if typ != "DELETED" {
 				ev.Pod = s.podInfo(ctx, dp)
 			}
-			send(ev)
+			send(scrub(label, ev))
 		}
 		// A Pod change (container start/restart, IP, node) re-pushes its
 		// DevPod so the list's Up column follows container restarts.
@@ -98,7 +113,7 @@ func (s *Server) handleWatchDevPods(w http.ResponseWriter, r *http.Request) {
 			if !deleted {
 				ev.Pod = PodInfoFor(&dp, pod)
 			}
-			send(ev)
+			send(scrub(label, ev))
 		}
 		podReg, err := podInformer.AddEventHandler(toolscache.ResourceEventHandlerFuncs{
 			AddFunc:    func(obj any) { pushPod(obj, false) },

@@ -15,15 +15,15 @@ const TAIL_LINES = 5000; // of a running rank, when opened
 const LINE_H = 18;
 const WRAPPED_MAX = 2000; // wrapped lines are not windowed: only the last so many
 const RECONNECT_MS = 1000; // a followed stream that ended is opened again after this
-const RANK_COLOURS = ["#58a6ff", "#3fb950", "#d29922", "#bc8cff", "#39c5cf", "#ffa198", "#e3b341", "#d2a8ff"];
+const RANK_COLOURS = Array.from({ length: 8 }, (_, i) => `var(--chart-${i + 1})`); // the theme's series colours
 
 type Found = { at: number; line: string };
 
 const spanStyle = (s: Span): React.CSSProperties | undefined =>
   s.fg || s.bg || s.bold || s.dim || s.italic || s.underline || s.hit
     ? {
-        color: s.hit ? "#0d1117" : s.fg,
-        background: s.hit ? "#e3b341" : s.bg,
+        color: s.hit ? "var(--term-hit-fg)" : s.fg,
+        background: s.hit ? "var(--term-hit-bg)" : s.bg,
         fontWeight: s.bold ? 600 : undefined,
         opacity: s.dim ? 0.65 : undefined,
         fontStyle: s.italic ? "italic" : undefined,
@@ -37,7 +37,7 @@ function Row({ line, prefix, query, current, wrap }: { line: Line; prefix: boole
     <div
       data-line={line.id}
       className={wrap ? "whitespace-pre-wrap break-all" : "whitespace-pre"}
-      style={{ minHeight: LINE_H, height: wrap ? undefined : LINE_H, background: current ? "rgba(227,179,65,0.15)" : undefined }}
+      style={{ minHeight: LINE_H, height: wrap ? undefined : LINE_H, background: current ? "var(--term-current)" : undefined }}
     >
       {prefix && (
         <span style={{ color: RANK_COLOURS[line.rank % RANK_COLOURS.length], userSelect: "none" }}>
@@ -360,23 +360,23 @@ export function LogViewer({ job, rank, attempt }: { job: Job; rank: number | "al
           onScroll={onScroll}
           role="log"
           aria-label="输出"
-          className="mono relative min-h-24 flex-1 overflow-auto px-3 py-2 text-[11.5px]"
-          style={{ background: "#0d1117", color: "#d1d7e0", lineHeight: `${LINE_H}px` }}
+          className="mono relative min-h-24 flex-1 overflow-auto bg-paper px-3 py-2 text-[11.5px] text-ink"
+          style={{ lineHeight: `${LINE_H}px` }}
         >
           {part && part.start > 0 && (
-            <button type="button" onClick={() => void loadEarlier()} style={{ color: "#58a6ff", height: LINE_H }} className="block hover:underline">
+            <button type="button" onClick={() => void loadEarlier()} style={{ height: LINE_H }} className="block text-accent hover:underline">
               ── 加载更早的输出（还有 {fmtBytes(part.start)}；往上滚动也会加载）──
             </button>
           )}
           {live && !fromStart && loaded && (
-            <button type="button" onClick={() => setFromStart(true)} style={{ color: "#6e7681", height: LINE_H }} className="block hover:underline">
+            <button type="button" onClick={() => setFromStart(true)} style={{ height: LINE_H }} className="block text-faint hover:underline">
               ── 显示的是最后 {TAIL_LINES} 行起的输出：点这里从头加载 ──
             </button>
           )}
-          {buf.current.dropped > 0 && <div style={{ color: "#6e7681", height: LINE_H }}>── 更早的 {buf.current.dropped} 行已省略（下载可看全部）──</div>}
-          {wrap && all.length > WRAPPED_MAX && <div style={{ color: "#6e7681" }}>── 自动换行时只显示最后 {WRAPPED_MAX} 行 ──</div>}
+          {buf.current.dropped > 0 && <div className="text-faint" style={{ height: LINE_H }}>── 更早的 {buf.current.dropped} 行已省略（下载可看全部）──</div>}
+          {wrap && all.length > WRAPPED_MAX && <div className="text-faint">── 自动换行时只显示最后 {WRAPPED_MAX} 行 ──</div>}
           {lines.length === 0 ? (
-            <div style={{ color: "#6e7681" }}>{!loaded ? (live ? "等待输出…" : "加载中…") : live ? "等待输出…" : "（没有输出）"}</div>
+            <div className="text-faint">{!loaded ? (live ? "等待输出…" : "加载中…") : live ? "等待输出…" : "（没有输出）"}</div>
           ) : (
             <div style={wrap ? undefined : { height: lines.length * LINE_H, position: "relative" }}>
               <div style={wrap ? undefined : { position: "absolute", top: first * LINE_H, left: 0, right: 0 }}>
