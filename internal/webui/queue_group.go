@@ -183,19 +183,57 @@ type groupPart struct {
 	nodes   map[string]*corev1.Node
 }
 
+// groupRound: one round in a group of clusters — the clusters of it that
+// are here this round (parts; order, as the group has them), whose
+// machines the round names cluster/node when the group has several.
+type groupRound struct {
+	s       *Server
+	ctx     context.Context
+	now     time.Time
+	several bool
+	parts   map[string]*groupPart
+	order   []string
+	// jobsOf: the group's jobs not ended, by cluster — a cluster named
+	// (even with none) takes jobs
+	jobsOf map[string][]*devpodv1alpha1.Job
+}
+
 // queueGroup is one round in a group of clusters (away ones skipped:
 // their jobs keep as they are, judged when they are back): jobsOf and
 // endedOf by cluster, unplaced the group's jobs of a partition not
 // started. Ended jobs' ranks are cleaned up; running ones followed; the
 // waiting jobs and DevPods of all its clusters planned as one.
 func (s *Server) queueGroup(ctx context.Context, group []string, jobsOf, endedOf map[string][]*devpodv1alpha1.Job, unplaced []*devpodv1alpha1.Job, now time.Time) {
-	several := len(group) > 1
-	keyOf := func(c, n string) string {
-		if several {
-			return c + "/" + n
-		}
-		return n
+	g := s.groupRoundOf(ctx, group, jobsOf, endedOf, unplaced, now)
+	if g == nil {
+		return
 	}
+	g.cleanEnded(endedOf)
+	active := g.follow()
+	queuedP := g.waitingOfPartitions(unplaced)
+	for _, c := range g.order {
+		for _, j := range active {
+			if jobIn(j, c) {
+				g.parts[c].active = append(g.parts[c].active, j)
+			}
+		}
+	}
+	if g.readLines()+len(queuedP) == 0 {
+		return
+	}
+	mv, viewed := g.view(queuedP)
+	if len(viewed) == 0 {
+		return
+	}
+	plan := planQueue(mv)
+	g.stopVictims(plan)
+	g.start(plan, mv, active, viewed)
+	g.sayWaits(plan, queuedP)
+}
+
+// groupRoundOf: the round over group — each of its clusters that is here,
+// with the ranks there of the group's jobs; nil: none is.
+func (s *Server) groupRoundOf(ctx context.Context, group []string, jobsOf, endedOf map[string][]*devpodv1alpha1.Job, unplaced []*devpodv1alpha1.Job, now time.Time) *groupRound {
 	byID := map[string]*devpodv1alpha1.Job{}
 	for _, js := range jobsOf {
 		for _, j := range js {
@@ -210,8 +248,7 @@ func (s *Server) queueGroup(ctx context.Context, group []string, jobsOf, endedOf
 	for _, j := range unplaced {
 		byID[j.Name] = j
 	}
-	parts := map[string]*groupPart{}
-	var order []string
+	g := &groupRound{s: s, ctx: ctx, now: now, several: len(group) > 1, parts: map[string]*groupPart{}, jobsOf: jobsOf}
 	for _, c := range group {
 		cc := s.clientsOf(c)
 		if cc == nil {
@@ -223,150 +260,183 @@ func (s *Server) queueGroup(ctx context.Context, group []string, jobsOf, endedOf
 			slog.Warn("queue", "cluster", c, "err", err)
 			continue
 		}
-		parts[c] = p
-		order = append(order, c)
+		g.parts[c] = p
+		g.order = append(g.order, c)
 	}
-	if len(order) == 0 {
-		return
+	if len(g.order) == 0 {
+		return nil
 	}
-	splitKey := func(k string) (string, string) {
-		if several {
-			c, n, _ := strings.Cut(k, "/")
-			return c, n
+	return g
+}
+
+// keyOf: the name the round knows cluster c's machine n by (and a DevPod
+// in line there).
+func (g *groupRound) keyOf(c, n string) string {
+	if g.several {
+		return c + "/" + n
+	}
+	return n
+}
+
+// splitKey: the cluster and the name keyOf made k of.
+func (g *groupRound) splitKey(k string) (string, string) {
+	if g.several {
+		c, n, _ := strings.Cut(k, "/")
+		return c, n
+	}
+	return g.order[0], k
+}
+
+// liveOf: j's live ranks, each read in its own cluster.
+func (g *groupRound) liveOf(j *devpodv1alpha1.Job) map[int32]*devpodv1alpha1.DevPod {
+	out := map[int32]*devpodv1alpha1.DevPod{}
+	for _, r := range j.Status.Ranks {
+		if p := g.parts[rankCluster(j, r.Rank)]; p != nil && p.live[j.Name][r.Rank] != nil {
+			out[r.Rank] = p.live[j.Name][r.Rank]
 		}
-		return order[0], k
 	}
-	// a job's live ranks, each read in its own cluster
-	liveOf := func(j *devpodv1alpha1.Job) map[int32]*devpodv1alpha1.DevPod {
-		out := map[int32]*devpodv1alpha1.DevPod{}
-		for _, r := range j.Status.Ranks {
-			if p := parts[rankCluster(j, r.Rank)]; p != nil && p.live[j.Name][r.Rank] != nil {
-				out[r.Rank] = p.live[j.Name][r.Rank]
-			}
+	return out
+}
+
+// allHere: every cluster j has ranks in is here this round (one away: it
+// is kept as it is — not followed, cleaned up or kept — until back).
+func (g *groupRound) allHere(j *devpodv1alpha1.Job) bool {
+	for _, r := range j.Status.Ranks {
+		if g.parts[rankCluster(j, r.Rank)] == nil {
+			return false
 		}
-		return out
 	}
-	// whether every cluster j has ranks in is here this round (one away:
-	// it is kept as it is — not followed, cleaned up or kept — until back)
-	allHere := func(j *devpodv1alpha1.Job) bool {
-		for _, r := range j.Status.Ranks {
-			if parts[rankCluster(j, r.Rank)] == nil {
-				return false
-			}
+	return true
+}
+
+// holders: the clusters holding ranks of j — of one not known to have
+// started (a start whose status was never written), where it is to start
+// again.
+func (g *groupRound) holders(j *devpodv1alpha1.Job) []string {
+	var out []string
+	for _, c := range g.order {
+		if len(g.parts[c].all[j.Name]) > 0 {
+			out = append(out, c)
 		}
-		return true
 	}
-	// the clusters holding ranks of a job not known to have started (a
-	// start whose status was never written): where it is to start again
-	holders := func(j *devpodv1alpha1.Job) []string {
-		var out []string
-		for _, c := range order {
-			if len(parts[c].all[j.Name]) > 0 {
-				out = append(out, c)
-			}
-		}
-		return out
+	return out
+}
+
+// allOf: j's ranks in every cluster here, those being deleted too.
+func (g *groupRound) allOf(j *devpodv1alpha1.Job) []*devpodv1alpha1.DevPod {
+	var out []*devpodv1alpha1.DevPod
+	for _, c := range g.order {
+		out = append(out, g.parts[c].all[j.Name]...)
 	}
-	allOf := func(j *devpodv1alpha1.Job) []*devpodv1alpha1.DevPod {
-		var out []*devpodv1alpha1.DevPod
-		for _, c := range order {
-			out = append(out, parts[c].all[j.Name]...)
-		}
-		return out
+	return out
+}
+
+// takes: cluster c runs jobs.
+func (g *groupRound) takes(c string) bool {
+	_, ok := g.jobsOf[c]
+	return ok
+}
+
+// partOf: the part j is handled in — its cluster's; not started (as far
+// as its status says), that of a cluster holding ranks of it, if any.
+func (g *groupRound) partOf(j *devpodv1alpha1.Job) *groupPart {
+	if p := g.parts[jobCluster(j)]; p != nil {
+		return p
 	}
-	// whether cluster c runs jobs (jobsOf names it, even with none)
-	takes := func(c string) bool {
-		_, ok := jobsOf[c]
-		return ok
+	if hs := g.holders(j); len(hs) > 0 {
+		return g.parts[hs[0]]
 	}
-	first := parts[order[0]]
-	// the part a job is handled in: its cluster's; not started (as far as
-	// its status says), that of a cluster holding ranks of it, if any
-	partOf := func(j *devpodv1alpha1.Job) *groupPart {
-		if p := parts[jobCluster(j)]; p != nil {
-			return p
-		}
-		if hs := holders(j); len(hs) > 0 {
-			return parts[hs[0]]
-		}
-		return first
-	}
-	// ended: their ranks cleaned up; gone, and their output kept, the job
-	// is kept and out of the cluster
-	for _, c := range order {
+	return g.parts[g.order[0]]
+}
+
+// cleanEnded: the ended jobs' ranks are cleaned up; gone, and their
+// output kept, the job is kept and out of the cluster.
+func (g *groupRound) cleanEnded(endedOf map[string][]*devpodv1alpha1.Job) {
+	for _, c := range g.order {
 		for _, j := range endedOf[c] {
-			if !allHere(j) {
+			if !g.allHere(j) {
 				continue
 			}
-			if len(allOf(j)) > 0 {
-				p := partOf(j)
-				s.cleanUpJob(p.ctx, p.cc, j)
+			if len(g.allOf(j)) > 0 {
+				p := g.partOf(j)
+				g.s.cleanUpJob(p.ctx, p.cc, j)
 				continue
 			}
-			if _, cleaning := s.queueCleaning.Load(j.Name); !cleaning {
-				s.keepJob(ctx, j)
+			if _, cleaning := g.s.queueCleaning.Load(j.Name); !cleaning {
+				g.s.keepJob(g.ctx, j)
 			}
 		}
 	}
-	// the jobs of each cluster: followed while they run, else in its line
+}
+
+// follow: the jobs of each cluster — followed while they run (those still
+// starting or running after are returned), else put in its part's line.
+func (g *groupRound) follow() []*devpodv1alpha1.Job {
+	s, now := g.s, g.now
 	var active []*devpodv1alpha1.Job
-	for _, c := range order {
-		p := parts[c]
-		for _, j := range jobsOf[c] {
+	for _, c := range g.order {
+		p := g.parts[c]
+		for _, j := range g.jobsOf[c] {
 			switch j.Status.Phase {
 			case devpodv1alpha1.JobStarting, devpodv1alpha1.JobRunning:
-				if !allHere(j) { // its machines stay its own meanwhile
+				if !g.allHere(j) { // its machines stay its own meanwhile
 					active = append(active, j)
 					continue
 				}
-				s.followJob(p.ctx, p.cc, j, liveOf(j), now)
+				s.followJob(p.ctx, p.cc, j, g.liveOf(j), now)
 				if j.Status.Phase == devpodv1alpha1.JobStarting || j.Status.Phase == devpodv1alpha1.JobRunning {
 					active = append(active, j)
 				}
 			default:
 				if j.Spec.Cancelled != nil {
-					s.endJob(p.ctx, p.cc, j, devpodv1alpha1.JobCancelled, "cancelled", nil, now)
+					s.endJob(p.ctx, p.cc, j, devpodv1alpha1.JobCancelled, reasonCancelled, nil, now)
 					continue
 				}
 				if j.Spec.Held {
-					s.holdJob(ctx, j)
+					s.holdJob(g.ctx, j)
 					continue
 				}
 				// a former start's ranks still going (being deleted, their
 				// Pods in their grace): it waits for them to be gone, or its
 				// new ranks would be taken for them
-				if leftover(j, allOf(j)) {
+				if leftover(j, g.allOf(j)) {
 					continue
 				}
 				p.queued = append(p.queued, j)
 			}
 		}
 	}
-	var queuedP []*devpodv1alpha1.Job // of a partition
+	return active
+}
+
+// waitingOfPartitions: of unplaced (the group's jobs of a partition not
+// started), those in line — one cancelled is ended, one held is held, one
+// whose former start's ranks are still going waits for them.
+func (g *groupRound) waitingOfPartitions(unplaced []*devpodv1alpha1.Job) []*devpodv1alpha1.Job {
+	var queuedP []*devpodv1alpha1.Job
 	for _, j := range unplaced {
 		switch {
 		case j.Spec.Cancelled != nil:
-			p := partOf(j)
-			s.endJob(p.ctx, p.cc, j, devpodv1alpha1.JobCancelled, "cancelled", nil, now)
+			p := g.partOf(j)
+			g.s.endJob(p.ctx, p.cc, j, devpodv1alpha1.JobCancelled, reasonCancelled, nil, g.now)
 		case j.Spec.Held:
-			s.holdJob(ctx, j)
-		case leftover(j, allOf(j)):
+			g.s.holdJob(g.ctx, j)
+		case leftover(j, g.allOf(j)):
 		default:
 			queuedP = append(queuedP, j)
 		}
 	}
-	for _, c := range order {
-		for _, j := range active {
-			if jobIn(j, c) {
-				parts[c].active = append(parts[c].active, j)
-			}
-		}
-	}
-	// the DevPods waiting in line in each cluster: in the cache, as a
-	// round reads them
+	return queuedP
+}
+
+// readLines: the DevPods waiting in line in each cluster — in the cache,
+// as a round reads them — put in its part's; how many jobs and DevPods
+// wait in the parts in all. The queue's pins are swept on the way.
+func (g *groupRound) readLines() int {
+	s, now := g.s, g.now
 	lines := 0
-	for _, c := range order {
-		p := parts[c]
+	for _, c := range g.order {
+		p := g.parts[c]
 		var dps devpodv1alpha1.DevPodList
 		if err := p.cc.Client.List(p.ctx, &dps, client.InNamespace(s.NS)); err != nil {
 			slog.Warn("queue", "cluster", c, "err", err)
@@ -399,12 +469,16 @@ func (s *Server) queueGroup(ctx context.Context, group []string, jobsOf, endedOf
 		}
 		lines += len(p.queued) + len(p.waiting)
 	}
-	if lines+len(queuedP) == 0 {
-		return
-	}
-	// the views of each part, made one
+	return lines
+}
+
+// view: the views of each part made one, with all that waits (queuedP:
+// the partitions' jobs) as its entries; and the clusters viewed (a
+// cluster whose view could not be read is left out; none: no view).
+func (g *groupRound) view(queuedP []*devpodv1alpha1.Job) (queueView, []string) {
+	s, now, parts := g.s, g.now, g.parts
 	var viewed []string
-	for _, c := range order {
+	for _, c := range g.order {
 		p := parts[c]
 		v, nodes, err := s.queueViewFor(p.ctx, p.cc, p.active, nil, now)
 		if err != nil {
@@ -415,91 +489,104 @@ func (s *Server) queueGroup(ctx context.Context, group []string, jobsOf, endedOf
 		viewed = append(viewed, c)
 	}
 	if len(viewed) == 0 {
-		return
+		return queueView{}, nil
 	}
 	var mv queueView
 	var entries []qEntry
-	if !several {
+	if !g.several {
 		p := parts[viewed[0]]
 		mv = p.v
 		for _, j := range p.queued {
 			entries = append(entries, jobEntry(j))
 		}
-		if takes(p.name) {
+		if g.takes(p.name) {
 			for _, j := range queuedP {
 				entries = append(entries, jobEntry(j))
 			}
 		}
 		entries = append(entries, p.waiting...)
-	} else {
-		mv = queueView{Now: now, Horizon: parts[viewed[0]].v.Horizon, Room: map[string]int64{}}
-		for _, c := range viewed {
-			p := parts[c]
-			for _, m := range p.v.Machines {
-				m.Name, m.Cluster = keyOf(c, m.Name), c
-				mv.Machines = append(mv.Machines, m)
-			}
-			for _, r := range p.v.Running {
-				ms := make([]string, len(r.Machines))
-				for i, n := range r.Machines {
-					ms[i] = keyOf(c, n)
-				}
-				r.Machines = ms
-				mv.Running = append(mv.Running, r)
-			}
-			for n, left := range p.v.Room {
-				mv.Room[keyOf(c, n)] = left
-			}
-			for _, j := range p.queued {
-				e := jobEntry(j)
-				e.Clusters = []string{c}
-				entries = append(entries, e)
-			}
-			for _, e := range p.waiting {
-				e.Key, e.Clusters = keyOf(c, e.Key), []string{c} // a name may wait in two clusters
-				if e.Only != "" {
-					e.Only = keyOf(c, e.Only)
-				}
-				if e.Avoid != "" {
-					e.Avoid = keyOf(c, e.Avoid)
-				}
-				entries = append(entries, e)
-			}
+		mv.Queued = entries
+		return mv, viewed
+	}
+	mv = queueView{Now: now, Horizon: parts[viewed[0]].v.Horizon, Room: map[string]int64{}}
+	for _, c := range viewed {
+		p := parts[c]
+		for _, m := range p.v.Machines {
+			m.Name, m.Cluster = g.keyOf(c, m.Name), c
+			mv.Machines = append(mv.Machines, m)
 		}
-		mv.Allowed = func(e qEntry, name string) bool {
-			c, n := splitKey(name)
-			p := parts[c]
-			return p != nil && p.v.Machines != nil && (p.v.Allowed == nil || p.v.Allowed(e, n))
-		}
-		mv.QuotaOK = quotaAcross(func(c string) func(qEntry, []qEntry, []string) bool {
-			if p := parts[c]; p != nil {
-				return p.v.QuotaOK
+		for _, r := range p.v.Running {
+			ms := make([]string, len(r.Machines))
+			for i, n := range r.Machines {
+				ms[i] = g.keyOf(c, n)
 			}
-			return nil
-		})
-		members := s.partitionClusters(ctx)
-		for _, j := range queuedP {
+			r.Machines = ms
+			mv.Running = append(mv.Running, r)
+		}
+		for n, left := range p.v.Room {
+			mv.Room[g.keyOf(c, n)] = left
+		}
+		for _, j := range p.queued {
 			e := jobEntry(j)
-			if e.Clusters = partitionEntryClusters(members[j.Spec.Partition], holders(j), viewed, takes); len(e.Clusters) == 0 {
-				continue // none of its clusters here this round
+			e.Clusters = []string{c}
+			entries = append(entries, e)
+		}
+		for _, e := range p.waiting {
+			e.Key, e.Clusters = g.keyOf(c, e.Key), []string{c} // a name may wait in two clusters
+			if e.Only != "" {
+				e.Only = g.keyOf(c, e.Only)
 			}
-			e.OneCluster = !j.Spec.AllowCrossCluster
+			if e.Avoid != "" {
+				e.Avoid = g.keyOf(c, e.Avoid)
+			}
 			entries = append(entries, e)
 		}
 	}
-	mv.Queued = entries
-	plan := planQueue(mv)
-	for _, victim := range plan.Preempt {
-		p := partOf(victim)
-		s.recordJob(p.ctx, systemEvent("system:queue"), victim, "preempted", "for "+preemptedFor(plan, victim.Name))
-		s.stopForOthers(p.ctx, p.cc, victim, "preempted")
+	mv.Allowed = func(e qEntry, name string) bool {
+		c, n := g.splitKey(name)
+		p := parts[c]
+		return p != nil && p.v.Machines != nil && (p.v.Allowed == nil || p.v.Allowed(e, n))
 	}
+	mv.QuotaOK = quotaAcross(func(c string) func(qEntry, []qEntry, []string) bool {
+		if p := parts[c]; p != nil {
+			return p.v.QuotaOK
+		}
+		return nil
+	})
+	members := s.partitionClusters(g.ctx)
+	for _, j := range queuedP {
+		e := jobEntry(j)
+		if e.Clusters = partitionEntryClusters(members[j.Spec.Partition], g.holders(j), viewed, g.takes); len(e.Clusters) == 0 {
+			continue // none of its clusters here this round
+		}
+		e.OneCluster = !j.Spec.AllowCrossCluster
+		entries = append(entries, e)
+	}
+	mv.Queued = entries
+	return mv, viewed
+}
+
+// stopVictims: the jobs plan stops for another are stopped.
+func (g *groupRound) stopVictims(plan queuePlan) {
+	for _, victim := range plan.Preempt {
+		p := g.partOf(victim)
+		g.s.recordJob(p.ctx, systemEvent("system:queue"), victim, "preempted", "for "+preemptedFor(plan, victim.Name))
+		g.s.stopForOthers(p.ctx, p.cc, victim, reasonPreempted)
+	}
+}
+
+// start carries out plan's starts in the view mv it was made from (of the
+// clusters viewed): a DevPod is started where it says; a job's ranks are
+// made — one that may not be stopped gives way to a reservation made
+// meanwhile.
+func (g *groupRound) start(plan queuePlan, mv queueView, active []*devpodv1alpha1.Job, viewed []string) {
+	s, ctx, now, parts := g.s, g.ctx, g.now, g.parts
 	// the port blocks running jobs have, by machine
 	ports := map[string]map[int32]bool{}
 	for _, j := range active {
 		lo, _ := jobPortsOf(j)
 		for _, r := range j.Status.Ranks {
-			k := keyOf(rankCluster(j, r.Rank), r.Node)
+			k := g.keyOf(rankCluster(j, r.Rank), r.Node)
 			if ports[k] == nil {
 				ports[k] = map[int32]bool{}
 			}
@@ -517,7 +604,7 @@ func (s *Server) queueGroup(ctx context.Context, group []string, jobsOf, endedOf
 	placesOf := func(ms []string) []rankPlace {
 		out := make([]rankPlace, 0, len(ms))
 		for _, k := range ms {
-			c, n := splitKey(k)
+			c, n := g.splitKey(k)
 			p := parts[c]
 			out = append(out, rankPlace{cluster: c, cc: p.cc, ctx: p.ctx, node: n, key: k, obj: p.nodes[n], room: p.v.Room})
 		}
@@ -548,13 +635,13 @@ func (s *Server) queueGroup(ctx context.Context, group []string, jobsOf, endedOf
 							local.Machines = append(local.Machines, pl.node)
 						}
 					}
-					if len(local.Machines) > 0 && !keptBesideReservations(parts[c].v, local, fresh, s.resCluster(parts[c].ctx), localRuns(runs, c, several)) {
+					if len(local.Machines) > 0 && !keptBesideReservations(parts[c].v, local, fresh, s.resCluster(parts[c].ctx), localRuns(runs, c, g.several)) {
 						kept = false
 					}
 				}
 				if !kept {
 					p := parts[places[0].cluster]
-					s.requeueJob(p.ctx, p.cc, j, "reserved")
+					s.requeueJob(p.ctx, p.cc, j, reasonReserved)
 					continue
 				}
 			}
@@ -562,12 +649,16 @@ func (s *Server) queueGroup(ctx context.Context, group []string, jobsOf, endedOf
 		runs = append(runs, qRun{Key: st.Entry.Key, Job: j, Machines: st.Machines, Ask: st.Entry.Ask, PerRank: st.Entry.perRank(), Until: now.Add(st.Entry.Limit),
 			Preemptible: st.Entry.Preemptible, Priority: st.Entry.Priority, Started: now})
 	}
-	// where each waiting DevPod stands, written only when it changed (on
-	// the copy the round read: changed meanwhile, the next round writes it)
-	for _, c := range order {
-		p := parts[c]
+}
+
+// sayWaits: where each waiting DevPod and job stands by plan, written
+// only when it changed (a DevPod's on the copy the round read: changed
+// meanwhile, the next round writes it).
+func (g *groupRound) sayWaits(plan queuePlan, queuedP []*devpodv1alpha1.Job) {
+	for _, c := range g.order {
+		p := g.parts[c]
 		for _, e := range p.waiting {
-			w, ok := plan.Waits[keyOf(c, e.Key)]
+			w, ok := plan.Waits[g.keyOf(c, e.Key)]
 			if !ok {
 				continue
 			}
@@ -581,8 +672,8 @@ func (s *Server) queueGroup(ctx context.Context, group []string, jobsOf, endedOf
 		}
 	}
 	waitingJobs := slices.Clone(queuedP)
-	for _, c := range order {
-		waitingJobs = append(waitingJobs, parts[c].queued...)
+	for _, c := range g.order {
+		waitingJobs = append(waitingJobs, g.parts[c].queued...)
 	}
 	for _, j := range waitingJobs {
 		w, ok := plan.Waits[j.Name]
@@ -599,7 +690,7 @@ func (s *Server) queueGroup(ctx context.Context, group []string, jobsOf, endedOf
 			continue
 		}
 		j.Status.Phase, j.Status.Position, j.Status.Reason, j.Status.Detail, j.Status.ExpectedStart = devpodv1alpha1.JobQueued, w.Position, w.Reason, w.Detail, exp
-		s.writeJobStatus(ctx, j)
+		g.s.writeJobStatus(g.ctx, j)
 	}
 }
 

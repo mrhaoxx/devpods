@@ -127,7 +127,7 @@ func (s *Server) handleJobWait(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 	now := s.Queue.now()
 	e := jobEntry(j)
-	placing := j.Status.Reason == "capacity"
+	placing := j.Status.Reason == waitCapacity
 	clusters := []string{jobCluster(j)}
 	if j.Spec.Partition != "" {
 		// the partition's clusters that take jobs, as the planner tries

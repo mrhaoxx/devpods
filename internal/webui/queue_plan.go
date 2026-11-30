@@ -452,7 +452,7 @@ func planQueue(v queueView) queuePlan {
 		if !fits && !slices.ContainsFunc(cands, func(cv queueView) bool { return cv.everPossible(j) }) {
 			// no machine it may have could ever take it (too big, its
 			// machine gone or cordoned): it waits, holding nobody up
-			wait(j, qWait{Reason: "never"})
+			wait(j, qWait{Reason: waitNever})
 			continue
 		}
 		if head != nil {
@@ -474,10 +474,10 @@ func planQueue(v queueView) queuePlan {
 				continue
 			}
 			if fits && !quota {
-				wait(j, qWait{Reason: "quota"})
+				wait(j, qWait{Reason: waitQuota})
 				continue
 			}
-			wait(j, qWait{Reason: "behind", Detail: map[string]string{"head": head.Key}})
+			wait(j, qWait{Reason: waitBehind, Detail: map[string]string{"head": head.Key}})
 			continue
 		}
 		switch {
@@ -485,14 +485,14 @@ func planQueue(v queueView) queuePlan {
 			start(j, placed)
 			continue
 		case fits:
-			wait(j, qWait{Reason: "quota"}) // holds up nobody
+			wait(j, qWait{Reason: waitQuota}) // holds up nobody
 			continue
 		}
 		if j.Only != "" {
 			// held to one machine (pinned, or its home's): it keeps that one
 			// for itself, and is not the head — the next that cannot start is
 			held = append(held, j.Only)
-			w := qWait{Reason: "capacity", Detail: pv.shortfall(j, runs)}
+			w := qWait{Reason: waitCapacity, Detail: pv.shortfall(j, runs)}
 			if t, _, ok := earliestIn(cands, j, runs); ok {
 				w.Expected = &t
 			}
@@ -518,10 +518,10 @@ func planQueue(v queueView) queuePlan {
 			}
 			runs = slices.DeleteFunc(runs, func(r qRun) bool { return slices.Contains(ids, r.Key) })
 			promise, promised, headOn = v.Now, true, on // it takes what they leave: nobody slips in there
-			wait(j, qWait{Reason: "preempting", Detail: map[string]string{"jobs": strings.Join(ids, ",")}})
+			wait(j, qWait{Reason: waitPreempting, Detail: map[string]string{"jobs": strings.Join(ids, ",")}})
 			continue
 		}
-		w := qWait{Reason: "capacity", Detail: pv.shortfall(j, runs)}
+		w := qWait{Reason: waitCapacity, Detail: pv.shortfall(j, runs)}
 		if t, on, ok := earliestIn(cands, j, runs); ok {
 			promise, promised, headOn = t, true, on
 			w.Expected = &t
@@ -662,102 +662,43 @@ func (v queueView) victimsFor(j qEntry, runs []qRun) ([]qRun, []string) {
 	if j.Nodes == 0 {
 		return v.packedVictims(j, runs)
 	}
-	ask := j.Ask
 	per := j.perMachine()
+	// each machine that takes its share: with the fewest stopped there
 	type option struct {
 		machine string
-		victims []qRun
-		prio    int64
-		ranks   int64
+		step    victimStep
 	}
 	var opts []option
 	for _, m := range v.Machines {
 		if !v.mayHave(j, m) {
 			continue
 		}
-		want := per
-		f := freeFor(m, runs, v.Now, v.window(j))
-		have := min(slots(f, ask), want)
-		if have >= want {
-			opts = append(opts, option{machine: m.Name, ranks: have})
-		}
-		if have >= want {
-			continue
-		}
-		var cands []qRun
-		for _, r := range runs {
-			if r.Preemptible && r.Job != nil && r.Priority < j.Priority && slices.Contains(r.Machines, m.Name) {
-				cands = append(cands, r)
-			}
-		}
-		sort.SliceStable(cands, func(a, b int) bool {
-			if cands[a].Priority != cands[b].Priority {
-				return cands[a].Priority < cands[b].Priority
-			}
-			if cands[a].Ask.GPU != cands[b].Ask.GPU {
-				return cands[a].Ask.GPU > cands[b].Ask.GPU
-			}
-			return cands[a].Started.After(cands[b].Started)
-		})
-		var vs []qRun
-		var prio int64
-		for _, c := range cands {
-			vs = append(vs, c)
-			prio += int64(c.Priority)
-			if f = f.add(c.on(m.Name)); slots(f, ask) >= want {
-				opts = append(opts, option{m.Name, slices.Clone(vs), prio, want})
-				break
-			}
+		steps := v.victimSteps(j, m, runs, per)
+		if last := steps[len(steps)-1]; last.ranks >= per {
+			opts = append(opts, option{m.Name, last})
 		}
 	}
-	byFewest := func(a, b option) bool {
-		if len(a.victims) != len(b.victims) {
-			return len(a.victims) < len(b.victims)
+	sort.SliceStable(opts, func(a, b int) bool {
+		x, y := opts[a], opts[b]
+		if len(x.step.victims) != len(y.step.victims) {
+			return len(x.step.victims) < len(y.step.victims)
 		}
-		if a.prio != b.prio {
-			return a.prio < b.prio
+		if x.step.prio != y.step.prio {
+			return x.step.prio < y.step.prio
 		}
-		if a.ranks != b.ranks {
-			return a.ranks > b.ranks
-		}
-		return a.machine < b.machine
-	}
-	sort.SliceStable(opts, func(a, b int) bool { return byFewest(opts[a], opts[b]) })
-	// the options taken: a machine's taken again for more ranks (more
-	// stopped there) stands for its first
-	chosen := map[string]option{}
-	var order []string
-	var total int64
-	need := int64(j.ranks())
-	for _, o := range opts {
-		if total >= need || (j.Nodes > 0 && len(order) == int(j.Nodes)) {
-			break
-		}
-		if c, ok := chosen[o.machine]; ok {
-			if o.ranks <= c.ranks {
-				continue
-			}
-			total += o.ranks - c.ranks
-		} else {
-			order = append(order, o.machine)
-			total += o.ranks
-		}
-		chosen[o.machine] = o
-	}
-	if total < need {
+		return x.machine < y.machine
+	})
+	// as many machines as it has, those stopping the fewest
+	if len(opts) < int(j.Nodes) {
 		return nil, nil
 	}
 	var out []qRun
 	var on []string
-	left := need
-	for _, m := range order {
-		o := chosen[m]
-		k := min(o.ranks, left)
-		left -= k
-		for range k {
-			on = append(on, m)
+	for _, o := range opts[:j.Nodes] {
+		for range per {
+			on = append(on, o.machine)
 		}
-		for _, r := range o.victims {
+		for _, r := range o.step.victims {
 			if !slices.ContainsFunc(out, func(x qRun) bool { return x.Key == r.Key }) {
 				out = append(out, r)
 			}

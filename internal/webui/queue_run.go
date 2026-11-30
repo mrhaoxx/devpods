@@ -119,7 +119,7 @@ func leftover(j *devpodv1alpha1.Job, ds []*devpodv1alpha1.DevPod) bool {
 // timeout — queued again; out of time — TimedOut; asked to — Cancelled.
 func (s *Server) followJob(ctx context.Context, cc *clusters.ClusterClients, j *devpodv1alpha1.Job, ranks map[int32]*devpodv1alpha1.DevPod, now time.Time) {
 	if j.Spec.Cancelled != nil {
-		s.endJob(ctx, cc, j, devpodv1alpha1.JobCancelled, "cancelled", nil, now)
+		s.endJob(ctx, cc, j, devpodv1alpha1.JobCancelled, reasonCancelled, nil, now)
 		return
 	}
 	n := j.Spec.Ranks()
@@ -173,7 +173,7 @@ func (s *Server) followJob(ctx context.Context, cc *clusters.ClusterClients, j *
 				continue
 			}
 			if graceOver {
-				s.endJob(ctx, cc, j, devpodv1alpha1.JobFailed, "rank-stopped", map[string]string{"rank": itoa(r)}, now)
+				s.endJob(ctx, cc, j, devpodv1alpha1.JobFailed, reasonRankStopped, map[string]string{"rank": itoa(r)}, now)
 				return
 			}
 			allStarted, allDone = false, false
@@ -207,19 +207,19 @@ func (s *Server) followJob(ctx context.Context, cc *clusters.ClusterClients, j *
 	limit := j.Spec.TimeLimit.Duration
 	switch {
 	case deadline:
-		s.endJob(ctx, cc, j, devpodv1alpha1.JobTimedOut, "time-limit", nil, now)
+		s.endJob(ctx, cc, j, devpodv1alpha1.JobTimedOut, reasonTimeLimit, nil, now)
 	case failed != nil:
 		detail := map[string]string{"rank": itoa(failed.Rank)}
 		if failed.ExitCode != nil {
 			detail["exit"] = itoa(*failed.ExitCode)
 		}
-		s.endJob(ctx, cc, j, devpodv1alpha1.JobFailed, "rank-failed", detail, now)
+		s.endJob(ctx, cc, j, devpodv1alpha1.JobFailed, reasonRankFailed, detail, now)
 	case allDone:
 		s.endJob(ctx, cc, j, devpodv1alpha1.JobSucceeded, "", nil, now)
 	case (j.Status.Phase == devpodv1alpha1.JobRunning || j.Status.Phase == devpodv1alpha1.JobStarting) &&
 		(j.Status.AttemptAt != nil || j.Status.StartedAt != nil) && !now.Before(jobSince(j, now).Add(limit)):
 		// its time, counted from its start being made: starting counts
-		s.endJob(ctx, cc, j, devpodv1alpha1.JobTimedOut, "time-limit", nil, now)
+		s.endJob(ctx, cc, j, devpodv1alpha1.JobTimedOut, reasonTimeLimit, nil, now)
 	case j.Status.Phase == devpodv1alpha1.JobStarting && allStarted:
 		t := metav1.NewTime(now)
 		j.Status.Phase, j.Status.StartedAt = devpodv1alpha1.JobRunning, &t
@@ -228,10 +228,10 @@ func (s *Server) followJob(ctx context.Context, cc *clusters.ClusterClients, j *
 		j.Status.GangTimeouts++
 		if j.Status.GangTimeouts >= maxGangTimeouts {
 			// it is not going to start: say what kept it
-			s.endJob(ctx, cc, j, devpodv1alpha1.JobFailed, "gang-timeout", s.whyNotStarted(ctx, cc, j, ranks), now)
+			s.endJob(ctx, cc, j, devpodv1alpha1.JobFailed, reasonGangTimeout, s.whyNotStarted(ctx, cc, j, ranks), now)
 			return
 		}
-		s.requeueJob(ctx, cc, j, "gang-timeout")
+		s.requeueJob(ctx, cc, j, reasonGangTimeout)
 	case changed:
 		s.writeJobStatus(ctx, j)
 	}
@@ -411,7 +411,7 @@ func (s *Server) requeueJob(ctx context.Context, cc *clusters.ClusterClients, j 
 	if j.Spec.Partition != "" {
 		j.Status.Cluster = "" // its next start finds room where it may
 	}
-	if reason == "preempted" {
+	if reason == reasonPreempted {
 		j.Status.Preemptions++
 	}
 	if !s.writeJobStatus(ctx, j) {
@@ -675,11 +675,6 @@ func (s *Server) queueViewFor(ctx context.Context, cc *clusters.ClusterClients, 
 			return s.devPodQuotaOK(ctx, cc, e.DevPod, dps.Items, planned)
 		}
 		j := e.Job
-		var u devpodv1alpha1.User
-		var up *devpodv1alpha1.User
-		if s.Client.Get(ctx, types.NamespacedName{Name: j.Spec.Owner}, &u) == nil {
-			up = &u
-		}
 		var existing []devpodv1alpha1.DevPod
 		for _, d := range dps.Items {
 			if d.Spec.Owner == j.Spec.Owner && d.DeletionTimestamp == nil {
@@ -687,17 +682,8 @@ func (s *Server) queueViewFor(ctx context.Context, cc *clusters.ClusterClients, 
 			}
 		}
 		// the owner's jobs this round starts before it count as running
-		for _, pe := range planned {
-			if p := pe.Job; p != nil && p.Spec.Owner == j.Spec.Owner {
-				for r := int32(0); r < p.Spec.Ranks(); r++ {
-					existing = append(existing, *rankDevPod(p, r, "x", s.NS, ""))
-				}
-			}
-		}
-		for r := int32(0); r < j.Spec.Ranks()-1; r++ {
-			existing = append(existing, *rankDevPod(j, r, "x", s.NS, ""))
-		}
-		return CheckQuota(EffectiveQuota(up, cc.Name, s.clusterQuota(ctx, cc)), existing, rankDevPod(j, j.Spec.Ranks()-1, "x", s.NS, "")) == nil
+		existing = append(existing, s.plannedRanks(planned, j.Spec.Owner)...)
+		return s.ranksWithinQuota(s.quotaOf(ctx, cc, j.Spec.Owner), existing, j) == nil
 	}
 	return queueView{Now: now, Machines: machines, Running: running, Queued: queued, Allowed: mayRun, QuotaOK: quotaOK, Horizon: 14 * 24 * time.Hour, Room: room}, byName, nil
 }
@@ -915,7 +901,7 @@ func keptBesideReservations(v queueView, st qStart, fresh []devpodv1alpha1.NodeR
 // reason "preempting" that names it.
 func preemptedFor(plan queuePlan, victim string) string {
 	for id, w := range plan.Waits {
-		if w.Reason == "preempting" && slices.Contains(strings.Split(w.Detail["jobs"], ","), victim) {
+		if w.Reason == waitPreempting && slices.Contains(strings.Split(w.Detail["jobs"], ","), victim) {
 			return id
 		}
 	}
@@ -944,9 +930,9 @@ func (s *Server) lineEntry(ctx context.Context, cc *clusters.ClusterClients, dp 
 // line and no promise — when it says otherwise.
 func (s *Server) holdJob(ctx context.Context, j *devpodv1alpha1.Job) {
 	st := &j.Status
-	if st.Phase == devpodv1alpha1.JobQueued && st.Reason == "held" && st.Position == 0 && st.ExpectedStart == nil && len(st.Detail) == 0 {
+	if st.Phase == devpodv1alpha1.JobQueued && st.Reason == waitHeld && st.Position == 0 && st.ExpectedStart == nil && len(st.Detail) == 0 {
 		return
 	}
-	st.Phase, st.Reason, st.Position, st.Detail, st.ExpectedStart = devpodv1alpha1.JobQueued, "held", 0, nil, nil
+	st.Phase, st.Reason, st.Position, st.Detail, st.ExpectedStart = devpodv1alpha1.JobQueued, waitHeld, 0, nil, nil
 	s.writeJobStatus(ctx, j)
 }

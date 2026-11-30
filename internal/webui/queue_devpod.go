@@ -98,11 +98,6 @@ func (s *Server) homeNodeOf(ctx context.Context, cc *clusters.ClusterClients, dp
 // devPodQuotaOK: dp, started, keeps its owner within their compute quota
 // beside their other DevPods (of all) and what planned starts before it.
 func (s *Server) devPodQuotaOK(ctx context.Context, cc *clusters.ClusterClients, dp *devpodv1alpha1.DevPod, all []devpodv1alpha1.DevPod, planned []qEntry) bool {
-	var u devpodv1alpha1.User
-	var up *devpodv1alpha1.User
-	if s.Client.Get(ctx, types.NamespacedName{Name: dp.Spec.Owner}, &u) == nil {
-		up = &u
-	}
 	var existing []devpodv1alpha1.DevPod
 	for _, d := range all {
 		if d.Spec.Owner == dp.Spec.Owner && d.Name != dp.Name && d.DeletionTimestamp == nil {
@@ -110,20 +105,16 @@ func (s *Server) devPodQuotaOK(ctx context.Context, cc *clusters.ClusterClients,
 		}
 	}
 	for _, pe := range planned {
-		switch {
-		case pe.DevPod != nil && pe.Owner == dp.Spec.Owner:
+		if pe.DevPod != nil && pe.Owner == dp.Spec.Owner {
 			started := pe.DevPod.DeepCopy()
 			started.Spec.Running = true
 			existing = append(existing, *started)
-		case pe.Job != nil && pe.Owner == dp.Spec.Owner:
-			for r := int32(0); r < pe.Job.Spec.Ranks(); r++ {
-				existing = append(existing, *rankDevPod(pe.Job, r, "x", s.NS, ""))
-			}
 		}
 	}
+	existing = append(existing, s.plannedRanks(planned, dp.Spec.Owner)...)
 	started := dp.DeepCopy()
 	started.Spec.Running = true
-	return CheckQuota(EffectiveQuota(up, cc.Name, s.clusterQuota(ctx, cc)), existing, started) == nil
+	return CheckQuota(s.quotaOf(ctx, cc, dp.Spec.Owner), existing, started) == nil
 }
 
 // annotate sets dp's annotation k to v ("": takes it off).

@@ -13,6 +13,7 @@ import (
 
 	devpodv1alpha1 "github.com/mrhaoxx/devpod/api/v1alpha1"
 	"github.com/mrhaoxx/devpod/internal/access"
+	"github.com/mrhaoxx/devpod/internal/webui/clusters"
 )
 
 // The job queue (design 2026-11-26): users submit jobs — so many machines,
@@ -127,4 +128,71 @@ func (s *Server) partialReservations(ctx context.Context, cluster string) bool {
 		}
 	}
 	return s.Reservations != nil && s.Reservations.Partial
+}
+
+// Why a job, or a DevPod in line, waits (a Job's status.reason while it
+// is Queued; a DevPod's queue state): the CLI and the web read these words.
+const (
+	waitCapacity   = "capacity"   // not enough free where it may run
+	waitBehind     = "behind"     // it would put off the one at the head
+	waitQuota      = "quota"      // room, but over its owner's quota
+	waitPreempting = "preempting" // jobs are being stopped for it
+	waitNever      = "never"      // no machine it may have could ever take it
+	waitHeld       = "held"       // held by its owner or an admin
+)
+
+// How a job ended, or why it was put back in line (status.reason).
+const (
+	reasonCancelled     = "cancelled"
+	reasonRankStopped   = "rank-stopped"
+	reasonRankFailed    = "rank-failed"
+	reasonTimeLimit     = "time-limit"
+	reasonGangTimeout   = "gang-timeout"
+	reasonPreempted     = "preempted"
+	reasonReserved      = "reserved" // gave way to a reservation made as it started
+	reasonMachineClosed = "machine-closed"
+)
+
+// quotaOf: owner's compute quota in cc's cluster (one with no User of
+// their own: the cluster's).
+func (s *Server) quotaOf(ctx context.Context, cc *clusters.ClusterClients, owner string) devpodv1alpha1.UserQuota {
+	var u devpodv1alpha1.User
+	var up *devpodv1alpha1.User
+	if s.Client.Get(ctx, types.NamespacedName{Name: owner}, &u) == nil {
+		up = &u
+	}
+	return EffectiveQuota(up, cc.Name, s.clusterQuota(ctx, cc))
+}
+
+// ranksForQuota: job's ranks as the DevPods they would be, for counting
+// them against a quota (where they run does not count).
+func (s *Server) ranksForQuota(job *devpodv1alpha1.Job) []devpodv1alpha1.DevPod {
+	out := make([]devpodv1alpha1.DevPod, 0, job.Spec.Ranks())
+	for r := int32(0); r < job.Spec.Ranks(); r++ {
+		out = append(out, *rankDevPod(job, r, "x", s.NS, ""))
+	}
+	return out
+}
+
+// plannedRanks: the ranks of owner's jobs among planned (what a round
+// starts before the one being judged), which count as running.
+func (s *Server) plannedRanks(planned []qEntry, owner string) []devpodv1alpha1.DevPod {
+	var out []devpodv1alpha1.DevPod
+	for _, pe := range planned {
+		if pe.Job != nil && pe.Job.Spec.Owner == owner {
+			out = append(out, s.ranksForQuota(pe.Job)...)
+		}
+	}
+	return out
+}
+
+// ranksWithinQuota: job's ranks, all running beside existing, keep within
+// q (nil: they do).
+func (s *Server) ranksWithinQuota(q devpodv1alpha1.UserQuota, existing []devpodv1alpha1.DevPod, job *devpodv1alpha1.Job) *QuotaError {
+	ranks := s.ranksForQuota(job)
+	if len(ranks) == 0 {
+		return nil
+	}
+	last := len(ranks) - 1
+	return CheckQuota(q, append(existing, ranks[:last]...), &ranks[last])
 }

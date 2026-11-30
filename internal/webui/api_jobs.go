@@ -731,18 +731,7 @@ func (s *Server) jobQuota(ctx context.Context, job *devpodv1alpha1.Job) *serverE
 	if s.ownerIsAdmin(ctx, job.Spec.Owner) {
 		return nil
 	}
-	var u devpodv1alpha1.User
-	var up *devpodv1alpha1.User
-	if err := s.Client.Get(ctx, types.NamespacedName{Name: job.Spec.Owner}, &u); err == nil {
-		up = &u
-	}
-	cc := s.kc(ctx)
-	q := EffectiveQuota(up, cc.Name, s.clusterQuota(ctx, cc))
-	var ranks []devpodv1alpha1.DevPod
-	for i := int32(0); i < job.Spec.Ranks()-1; i++ {
-		ranks = append(ranks, *rankDevPod(job, i, "x", s.NS, ""))
-	}
-	if qErr := CheckQuota(q, ranks, rankDevPod(job, job.Spec.Ranks()-1, "x", s.NS, "")); qErr != nil {
+	if qErr := s.ranksWithinQuota(s.quotaOf(ctx, s.kc(ctx), job.Spec.Owner), nil, job); qErr != nil {
 		return &serverErr{http.StatusConflict, "QUOTA_EXCEEDED", "the job's ranks together are over your quota: " + qErr.Error(), qErr.Violations}
 	}
 	return nil
@@ -1162,7 +1151,7 @@ func (s *Server) handleCancelJob(w http.ResponseWriter, r *http.Request) {
 			return err
 		}
 		if cur.Status.Phase == devpodv1alpha1.JobQueued || cur.Status.Phase == "" {
-			cur.Status.Phase, cur.Status.Reason, cur.Status.FinishedAt = devpodv1alpha1.JobCancelled, "cancelled", &now
+			cur.Status.Phase, cur.Status.Reason, cur.Status.FinishedAt = devpodv1alpha1.JobCancelled, reasonCancelled, &now
 			cur.Status.Position, cur.Status.ExpectedStart = 0, nil
 			return s.Client.Status().Update(r.Context(), &cur)
 		}

@@ -267,7 +267,7 @@ func (s *Server) clearIn(ctx context.Context, cluster string, all []devpodv1alph
 	}
 	for id := range requeue {
 		if j := jobs[id]; j != nil {
-			s.stopForOthers(ctx, cc, j, "preempted")
+			s.stopForOthers(ctx, cc, j, reasonPreempted)
 		}
 	}
 	cleared := map[string][]string{} // by reservation
@@ -624,7 +624,7 @@ func (s *Server) closeMachine(ctx context.Context, cc *clusters.ClusterClients, 
 		if p.Job != nil {
 			if j := jobs[p.Job.ID]; j != nil && jobIn(j, cluster) && isRankOf(p.DP, j) {
 				if (j.Status.Phase == devpodv1alpha1.JobStarting || j.Status.Phase == devpodv1alpha1.JobRunning) && !slices.Contains(stopped, j.Name) {
-					s.stopForOthers(ctx, cc, j, "machine-closed")
+					s.stopForOthers(ctx, cc, j, reasonMachineClosed)
 					stopped = append(stopped, j.Name)
 				}
 				continue
