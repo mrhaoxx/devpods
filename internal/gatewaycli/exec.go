@@ -59,7 +59,8 @@ func jobExec(e *Env, a *parsed, c *command) int {
 	if job == "" {
 		return usage(e, c, "job exec [-d] --job ID ROLE[/I] | --rank N -- command…")
 	}
-	command, rank := a.pos, -1
+	command := a.pos
+	var rank int
 	if r, ok := a.val["rank"]; ok {
 		n, err := strconv.Atoi(r)
 		if err != nil || n < 0 {

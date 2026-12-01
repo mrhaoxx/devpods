@@ -5,9 +5,9 @@
 package render_test
 
 import (
-	corev1 "k8s.io/api/core/v1"
 	"testing"
 
+	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/resource"
 
 	devpodv1alpha1 "github.com/mrhaoxx/devpod/api/v1alpha1"

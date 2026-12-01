@@ -7,10 +7,11 @@ package main
 import (
 	"bytes"
 	"fmt"
-	"github.com/mrhaoxx/devpod/internal/execline"
 	"os"
 	"strings"
 	"syscall"
+
+	"github.com/mrhaoxx/devpod/internal/execline"
 )
 
 // The login program for a shell the bundle does not have: host (the

@@ -163,7 +163,7 @@ func (s *Server) execIn(w http.ResponseWriter, r *http.Request, sess Session, cc
 		s.writeErr(w, http.StatusConflict, "NOT_RUNNING", fmt.Sprintf("%s is not running", dp.Name), nil)
 		return
 	}
-	cluster, via, ok := s.gatewayVia(w, r.Context(), cc.Name)
+	cluster, via, ok := s.gatewayVia(r.Context(), w, cc.Name)
 	if !ok {
 		return
 	}

@@ -88,12 +88,17 @@ func loggingBackend(t *testing.T, allowed ssh.PublicKey, log *backendLog) string
 					if err != nil {
 						return
 					}
-					sayErr := make(chan struct{}) // closed: the command ends the channel itself
+					// what was started on the channel, known once its request is
+					// read: a command that ends the channel itself (sayErr), or
+					// anything else, which the echo ends at its input's end
+					sayErr, plain := make(chan struct{}), make(chan struct{})
 					go func() {
+						started := false
 						for r := range in {
 							log.add(false, r.Type)
 							// a command that says a lot on its error output as it ends
 							if r.Type == "exec" && bytes.HasSuffix(r.Payload, []byte("say-err")) {
+								started = true
 								close(sayErr)
 								_ = r.Reply(true, nil)
 								_, _ = ch.Write([]byte("out"))
@@ -102,14 +107,20 @@ func loggingBackend(t *testing.T, allowed ssh.PublicKey, log *backendLog) string
 								_ = ch.Close()
 								continue
 							}
+							if !started && (r.Type == "shell" || r.Type == "exec" || r.Type == "subsystem") {
+								started = true
+								close(plain)
+							}
 							_ = r.Reply(true, nil)
 						}
 					}()
 					go func() {
 						_, _ = io.Copy(ch, ch)
 						select {
-						case <-sayErr:
-						case <-time.After(20 * time.Millisecond):
+						case <-sayErr: // it ends the channel itself, with its exit status
+						case <-plain:
+							_ = ch.Close()
+						case <-time.After(2 * time.Second): // nothing was started on it
 							_ = ch.Close()
 						}
 					}()

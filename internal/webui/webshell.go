@@ -174,7 +174,7 @@ func (s *Server) shellAccess(w http.ResponseWriter, sess Session, dp *devpodv1al
 // to the console (cluster named to it); nil where the cluster names none
 // (the configured gateway). False, the answer written, when this console
 // holds no links.
-func (s *Server) gatewayVia(w http.ResponseWriter, ctx context.Context, cluster string) (string, func(context.Context) (net.Conn, error), bool) {
+func (s *Server) gatewayVia(ctx context.Context, w http.ResponseWriter, cluster string) (string, func(context.Context) (net.Conn, error), bool) {
 	g := s.gatewayOf(ctx, cluster)
 	if g == nil {
 		return "", nil, true
@@ -281,7 +281,7 @@ func (s *Server) handleDevPodShell(w http.ResponseWriter, r *http.Request) {
 	defer ws.release(sess.User)
 
 	cols, rows := termSize(r.URL.Query())
-	cluster, via, ok := s.gatewayVia(w, r.Context(), s.k(r).Name)
+	cluster, via, ok := s.gatewayVia(r.Context(), w, s.k(r).Name)
 	if !ok {
 		return
 	}

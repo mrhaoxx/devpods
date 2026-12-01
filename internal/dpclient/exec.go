@@ -129,19 +129,24 @@ func (x jobExec) do(args []string) int {
 		}
 		if v, ok := value("--job"); ok {
 			job = v
-		} else if v, ok := value("--rank"); ok {
+			continue
+		}
+		if v, ok := value("--rank"); ok {
 			n, err := strconv.Atoi(v)
 			if err != nil || n < 0 {
 				return fail(2, "--rank takes a number")
 			}
 			rank = n
-		} else if a == "-d" || a == "--detach" {
+			continue
+		}
+		switch {
+		case a == "-d" || a == "--detach":
 			detach = true
-		} else if a == "-i" || a == "--stdin" {
+		case a == "-i" || a == "--stdin":
 			stdin = true
-		} else if strings.HasPrefix(a, "-") {
+		case strings.HasPrefix(a, "-"):
 			return fail(2, "unknown option %s", a)
-		} else {
+		default:
 			words = append(words, a)
 		}
 	}
