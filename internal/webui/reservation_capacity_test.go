@@ -111,9 +111,8 @@ func TestLoadRefusal(t *testing.T) {
 }
 
 // Reservations that overlap past what the machine has: the machine is
-// all held (closed to who holds none), each holder may use up to their
-// share — and who starts first has the cards: one whose share is there
-// finds them in use, whatever door it comes by.
+// all held (closed to who holds none), and each holder may start what
+// their share covers — where it runs, and when, is the scheduler's.
 func TestOverlappingHolders(t *testing.T) {
 	now := at(10, 30)
 	rs := []*devpodv1alpha1.NodeReservation{rsvOf("r1", "alice", at(10, 0), at(11, 0), -1, ""), rsvOf("r2", "bob", at(10, 0), at(11, 0), -1, "")}
@@ -121,12 +120,15 @@ func TestOverlappingHolders(t *testing.T) {
 	if l.Booked != cap8 {
 		t.Fatalf("two whole reservations hold %+v, want the machine", l.Booked)
 	}
+	// a holder inside their share is not refused for what runs there:
+	// whether it fits on the machine now is the scheduler's to say, not
+	// the console's (what a job or another's container holds does not say
+	// a new one cannot be placed)
 	for _, needsRes := range []bool{true, false} {
-		if e := l.refusal("n1", "bob", needsRes, amount{2, 0}); e != nil {
-			t.Errorf("bob, two cards beside alice's six (needsRes %v): %+v", needsRes, e)
-		}
-		if e := l.refusal("n1", "bob", needsRes, amount{4, 0}); e == nil || e.Code != codeInUse {
-			t.Errorf("bob, four cards with two left (needsRes %v): %+v — want IN_USE", needsRes, e)
+		for _, cards := range []int64{2, 4, 8} {
+			if e := l.refusal("n1", "bob", needsRes, amount{cards, 0}); e != nil {
+				t.Errorf("bob, %d cards of his share beside alice's six (needsRes %v): %+v", cards, needsRes, e)
+			}
 		}
 	}
 	if e := l.refusal("n1", "carol", false, amount{1, 0}); e == nil || e.Code != "NO_ROOM" {

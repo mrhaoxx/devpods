@@ -25,8 +25,8 @@ import (
 // Reservations hold shares (design 2026-11-26, reservations v2): a
 // reservation is some of a reservable machine's cards and cores, or all
 // of it. Reservations may overlap past what the machine has (the user,
-// 2026-12-01): a share is leave to use that much, and among holders of
-// the same cards who starts first has them. So what reservations hold
+// 2026-12-01): a share is leave to use that much — whether the cards are
+// free this moment is the scheduler's to say. What reservations hold
 // together is never counted for more than the machine (held): where they
 // cover it, it is closed to who holds none. This is the arithmetic of it
 // — what is held when, what is free, who is in a reservation's way.
@@ -271,7 +271,7 @@ func later(a, b time.Time) time.Time {
 // overbooked: by name, those of rs (one machine's) that do not fit beside
 // the others from from on — reservations may overlap past what the
 // machine has, and these are the ones that do: their holders share the
-// cards, who starts first having them.
+// machine.
 func overbooked(rs []*devpodv1alpha1.NodeReservation, c amount, from time.Time) map[string]bool {
 	out := map[string]bool{}
 	for _, nr := range rs {
@@ -361,7 +361,12 @@ func (l nodeLoad) outside() amount {
 	return o
 }
 
-// refusal: why owner may not add a DevPod taking ask (nil: may). needsRes:
+// refusal: why owner may not add a DevPod taking ask (nil: may). It
+// judges shares — what the owner holds, what no reservation holds — not
+// whether the machine has ask free this moment: reservations may overlap,
+// a job or an operator's container may be there, and none of that says a
+// new container cannot be placed. That is the scheduler's to say; one it
+// cannot place yet waits there until it can. needsRes:
 // the rules let them on the machine only under a reservation — it must
 // fit theirs; anyone else's, past their own reservations, must fit what
 // no reservation holds and no one else takes.
@@ -372,7 +377,7 @@ func (l nodeLoad) refusal(node, owner string, needsRes bool, ask amount) *server
 		// resource is not this DevPod's
 		over := use.add(ask).sub(held)
 		if (ask.GPU <= 0 || over.GPU <= 0) && (ask.CPU <= 0 || over.CPU <= 0) {
-			return l.inUse(node, ask)
+			return nil
 		}
 		return &serverErr{http.StatusConflict, "RESERVATION_TOO_SMALL",
 			fmt.Sprintf("%s holds %s of node %s and uses %s: this DevPod takes %s more", owner, held, node, use, ask),
@@ -381,31 +386,10 @@ func (l nodeLoad) refusal(node, owner string, needsRes bool, ask amount) *server
 	added := use.add(ask).sub(held).clamped().sub(use.sub(held).clamped())
 	free := l.Cap.sub(l.Booked).sub(l.outside())
 	if added.fitsAsked(free) {
-		return l.inUse(node, ask)
+		return nil
 	}
 	return &serverErr{http.StatusConflict, "NO_ROOM",
 		fmt.Sprintf("node %s has %s free outside reservations: this DevPod takes %s", node, free.clamped(), ask),
-		map[string]any{"node": node, "free": free.clamped().view(), "ask": ask.view()}}
-}
-
-// codeInUse: a share is there, but what it asks is in use now.
-const codeInUse = "IN_USE"
-
-// inUse: why ask, though it fits what its owner holds or what is free of
-// reservations, cannot be had now — reservations may overlap past what
-// the machine has, a share is leave and not the cards, and all that runs
-// there, whoever's, has taken them: who starts first has them (nil: it
-// can be had).
-func (l nodeLoad) inUse(node string, ask amount) *serverErr {
-	free := l.Cap.sub(l.Other)
-	for _, use := range l.Use {
-		free = free.sub(use)
-	}
-	if ask.fitsAsked(free) {
-		return nil
-	}
-	return &serverErr{http.StatusConflict, codeInUse,
-		fmt.Sprintf("node %s has %s not in use now: this DevPod takes %s (reservations there overlap: who starts first has the cards)", node, free.clamped(), ask),
 		map[string]any{"node": node, "free": free.clamped().view(), "ask": ask.view()}}
 }
 

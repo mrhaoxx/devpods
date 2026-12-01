@@ -690,9 +690,9 @@ func dropConsoleMarks(dp *devpodv1alpha1.DevPod) {
 }
 
 // insideOwnReservation: dp, pinned to n, fits inside its owner's own
-// reservation in force there (j: the owner's judge) and what it asks is
-// there to take now — and, when it does not fit theirs though its owner
-// may have n only under a reservation, why it may not run there at all.
+// reservation in force there (j: the owner's judge) — and, when it does
+// not though its owner may have n only under a reservation, why it may
+// not run there at all.
 func (s *Server) insideOwnReservation(ctx context.Context, j *judge, n *corev1.Node, dp *devpodv1alpha1.DevPod) (bool, *serverErr) {
 	needsRes := !j.admin && j.on(n).NeedsReservation
 	if !j.reserved[n.Name] && !needsRes {
@@ -705,12 +705,6 @@ func (s *Server) insideOwnReservation(ctx context.Context, j *judge, n *corev1.N
 	e := rm.refusal(n, dp.Spec.Owner, true, dp.Name, askOfPod(&dp.Spec.Pod.Spec))
 	if e == nil && j.reserved[n.Name] {
 		return true, nil
-	}
-	// its share is there, but another (a holder too) has the cards now —
-	// reservations may overlap: it waits in line for them, and starts when
-	// they are let go (startInOwnReservation, every round)
-	if e != nil && e.Code == codeInUse {
-		return false, nil
 	}
 	if needsRes {
 		return false, e

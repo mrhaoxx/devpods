@@ -170,7 +170,7 @@ Times are RFC 3339 and must fall on the granularity from
 
 A reservation is leave to use a machine up to its share for a time — not a promise of the share. Reservations of one machine may overlap past what it has: two people may each reserve the whole of it for the same hours, and none is refused for the room others hold (one reservation alone still asks no more than the machine has). Those that do not fit beside the others carry `overbooked: true` in `GET /api/reservations`.
 
-- Among the holders of overlapping reservations the cards go to who starts first. A DevPod pinned to the machine starts at once inside its owner's reservation when what it asks is there to take; when another has it, it waits in the queue and starts when it is let go. No holder is hibernated for another holder.
+- A DevPod pinned to the machine starts at once inside its owner's reservation, up to the share it holds. The console does not judge whether the machine has that free at the moment — other holders, a job or an admin's container may be there, and that does not mean a new container cannot be placed: the scheduler places it, or keeps it waiting until it can. No holder is hibernated for another holder.
 - Whoever holds no reservation there is still told and hibernated after the notice, as before, when reservations in force need the room.
 
 ## An admin's pinned DevPod

@@ -18,8 +18,8 @@ import (
 // Node reservations: one user's share of a node for a period (the
 // console's 节点预约) — some of its GPUs and cores, or all of it. It is
 // leave to use that much, not a promise of it: a node's reservations may
-// overlap past what it has, and among their holders who starts first has
-// the cards. It is also the permit the access rules ask of some users. Reservations
+// overlap past what it has. It is also the permit the access rules ask of
+// some users. Reservations
 // are a cluster's, like its nodes.
 
 const reserveLong = `reserve [list]             reservations from now on (--days N ahead, default 14)
@@ -37,8 +37,8 @@ rules), an RFC 3339 time, now, or +2h / +30m from now. --for 4h instead of
 --end. Periods are in whole steps of the rules' granularity. --purpose says
 what it is for (optional, one line, at most 200 characters; "" clears it).
 Reservations of one node may overlap, past what it has too: a reservation
-is leave to use that much, and among those who hold the same cards who
-starts first has them (reserve list marks the ones that overlap).`
+is leave to use that much, not a promise of it (reserve list marks the
+ones that overlap).`
 
 func reserveCommands() []*command {
 	return []*command{

@@ -610,7 +610,7 @@ describe("ReservationsPage", () => {
     expect(dialog.getByText(/✓ 这段时间 g206/)).toBeTruthy();
     expect(dialog.getByText(/✓ 这段时间 g207/)).toBeTruthy(); // 2 cards there take 16 cores: 24 are free
     fireEvent.click(within(dialog.getByRole("radiogroup", { name: "要多少" })).getByRole("radio", { name: "4 卡" }));
-    expect(dialog.getByText(/⚠ g207 这段时间已有预约，会与之重叠：谁先启动谁先用（不重叠最多还能约 8 卡 · 24 核）/)).toBeTruthy();
+    expect(dialog.getByText(/⚠ g207 这段时间已有预约，会与之重叠：届时与对方共用这台机器（不重叠最多还能约 8 卡 · 24 核）/)).toBeTruthy();
     fireEvent.click(within(dialog.getByRole("radiogroup", { name: "要多少" })).getByRole("radio", { name: "2 卡" }));
     fireEvent.click(dialog.getByRole("button", { name: "预约 2 台" }));
     await waitFor(() => expect(calls.filter((c) => c.method === "POST")).toHaveLength(2));
@@ -647,7 +647,7 @@ describe("ReservationsPage", () => {
     fireEvent.click(await screen.findByRole("button", { name: "预约节点" }));
     const dialog = within(screen.getByRole("dialog"));
     // said, as a notice — not as a refusal
-    expect(dialog.getByText(/g206 这段时间已有预约，会与之重叠：谁先启动谁先用/)).toBeTruthy();
+    expect(dialog.getByText(/g206 这段时间已有预约，会与之重叠：届时与对方共用这台机器/)).toBeTruthy();
     expect(dialog.queryByText(/已约满/)).toBeNull();
     const send = dialog.getByRole("button", { name: "预约" }) as HTMLButtonElement;
     expect(send.disabled).toBe(false);

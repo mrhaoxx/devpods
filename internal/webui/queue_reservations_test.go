@@ -217,11 +217,11 @@ func TestReservationsOverlap(t *testing.T) {
 	}
 }
 
-// Among those who hold overlapping reservations the cards go to who comes
-// first: one whose share is there but whose cards another holder has
-// waits in line, and starts when they are let go. Neither is cleared for
-// the other; one who holds nothing is.
-func TestOverlappingHoldersFirstCome(t *testing.T) {
+// Those who hold overlapping reservations each start what their share
+// covers, at once: the console does not judge whether the machine has it
+// free now — the scheduler places it, or keeps it waiting until it has.
+// Neither is cleared for the other.
+func TestOverlappingHoldersBothStart(t *testing.T) {
 	p, clock := clearRig(t, "oh")
 	queueOn(p.s)
 	p.s.Queue.Now = func() time.Time { return *clock }
@@ -231,24 +231,19 @@ func TestOverlappingHoldersFirstCome(t *testing.T) {
 			t.Fatalf("%s reserves the whole machine: %d %+v", u, code, v)
 		}
 	}
-	p.createGPU("oh-alice", "g8", 8, p.n1, http.StatusCreated)
-	if dp := waitDevPod(t, "oh-alice-g8"); !dp.Spec.Running || queuedNow(dp) {
-		t.Fatalf("alice, first, inside her reservation: running %v queued %v", dp.Spec.Running, queuedNow(dp))
-	}
-	p.createGPU("oh-bob", "g8", 8, p.n1, http.StatusCreated)
-	if dp := waitDevPod(t, "oh-bob-g8"); dp.Spec.Running || !queuedNow(dp) {
-		t.Fatalf("bob, second, his share there but the cards alice's: running %v queued %v — want him in line", dp.Spec.Running, queuedNow(dp))
+	for _, u := range []string{"oh-alice", "oh-bob"} {
+		p.createGPU(u, "g8", 8, p.n1, http.StatusCreated)
+		if dp := waitDevPod(t, u+"-g8"); !dp.Spec.Running || queuedNow(dp) {
+			t.Fatalf("%s, inside their reservation: running %v queued %v — want it started, not in line", u, dp.Spec.Running, queuedNow(dp))
+		}
 	}
 	// no reservation clears a holder for another holder
 	p.s.EnforceReservations(ctx)
 	*clock = clock.Add(40 * time.Minute)
 	p.s.EnforceReservations(ctx)
-	if dp := p.get("oh-alice-g8"); !unmarked(&dp) {
-		t.Fatalf("alice's, a holder's: running %v annotations %v — want it left alone", dp.Spec.Running, dp.Annotations)
+	for _, u := range []string{"oh-alice", "oh-bob"} {
+		if dp := p.get(u + "-g8"); !unmarked(&dp) {
+			t.Fatalf("%s's, a holder's: running %v annotations %v — want it left alone", u, dp.Spec.Running, dp.Annotations)
+		}
 	}
-	// alice lets go: bob's starts
-	if rec := doJSON(t, p.s.HandlePatchDevPodForTest(), "PATCH", "/api/devpods/oh-alice-g8", map[string]string{"name": "oh-alice-g8"}, p.as("oh-alice"), `{"running":false}`); rec.Code != http.StatusOK {
-		t.Fatalf("alice stops: %d %s", rec.Code, rec.Body)
-	}
-	roundsUntil(t, p, "bob's starts once alice's cards are free", func() bool { dp := p.get("oh-bob-g8"); return dp.Spec.Running && !queuedNow(dp) })
 }

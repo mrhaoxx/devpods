@@ -457,7 +457,7 @@ function ReserveDialog({
                     ? partial
                       ? `✓ 这段时间 ${nameOf(r.k)} 还能约 ${r.what}`
                       : `✓ 这段时间 ${nameOf(r.k)} 空着`
-                    : `⚠ ${nameOf(r.k)} 这段时间已有预约，会与之重叠：谁先启动谁先用${partial && !r.full ? `（不重叠最多还能约 ${r.what}）` : ""}`}
+                    : `⚠ ${nameOf(r.k)} 这段时间已有预约，会与之重叠：届时与对方共用这台机器${partial && !r.full ? `（不重叠最多还能约 ${r.what}）` : ""}`}
                 </p>
               ))}
             </div>

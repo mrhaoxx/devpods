@@ -616,9 +616,8 @@ func (s *Server) handleCreateReservation(w http.ResponseWriter, r *http.Request)
 	syncShare(nr)
 	// reservations may overlap past what the machine has (the user,
 	// 2026-12-01): one is leave to use it up to its share, not a promise
-	// of the share — nothing is refused for the room others hold. Among
-	// those who hold the same cards, who starts first has them
-	// (insideOwnReservation); the list says which are overbooked.
+	// of the share — nothing is refused for the room others hold; the list
+	// says which are overbooked.
 	if err := s.createReservation(r.Context(), nr); err != nil {
 		s.writeErr(w, http.StatusBadRequest, "BAD_REQUEST", rejected("reserve", err), nil)
 		return
