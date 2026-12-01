@@ -32,6 +32,7 @@ import (
 type fakeAuditStore struct {
 	mu        sync.Mutex
 	sessF     store.SessionFilter
+	sessList  []store.SessionSummary // what a search of sessions answers
 	cmdF      store.CommandFilter
 	httpF     store.HTTPFilter
 	fileF     store.FileFilter
@@ -189,7 +190,8 @@ func (f *fakeAuditStore) SearchEvents(_ context.Context, ef store.EventFilter) (
 	f.eventF = ef
 	var out []store.EventRow
 	for i := len(f.events) - 1; i >= 0; i-- {
-		if r := f.events[i]; (ef.ObjectUID == "" || r.ObjectUID == ef.ObjectUID) && (ef.Kind == "" || r.Kind == ef.Kind) && (ef.Object == "" || r.Object == ef.Object) {
+		if r := f.events[i]; (ef.ObjectUID == "" || r.ObjectUID == ef.ObjectUID) && (ef.Kind == "" || r.Kind == ef.Kind) && (ef.Object == "" || r.Object == ef.Object) &&
+			(ef.Action == "" || r.Action == ef.Action) && (ef.Owner == "" || r.Owner == ef.Owner) {
 			out = append(out, r)
 		}
 	}
@@ -207,7 +209,7 @@ func (f *fakeAuditStore) ListSessions(_ context.Context, sf store.SessionFilter)
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.sessF = sf
-	return []store.SessionSummary{}, "", nil
+	return append([]store.SessionSummary{}, f.sessList...), "", nil
 }
 
 func (f *fakeAuditStore) GetSession(_ context.Context, id string) (*store.SessionDetail, error) {

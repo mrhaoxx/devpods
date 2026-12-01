@@ -120,7 +120,7 @@ function GrantDrawer({ grant, groups, onClose }: { grant: Grant | null; groups: 
             <Input aria-label="名字" className="mono" value={name} onChange={(ev) => setName(ev.target.value)} />
           </Field>
         )}
-        <ConditionField c={c} groups={groups} hint="必填；授给所有人写 everyone" />
+        <ConditionField c={c} groups={groups} hint="必填；授给所有人写 everyone" fields={["cluster", "machine", "user", "group"]} />
         <fieldset className="space-y-1">
           <legend className="mb-1 font-medium text-ink">授予</legend>
           <div className="flex flex-wrap gap-x-4 gap-y-1">

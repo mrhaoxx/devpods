@@ -159,6 +159,10 @@ func (w *Webshell) run(ctx context.Context, user, devpod, cluster string, via fu
 // Otherwise the answer is written (to: what was asked, for the admin's)
 // and it is false.
 func (s *Server) shellAccess(w http.ResponseWriter, sess Session, dp *devpodv1alpha1.DevPod, to string) bool {
+	if e := boundMayChange(sess, dp, "open shells and run commands in"); e != nil {
+		s.writeServerErr(w, e)
+		return false
+	}
 	switch {
 	case dp.Spec.Owner == sess.User || contains(dp.Spec.Collaborators, sess.User):
 		return true

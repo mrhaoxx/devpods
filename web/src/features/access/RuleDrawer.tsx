@@ -39,7 +39,7 @@ export function RuleDrawer({
     const eff: AccessEffect = e.allow && e.readOnly
       ? { allow: true, readOnly: true } // to see, no more: nothing else beside it means anything
       : e.allow
-      ? { allow: true, ...(privileges ? { privileges } : {}), ...(kept.length ? { hostPaths: kept } : {}), ...(e.needsReservation ? { needsReservation: true } : {}) }
+      ? { allow: true, ...(privileges ? { privileges } : {}), ...(kept.length ? { hostPaths: kept } : {}), ...(e.needsReservation ? { needsReservation: true } : {}), ...(e.noHome ? { noHome: true } : {}) }
       : { allow: false };
     onSave({ match: isDefault ? "" : c.text.trim(), effect: eff });
   };
@@ -93,6 +93,10 @@ export function RuleDrawer({
               <label className="flex items-center gap-1.5" title="只有在本人预约这台机器期间才能用">
                 <input type="checkbox" checked={!!e.needsReservation} onChange={(ev) => setEffect({ needsReservation: ev.target.checked })} />
                 需预约
+              </label>
+              <label className="flex items-center gap-1.5" title="在这些机器上的 DevPod 必须写 spec.home: none">
+                <input type="checkbox" checked={!!e.noHome} onChange={(ev) => setEffect({ noHome: ev.target.checked })} />
+                不许挂载家目录
               </label>
               <div className="space-y-1">
                 <span className="text-muted">允许挂载的主机路径（home 不算）</span>

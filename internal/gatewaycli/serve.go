@@ -253,6 +253,7 @@ func (s *Server) Exec(ctx context.Context, m Meta, argv []string, o *Origin, fil
 		dropped := *api
 		dropped.DropAdmin = true
 		dropped.Origin = o.Cluster + "/" + o.DevPod
+		dropped.Bound = o.Bound
 		api = &dropped
 	}
 	env := &Env{Ctx: cctx, User: m.User, API: api, Out: out, Err: errw, Session: ctx, Interrupt: ctx.Done(),

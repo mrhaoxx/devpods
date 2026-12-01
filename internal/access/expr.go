@@ -12,7 +12,8 @@ import (
 )
 
 // A rule's condition (design 2026-11-19 §5): tests of a cluster, a
-// machine, a user or a group, combined with and, or, not and parentheses.
+// partition (one the cluster is in), a machine, a user or a group,
+// combined with and, or, not and parentheses.
 //
 //	cluster in (st2, a5)
 //	cluster = st and machine != st5 and (group = ops or user = star)
@@ -31,9 +32,10 @@ const (
 	FieldMachine
 	FieldUser
 	FieldGroup
+	FieldPartition
 )
 
-var fieldNames = [...]string{"cluster", "machine", "user", "group"}
+var fieldNames = [...]string{"cluster", "machine", "user", "group", "partition"}
 
 func (f Field) String() string { return fieldNames[f] }
 
@@ -146,12 +148,13 @@ func (t Tri) String() string { return [...]string{"false", "unknown", "true"}[t]
 
 // Facts is what is known when a condition is judged; a nil field is not
 // known (a machine to join later; any user, when counting machines).
-// Groups are User's.
+// Groups are User's; Partitions are the ones Cluster is in.
 type Facts struct {
-	Cluster *string
-	Node    *Node
-	User    *string
-	Groups  map[string]bool
+	Partitions map[string]bool
+	Cluster    *string
+	Node       *Node
+	User       *string
+	Groups     map[string]bool
 }
 
 // Eval judges the condition on f.
@@ -201,6 +204,12 @@ func (e *Expr) test(item string, f Facts) Tri {
 		return known(f.Node != nil, f.Node != nil && MachineMatches([]string{item}, *f.Node))
 	case FieldUser:
 		return known(f.User != nil, f.User != nil && globMatch(item, *f.User))
+	case FieldPartition:
+		in := false
+		for p := range f.Partitions {
+			in = in || globMatch(item, p)
+		}
+		return known(f.Cluster != nil, in)
 	}
 	in := false
 	for g := range f.Groups {
@@ -393,7 +402,7 @@ func (p *parser) test() (*Expr, error) {
 	name, rest, eq := strings.Cut(t.text, "=")
 	field, ok := fieldOf(name)
 	if !ok {
-		return nil, &ParseError{t.off, fmt.Sprintf("未知的字段 %s（可用 cluster、machine、user、group）", t.text)}
+		return nil, &ParseError{t.off, fmt.Sprintf("未知的字段 %s（可用 cluster、partition、machine、user、group）", t.text)}
 	}
 	var op string
 	var val *token // a value cut off the same word

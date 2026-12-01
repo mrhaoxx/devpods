@@ -235,7 +235,7 @@ func (s *Server) buildRolesJob(ctx context.Context, sess Session, req JobRequest
 				cpus = &f
 			}
 		}
-		milli, apiErr := s.rolesFit(ctx, sess, req, owner, &tmpl, JobRequest{GPUs: gpus, CPUs: cpus}, int32(r.Replicas))
+		milli, apiErr := s.rolesFit(ctx, sess, req, owner, &tmpl, JobRequest{GPUs: gpus, CPUs: cpus, home: dp.Spec.Home}, int32(r.Replicas))
 		if apiErr != nil {
 			apiErr.Message = fmt.Sprintf("role %q: %s", r.Name, apiErr.Message)
 			return nil, apiErr

@@ -248,7 +248,9 @@ export const startDevPodAt = (r: Ref, priority: number) => req<PatchResult>("PAT
 export const setQueuePriority = (r: Ref, priority: number) => req<PatchResult>("PATCH", apiIn(r.cluster, `/api/devpods/${r.name}`), { priority });
 export const deleteDevPod = (r: Ref) => req<void>("DELETE", apiIn(r.cluster, `/api/devpods/${r.name}`));
 export const getEvents = (r: Ref) => req<{ items: unknown[] }>("GET", apiIn(r.cluster, `/api/devpods/${r.name}/events`));
-export const getPubkeys = () => req<{ pubkeys: string[] | null }>("GET", "/api/me/pubkeys");
+/** a key of mine: kept here or (key from a session, "" when not kept) elsewhere; lastUsed: its latest sign-in in the last 90 days */
+export type KeyView = { key: string; fingerprint: string; lastUsed: string | null };
+export const getPubkeys = () => req<{ pubkeys: string[] | null; keys?: KeyView[] }>("GET", "/api/me/pubkeys");
 export const putPubkeys = (pubkeys: string[]) => req<{ pubkeys: string[] }>("PUT", "/api/me/pubkeys", { pubkeys });
 
 export { watchDevPods, watchDevPod } from "./sse";
@@ -557,11 +559,48 @@ export const httpTicket = (host: string, rd: string) => req<{ url: string }>("PO
 
 /* tokens.go: personal access tokens */
 export type TokenScope = { id: string; group: string; label: string; admin?: boolean };
-export type TokenView = { id: string; name: string; scopes: string[]; devpods: string[]; clusters?: string[]; createdAt: string; expiresAt: string | null; expired: boolean };
+/** a token's own rule: the access rules' condition and effect (noHome: the shared home may not be mounted) */
+export type TokenRule = {
+  match: string;
+  effect: {
+    allow: boolean;
+    readOnly?: boolean;
+    noHome?: boolean;
+    privileges?: { privileged?: boolean; capabilities?: string[]; hostPID?: boolean; hostIPC?: boolean; hostNetwork?: boolean };
+    hostPaths?: { path: string; writable?: boolean }[];
+  };
+};
+/** rules: none = not narrowed; lastUsed / refused (in the last week, 100 = that many or more): from its record */
+export type TokenView = {
+  id: string;
+  name: string;
+  scopes: string[];
+  devpods: string[];
+  clusters?: string[];
+  createdAt: string;
+  expiresAt: string | null;
+  expired: boolean;
+  rules?: TokenRule[];
+  lastUsed?: string | null;
+  refused?: number;
+};
 export const listTokens = () => req<{ items: TokenView[]; scopes: TokenScope[] }>("GET", "/api/me/tokens");
-export const createToken = (body: { name: string; scopes: string[]; devpods: string[]; expiresInDays: number; clusters?: string[] }) =>
+export const createToken = (body: { name: string; scopes: string[]; devpods: string[]; expiresInDays: number; clusters?: string[]; rules?: TokenRule[] }) =>
   req<{ token: string; info: TokenView }>("POST", "/api/me/tokens", body);
 export const deleteToken = (id: string) => req<void>("DELETE", `/api/me/tokens/${id}`);
+export const patchToken = (id: string, body: { name?: string; rules?: TokenRule[] }) => req<TokenView>("PATCH", `/api/me/tokens/${id}`, body);
+/** what rules leave a token, machine by machine: use "ok", "view" (see, not use) or "no"; rule: which says so (-1 none) */
+export type TokenMachine = { name: string; gpuModel?: string; gpuTotal: number; use: "ok" | "view" | "no"; rule: number };
+export type TokenPreview = {
+  rules: TokenRule[];
+  problems: { rule: number; message: string }[];
+  clusters: { name: string; partitions: string[]; machines: TokenMachine[] }[];
+};
+export const previewTokenRules = (rules: TokenRule[]) => req<TokenPreview>("POST", "/api/me/tokens:preview", { rules });
+/** one request made with a token (action use | refused), or its making, changing, revoking */
+export type TokenEvent = { ts: string; action: string; reason?: string; detail?: string; via: string; client_ip?: string };
+export const tokenRecord = (id: string, refused: boolean, cursor?: string) =>
+  req<{ items: TokenEvent[]; next: string }>("GET", `/api/me/tokens/${id}/record?limit=100${refused ? "&refused=1" : ""}${cursor ? `&cursor=${encodeURIComponent(cursor)}` : ""}`);
 
 /* api_reservations.go: node choice and node reservations */
 export type NodeChoice = {

@@ -49,7 +49,7 @@ describe("ClusterPage, live", () => {
     expect(lastWS().subs().some((m) => m.topic === "cluster")).toBe(true);
     act(() => lastWS().answer("cluster", state(machine("g1", 2, [mine(6)]), machine("g2", 6, [bobs(2)]))));
     expect(screen.getByRole("button", { name: "g1 · 空 2/8 卡" })).toBeTruthy();
-    expect(screen.getByRole("status").textContent).toBe("实时");
+    expect(screen.queryByRole("status")).toBeNull();
     const before = asked(calls);
     await act(() => vi.advanceTimersByTimeAsync(25_000));
     expect(asked(calls)).toBe(before);

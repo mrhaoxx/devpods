@@ -137,11 +137,12 @@ func (s *Server) placeDevPod(ctx context.Context, dp *devpodv1alpha1.DevPod) *se
 	if dp.Spec.Pod == nil {
 		return nil
 	}
+	ctx = boundCtx(ctx, dp)
 	j, err := s.judgeFor(ctx, dp.Spec.Owner)
 	if err != nil {
 		return &serverErr{http.StatusInternalServerError, "INTERNAL", err.Error(), nil}
 	}
-	needs := access.NeedsOf(&dp.Spec.Pod.Spec)
+	needs := needsOf(dp)
 	ask := askOfPod(&dp.Spec.Pod.Spec)
 	if node := pinnedNode(dp); node != "" {
 		access.SetAllowed(dp, nil)
@@ -259,6 +260,7 @@ func (j *judge) accessOf(n *corev1.Node) (string, access.Decision) {
 // Nothing else is checked: a running DevPod edited in what does not
 // remake its Pod keeps its spec as it is.
 func (s *Server) placeOnChange(ctx context.Context, before, dp *devpodv1alpha1.DevPod) *serverErr {
+	ctx = boundCtx(ctx, dp)
 	moved := pinnedNode(dp) != pinnedNode(before)
 	remade := !equality.Semantic.DeepEqual(before.Spec.Pod, dp.Spec.Pod) || before.Spec.Shell != dp.Spec.Shell
 	switch {

@@ -49,6 +49,10 @@ func (s *Server) handleJobAttach(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
+	if e := boundMayChange(sess, j, "attach to"); e != nil {
+		s.writeServerErr(w, e)
+		return
+	}
 	s.attachRank(w, r, j, eventFrom(r, sess))
 }
 

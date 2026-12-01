@@ -331,6 +331,7 @@ func (s *Server) watchQueued(ctx context.Context, leads func() bool) {
 // With the queue off, an unpinned one is pinned now where it fits
 // (placeNow; false), or refused.
 func (s *Server) admitStart(ctx context.Context, dp *devpodv1alpha1.DevPod, prio int32) (bool, *serverErr) {
+	ctx = boundCtx(ctx, dp)
 	if dp.Spec.Pod == nil {
 		return false, nil
 	}
@@ -368,7 +369,6 @@ func (s *Server) admitStart(ctx context.Context, dp *devpodv1alpha1.DevPod, prio
 			return false, &serverErr{http.StatusForbidden, "PRIORITY_TOO_HIGH", fmt.Sprintf("%s may give at most priority %d here", owner, c), map[string]any{"max": c}}
 		}
 	}
-	spec := &dp.Spec.Pod.Spec
 	if node := pinnedNode(dp); node != "" {
 		j, err := s.judgeFor(ctx, owner)
 		if err != nil {
@@ -378,7 +378,7 @@ func (s *Server) admitStart(ctx context.Context, dp *devpodv1alpha1.DevPod, prio
 		if err := s.kc(ctx).Client.Get(ctx, types.NamespacedName{Name: node}, &n); err != nil {
 			return false, badRequest("node %q not found", node)
 		}
-		needs := access.NeedsOf(spec)
+		needs := needsOf(dp)
 		if e := j.refusal(&n, &needs, true); e != nil {
 			return false, e
 		}
@@ -677,7 +677,7 @@ var consoleMarks = []string{
 	devpodv1alpha1.QueuedAtAnnotation, devpodv1alpha1.QueuePriorityAnnotation, devpodv1alpha1.QueueStateAnnotation,
 	devpodv1alpha1.AutoPinAnnotation, devpodv1alpha1.QueueAvoidAnnotation, devpodv1alpha1.ExpectClearAnnotation,
 	devpodv1alpha1.HibernatedByAnnotation, devpodv1alpha1.ClearAtAnnotation, devpodv1alpha1.ClearForAnnotation,
-	access.AnnAllowed,
+	access.AnnAllowed, devpodv1alpha1.BoundTokenAnnotation,
 }
 
 // dropConsoleMarks takes off a new DevPod what only the console writes
@@ -720,6 +720,7 @@ func (s *Server) startInOwnReservation(ctx context.Context, cc *clusters.Cluster
 	if _, _, auto := autoPin(dp); node == "" || auto || dp.Spec.Pod == nil {
 		return false
 	}
+	ctx = boundCtx(ctx, dp)
 	j, err := s.judgeFor(ctx, dp.Spec.Owner)
 	if err != nil || !j.reserved[node] {
 		return false
@@ -730,7 +731,7 @@ func (s *Server) startInOwnReservation(ctx context.Context, cc *clusters.Cluster
 	}
 	// the rules as they are now (they may have changed since it got in
 	// line): a machine no longer its owner's to use starts nothing of theirs
-	needs := access.NeedsOf(&dp.Spec.Pod.Spec)
+	needs := needsOf(dp)
 	if j.refusal(&n, &needs, true) != nil {
 		return false
 	}

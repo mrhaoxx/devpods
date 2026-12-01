@@ -70,6 +70,15 @@ type APIToken struct {
 	// +optional
 	Clusters []string `json:"clusters,omitempty"`
 
+	// Rules narrow what may be made with the token, in the access rules'
+	// language: the first whose condition holds decides, and where none
+	// does the token may not use the machine. What applies is the owner's
+	// own decision and this one, both. None = not narrowed.
+	//
+	// +optional
+	// +kubebuilder:validation:MaxItems=20
+	Rules []AccessRule `json:"rules,omitempty"`
+
 	CreatedAt metav1.Time `json:"createdAt"`
 
 	// ExpiresAt ends the token's validity. nil = never.
@@ -84,6 +93,10 @@ const (
 	RegistryCredentialsSecretPrefix = "devpod-registry-"
 	RegistryCredentialsLabel        = "devpod.io/registry-credentials"
 	OwnerLabel                      = "devpod.io/owner"
+	// BoundTokenAnnotation, on a DevPod or a Job: the id of the token with
+	// rules it was made with. It is judged inside that token's rules for
+	// as long as its owner has the token.
+	BoundTokenAnnotation = "devpod.io/token"
 )
 
 // GatewayKeysConfigMap is the ConfigMap (DevPod namespace) in which a

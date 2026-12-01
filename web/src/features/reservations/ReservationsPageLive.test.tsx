@@ -42,7 +42,7 @@ describe("ReservationsPage, live", () => {
     const before = mineAsked();
     act(() => lastWS().answer("reservations", { items: [block({}), block({ id: "r9", start: "2026-11-12T08:00:00Z", end: "2026-11-12T09:00:00Z" })] }));
     await vi.waitFor(() => expect(document.querySelectorAll('[data-res="r9"]').length).toBeGreaterThan(0));
-    expect(screen.getByRole("status").textContent).toBe("实时");
+    expect(screen.queryByRole("status")).toBeNull();
     await vi.waitFor(() => expect(mineAsked()).toBeGreaterThan(before)); // one of the viewer's changed
   });
 

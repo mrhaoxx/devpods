@@ -101,6 +101,7 @@ export function LogViewer({ job, rank, attempt }: { job: Job; rank: number | "al
   const [found, setFound] = useState<{ query: string; matches: Found[]; more: boolean } | null>(null);
   const loadingEarlier = useRef(false);
   const keep = useRef(0); // how far to scroll down after lines were put before
+  const lastTop = useRef(0); // where it was scrolled to last: lower now means moved up
   const single = rank === "all" ? null : rank;
   const rankKey = ranks.join(",");
 
@@ -278,8 +279,15 @@ export function LogViewer({ job, rank, attempt }: { job: Job; rank: number | "al
     const el = box.current;
     if (!el) return;
     setScrollTop(el.scrollTop);
+    // moved up at all: let go at once — within the two lines' slack of the
+    // end it would otherwise be pulled back down on every draw, against the
+    // hand scrolling. Following begins again when the end is reached.
+    const up = el.scrollTop < lastTop.current;
+    lastTop.current = el.scrollTop;
     const atEnd = el.scrollTop + el.clientHeight >= el.scrollHeight - LINE_H * 2;
-    if (atEnd !== follow) setFollow(atEnd);
+    if (up) {
+      if (follow) setFollow(false);
+    } else if (atEnd !== follow) setFollow(atEnd);
     if (el.scrollTop < LINE_H * 20) void loadEarlier();
   };
 

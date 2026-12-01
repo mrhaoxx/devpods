@@ -66,7 +66,7 @@ func (s *Server) priorityCap(ctx context.Context, user string, groups map[string
 			slog.Warn("job_priority_rule", "rule", r.Name, "err", err)
 			continue
 		}
-		if e.Eval(access.Facts{User: &user, Groups: groups, Cluster: &cluster}) == access.True && r.Spec.MaxPriority > best {
+		if e.Eval(access.Facts{User: &user, Groups: groups, Cluster: &cluster, Partitions: partSet(s.clusterPartitions(ctx)[cluster])}) == access.True && r.Spec.MaxPriority > best {
 			best = r.Spec.MaxPriority
 		}
 	}
@@ -95,7 +95,7 @@ func (s *Server) jobCap(ctx context.Context, user string, groups map[string]bool
 		if err != nil {
 			continue // priorityCap warns of it
 		}
-		if e.Eval(access.Facts{User: &user, Groups: groups, Cluster: &cluster}) == access.True && int(*r.Spec.MaxJobs) > best {
+		if e.Eval(access.Facts{User: &user, Groups: groups, Cluster: &cluster, Partitions: partSet(s.clusterPartitions(ctx)[cluster])}) == access.True && int(*r.Spec.MaxJobs) > best {
 			best, said = int(*r.Spec.MaxJobs), true
 		}
 	}

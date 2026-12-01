@@ -30,6 +30,9 @@ type Needs struct {
 	HostIPC      bool
 	HostNetwork  bool
 	HostPaths    []HostMount
+	// Home: the shared home is mounted (the DevPod's spec.home is not
+	// "none"); the caller's to say — it is not in the Pod's spec.
+	Home bool
 }
 
 // NeedsOf: each of a privileged container, the capabilities added and the
@@ -130,7 +133,7 @@ func cleanPath(p string) string {
 
 // Refusal is why a decision does not admit a pod.
 type Refusal struct {
-	Code    string // ACL_DENIED, READ_ONLY or PRIVILEGE_DENIED
+	Code    string // ACL_DENIED, READ_ONLY, PRIVILEGE_DENIED or HOME_DENIED
 	Message string
 }
 
@@ -162,6 +165,9 @@ func (d Decision) Admits(n Needs) *Refusal {
 		return deny("the host's IPC is")
 	case n.HostNetwork && !g.HostNetwork:
 		return deny("the host's network is")
+	}
+	if n.Home && d.NoHome {
+		return &Refusal{"HOME_DENIED", "the shared home may not be mounted here: set spec.home to none"}
 	}
 	for _, h := range n.HostPaths {
 		if !strings.HasPrefix(h.Path, "/") {

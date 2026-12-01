@@ -209,6 +209,10 @@ func (s *Server) handlePutDevPodYAML(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
+	if e := boundMayChange(sess, dp, "change"); e != nil {
+		s.writeServerErr(w, e)
+		return
+	}
 	var req struct {
 		YAML string `json:"yaml"`
 	}

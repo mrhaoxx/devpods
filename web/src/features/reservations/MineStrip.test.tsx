@@ -37,8 +37,7 @@ describe("MineStrip", () => {
     const next = within(s).getByRole("group", { name: "下一个预约" });
     expect(within(next).getByRole("timer").textContent).toBe("3:47:57");
     expect(next.textContent).toContain("m800 · 整机");
-    expect(within(s).getByRole("group", { name: "开始时会清走" }).textContent).toContain("1 个 DevPod");
-    expect(within(s).getByRole("group", { name: "开始时会清走" }).textContent).toContain("bob");
+    expect(within(s).queryByRole("group", { name: "开始时会清走" })).toBeNull();
     expect(within(s).getByRole("group", { name: "正在用的预约" }).textContent).toContain("现在没有预约");
   });
 
@@ -48,7 +47,6 @@ describe("MineStrip", () => {
     const s = await screen.findByRole("group", { name: "我的预约" });
     expect(s.textContent).toContain("现在没有预约");
     expect(s.textContent).toContain("没有下一个预约");
-    expect(within(s).getByRole("group", { name: "开始时会清走" }).textContent).toContain("—");
     expect(within(s).queryByRole("timer")).toBeNull();
     first.unmount();
     stubFetch({});

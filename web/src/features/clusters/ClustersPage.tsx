@@ -128,7 +128,7 @@ export function ClustersPage() {
   return (
     <div className="space-y-3 p-3">
       <header className="flex flex-wrap items-center gap-2">
-        <p className="min-w-0 flex-1 text-xs text-muted">各集群里的 agent 主动连到本控制台；这里登记集群、发放加入令牌。</p>
+        <span className="min-w-0 flex-1" />
         <RefreshControl
           every={every}
           onEvery={setEvery}

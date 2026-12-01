@@ -22,14 +22,13 @@ describe("LiveMark", () => {
     expect(screen.getByTestId("bar").textContent).toBe("");
   });
 
-  it("says 连接中… until the page's topic has answered, then 实时", () => {
+  it("says 连接中… until the page's topic has answered, then nothing", () => {
     renderWithProviders(<Page />, { socket: fakeSocket() });
     expect(screen.getByTestId("bar").textContent).toBe("连接中…");
     act(() => lastWS().open());
     expect(screen.getByTestId("bar").textContent).toBe("连接中…");
     act(() => lastWS().answer("cluster", { items: [] }));
-    expect(screen.getByTestId("bar").textContent).toBe("实时");
-    expect(screen.getByRole("status").getAttribute("data-live")).toBe("live");
+    expect(screen.getByTestId("bar").textContent).toBe("");
   });
 
   it("away, says so with the age of what is shown, counting up", () => {

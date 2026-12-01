@@ -35,6 +35,10 @@ type Session struct {
 	// came from (never part of the cookie)
 	Via    string `json:"-"`
 	Origin string `json:"-"`
+	// Bound: the id of the token whose rules bind the request — its own
+	// token's, or (dp) the one the DevPod it came from was made with
+	// (never part of the cookie)
+	Bound string `json:"-"`
 }
 
 // SessionManager mints and verifies HMAC-SHA256-signed session tokens.

@@ -101,7 +101,7 @@ describe("QueuePage, its layout", () => {
     expect((await screen.findByRole("status")).textContent).toBe("连接中…");
     act(() => lastWS().open());
     act(() => lastWS().answer("jobs", { items: [], counts: {} }));
-    expect(screen.getByRole("status").textContent).toBe("实时");
+    expect(screen.queryByRole("status")).toBeNull(); // kept current: nothing said
     unmount();
     page();
     await screen.findByText("还没有任务");

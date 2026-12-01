@@ -302,9 +302,11 @@ func (s *Server) handleAccessPreview(w http.ResponseWriter, r *http.Request) {
 	}
 	const shown = 20
 	clusters, machines := []clusterHit{}, []machineHits{}
+	parts := s.clusterPartitions(r.Context())
 	for _, cc := range s.ks(r) {
 		name := cc.Name
-		if v := e.Eval(access.Facts{Cluster: &name}); v != access.False {
+		in := partSet(parts[name])
+		if v := e.Eval(access.Facts{Cluster: &name, Partitions: in}); v != access.False {
 			clusters = append(clusters, clusterHit{Name: name, Maybe: v == access.Unknown})
 		}
 		var nodes corev1.NodeList
@@ -314,7 +316,7 @@ func (s *Server) handleAccessPreview(w http.ResponseWriter, r *http.Request) {
 		m := machineHits{Cluster: s.clusterLabel(cc), Names: []string{}}
 		for i := range nodes.Items {
 			n := &nodes.Items[i]
-			v := e.Eval(access.Facts{Cluster: &name, Node: &access.Node{Name: n.Name, Labels: n.Labels}})
+			v := e.Eval(access.Facts{Cluster: &name, Partitions: in, Node: &access.Node{Name: n.Name, Labels: n.Labels}})
 			if v == access.False {
 				continue
 			}
@@ -409,18 +411,16 @@ func (s *Server) handleAccessCheck(w http.ResponseWriter, r *http.Request) {
 			}
 			for _, p := range dps {
 				dp := p.DP
-				j := judges[dp.Spec.Owner]
+				key := dp.Spec.Owner + "\x00" + boundOf(dp) // what a token made: inside its rules
+				j := judges[key]
 				if j == nil {
-					if j, err = s.judgeFor(ctx, dp.Spec.Owner); err != nil {
+					if j, err = s.judgeFor(boundCtx(ctx, dp), dp.Spec.Owner); err != nil {
 						s.writeErr(w, http.StatusInternalServerError, "INTERNAL", err.Error(), nil)
 						return
 					}
-					judges[dp.Spec.Owner] = j
+					judges[key] = j
 				}
-				var needs access.Needs
-				if dp.Spec.Pod != nil {
-					needs = access.NeedsOf(&dp.Spec.Pod.Spec)
-				}
+				needs := needsOf(dp)
 				if e := j.refusal(&n, &needs, true); e != nil {
 					items = append(items, violation{Cluster: s.clusterLabel(cc), DevPod: dp.Name, Owner: dp.Spec.Owner, Node: node, Code: e.Code, Reason: e.Message, Rule: j.on(&n).Rule})
 				}

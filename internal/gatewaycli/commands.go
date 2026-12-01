@@ -74,6 +74,8 @@ type Origin struct {
 	// Job: the DevPod is a rank of this job. Group: it was launched with
 	// others under a prefix (config launch --prefix).
 	Job, Group string
+	// Bound: the id of the token with rules the DevPod was made with ("" none)
+	Bound string
 	// Env: the shell's environment dp sent (a submit's), which a job
 	// takes along unless --export NONE
 	Env map[string]string

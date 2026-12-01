@@ -21,7 +21,6 @@ import { JobFilterBar } from "./JobFilterBar";
 import { useJobFilter, useJobScope } from "./jobFilter";
 import { LiveMark } from "../../design/LiveMark";
 import { endedIDs, failure, intoFirstPage, isDevPod, listRows, rowId, useJobTable, type JobColumn } from "./jobTable";
-import { SubmitDialog } from "./SubmitDialog";
 
 const NO_SORT: [] = []; // in the line's order, then the last ended first
 const COLUMNS: JobColumn[] = ["position", "job", "state", "reason", "time", "where", "size", "priority", "limit", "submitted", "actions"];
@@ -30,7 +29,6 @@ export function QueuePage() {
   const { text, chips, filter: f, states, setText, setChips } = useJobFilter();
   const { cluster, partition } = useJobScope(f.where);
   const navigate = useNavigate();
-  const [submitting, setSubmitting] = useState(false);
   const [actionError, setActionError] = useState("");
   const now = useNow(30_000).getTime();
   const kept = !!useMe().data?.features.audit; // ended jobs are kept (and paged) in the audit store
@@ -92,9 +90,6 @@ export function QueuePage() {
         />
         <span className="flex-1" />
         <LiveMark fed={fed} />
-        <Button variant="primary" onClick={() => setSubmitting(true)}>
-          提交任务…
-        </Button>
       </div>
       {!kept && <p className="border-b border-line px-3 py-1.5 text-[11px] text-muted">这个控制台没有保留历史任务：这里只有刚结束、还在集群里的任务。</p>}
       {actionError && (
@@ -134,13 +129,12 @@ export function QueuePage() {
           empty={
             <EmptyState
               title={list.isLoading ? "加载中…" : filtered ? "没有符合条件的任务" : "还没有任务"}
-              hint={list.isLoading || filtered ? undefined : "点「提交任务…」，或在 DevPod 里运行 dp job submit。"}
+              hint={list.isLoading || filtered ? undefined : "用 dp job submit 提交。"}
             />
           }
           onRowClick={open}
         />
       )}
-      {submitting && <SubmitDialog onClose={() => setSubmitting(false)} />}
       {table.dialogs}
     </div>
   );

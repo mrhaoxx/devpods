@@ -5,6 +5,7 @@
 package webui
 
 import (
+	"context"
 	"io/fs"
 	"net/http"
 	"strings"
@@ -33,11 +34,26 @@ func (s *Server) originGuard(next http.Handler) http.Handler {
 
 // Routes assembles the full webui handler.
 func (s *Server) Routes() http.Handler {
-	inner := s.routes()
+	inner := s.tracked(s.routes(), true)
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		// only the console itself marks a request as a topic's (api_ws.go)
 		r.Header.Del(topicHeader)
 		inner.ServeHTTP(w, r)
+	})
+}
+
+// tracked: next, each request carrying what it turns out to be (reqInfo:
+// whose it is, the token whose rules bind it) for the judges of the access
+// rules — and, record, kept in its token's record when it came with one.
+func (s *Server) tracked(next http.Handler, record bool) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		info := &reqInfo{}
+		rec := &recorder{ResponseWriter: w, info: info}
+		r = r.WithContext(context.WithValue(r.Context(), reqInfoKey{}, info))
+		next.ServeHTTP(rec, r)
+		if record {
+			s.recordTokenRequest(r, rec, info)
+		}
 	})
 }
 
@@ -121,6 +137,9 @@ func (s *Server) routes() http.Handler {
 	mux.HandleFunc("GET /api/me/tokens", s.handleListTokens)
 	mux.HandleFunc("POST /api/me/tokens", s.handleCreateToken)
 	mux.HandleFunc("DELETE /api/me/tokens/{id}", s.handleDeleteToken)
+	mux.HandleFunc("PATCH /api/me/tokens/{id}", s.handlePatchToken)
+	mux.HandleFunc("POST /api/me/tokens:preview", s.handleTokenPreview)
+	mux.HandleFunc("GET /api/me/tokens/{id}/record", s.handleTokenRecord)
 	mux.HandleFunc("GET /api/openapi.json", s.handleOpenAPI)
 	mux.HandleFunc("GET /api/me/registries", s.handleListRegistries)
 	mux.HandleFunc("PUT /api/me/registries/{host}", s.handlePutRegistry)

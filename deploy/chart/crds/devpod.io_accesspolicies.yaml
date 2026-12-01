@@ -75,6 +75,11 @@ spec:
                       NeedsReservation: only while the DevPod's owner holds a
                       reservation of the machine.
                     type: boolean
+                  noHome:
+                    description: |-
+                      NoHome: the shared home may not be mounted — a DevPod there must
+                      say spec.home: none.
+                    type: boolean
                   privileged:
                     description: |-
                       Privileged (the old form): all of Privileges. Ignored when
@@ -153,6 +158,11 @@ spec:
                           description: |-
                             NeedsReservation: only while the DevPod's owner holds a
                             reservation of the machine.
+                          type: boolean
+                        noHome:
+                          description: |-
+                            NoHome: the shared home may not be mounted — a DevPod there must
+                            say spec.home: none.
                           type: boolean
                         privileged:
                           description: |-

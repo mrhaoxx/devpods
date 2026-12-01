@@ -403,7 +403,7 @@ func (s *Server) endIn(ctx context.Context, cluster string, rs []*devpodv1alpha1
 				if p.Job != nil || dp.Spec.Owner != nr.Spec.User || covered(all, cluster, nr.Spec.Node, nr.Spec.User, now) {
 					continue
 				}
-				d, admin, err := s.decide(ctx, dp.Spec.Owner, cluster, access.Node{Name: nr.Spec.Node, Labels: node.Labels})
+				d, admin, err := s.decide(boundCtx(ctx, dp), dp.Spec.Owner, cluster, access.Node{Name: nr.Spec.Node, Labels: node.Labels})
 				switch {
 				case err != nil:
 					slog.Warn("reservation_end", "reservation", nr.Name, "devpod", dp.Name, "err", err)
@@ -644,12 +644,13 @@ func (s *Server) closeMachine(ctx context.Context, cc *clusters.ClusterClients, 
 			}
 		}
 		owner := p.DP.Spec.Owner
-		oa, seen := owners[owner]
+		key := owner + "\x00" + boundOf(p.DP) // what a token made: inside its rules
+		oa, seen := owners[key]
 		if !seen {
-			if oa, err = s.ownerAccess(ctx, owner); err != nil {
+			if oa, err = s.ownerAccess(boundCtx(ctx, p.DP), owner); err != nil {
 				slog.Warn("machine_closed_access", "owner", owner, "err", err)
 			}
-			owners[owner] = oa
+			owners[key] = oa
 		}
 		if oa == nil {
 			done = false // what the owner may cannot be told now

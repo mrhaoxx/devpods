@@ -58,9 +58,6 @@ export function Registries() {
 
   return (
     <div className="space-y-3 p-3 text-xs">
-      <p className="text-muted">
-        用于拉取你的 DevPod 用到的私有镜像，也用于「保存为镜像」时推送到同一个仓库。密码保存在集群里，之后不会再显示；添加或删除只影响之后启动的 DevPod。
-      </p>
       {q.isError && <Notice>加载失败：{errText(q.error)}</Notice>}
       {missed.length > 0 && (
         <Notice tone="warm">凭证已保存，但没有写入这些集群（当时离线或写入失败）：{missed.join("、")}。它们恢复后请在这里重新保存一次。</Notice>

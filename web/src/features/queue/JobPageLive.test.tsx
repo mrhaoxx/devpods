@@ -49,7 +49,7 @@ describe("JobPage, live", () => {
     expect(lastWS().subs().find((m) => m.topic === "job")!.params).toEqual({ id: "abc12" });
     act(() => lastWS().answer("job", running));
     expect(screen.getByRole("group", { name: "状态" }).textContent).toContain("运行中");
-    expect(screen.getByRole("status").textContent).toBe("实时");
+    expect(screen.queryByRole("status")).toBeNull();
     const before = asked(calls, "/api/jobs/abc12");
     await act(() => vi.advanceTimersByTimeAsync(10_000));
     expect(asked(calls, "/api/jobs/abc12")).toBe(before);

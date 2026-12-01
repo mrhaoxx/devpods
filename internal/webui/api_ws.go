@@ -252,7 +252,7 @@ func topicRequest(ctx context.Context, upgrade *http.Request, path string) (*htt
 
 // innerRoutes: the console's routes, as a topic's own request is given them.
 func (s *Server) innerRoutes() http.Handler {
-	s.innerOnce.Do(func() { s.inner = s.routes() })
+	s.innerOnce.Do(func() { s.inner = s.tracked(s.routes(), false) })
 	return s.inner
 }
 

@@ -48,6 +48,7 @@ type Server struct {
 	// (events.go); eventRetry how often what it did not take is tried
 	// again (0: 10 s)
 	events     eventWriter
+	tokenReads tokenReads
 	eventRetry time.Duration
 	// homeUnread: the clusters whose home volumes could not be read, said
 	// once each
@@ -222,6 +223,11 @@ func (s *Server) writeJSON(w http.ResponseWriter, status int, v any) {
 }
 
 func (s *Server) writeErr(w http.ResponseWriter, status int, code, msg string, detail any) {
+	if rec, ok := w.(*recorder); ok && rec.info != nil {
+		rec.info.mu.Lock()
+		rec.info.code = code
+		rec.info.mu.Unlock()
+	}
 	s.writeJSON(w, status, apiBody{Code: code, Message: msg, Detail: detail})
 }
 
@@ -229,7 +235,16 @@ func (s *Server) writeErr(w http.ResponseWriter, status int, code, msg string, d
 // written the 401.
 func (s *Server) sessionFrom(w http.ResponseWriter, r *http.Request) (Session, bool) {
 	if bearer, ok := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer "); ok {
-		return s.bearerSession(w, r, bearer)
+		sess, ok := s.bearerSession(w, r, bearer)
+		if ok {
+			noteSession(r.Context(), sess)
+			if sess.Bound != "" && boundRefused(r.Pattern) {
+				e := errTokenRules("does not manage its owner's account")
+				s.writeErr(w, e.status, e.Code, e.Message, nil)
+				return Session{}, false
+			}
+		}
+		return sess, ok
 	}
 	c, err := r.Cookie(SessionCookie)
 	if err != nil {
@@ -580,6 +595,13 @@ func (s *Server) prepareDevPod(r *http.Request, sess Session, req CreateRequest,
 		return nil, apiErr
 	}
 	dropConsoleMarks(dp)
+	if sess.Bound != "" {
+		// made with a token with rules: it stays inside them
+		if dp.Annotations == nil {
+			dp.Annotations = map[string]string{}
+		}
+		dp.Annotations[devpodv1alpha1.BoundTokenAnnotation] = sess.Bound
+	}
 	if apiErr := s.checkWriting(sess, dp); apiErr != nil {
 		return nil, apiErr
 	}
@@ -627,7 +649,7 @@ func (s *Server) prepareDevPod(r *http.Request, sess Session, req CreateRequest,
 			}
 		}
 	} else if node := pinnedNode(dp); node != "" {
-		if apiErr := s.nodeErr(r.Context(), dp.Spec.Owner, node, false); apiErr != nil {
+		if apiErr := s.nodeErr(boundCtx(r.Context(), dp), dp.Spec.Owner, node, false); apiErr != nil {
 			return nil, apiErr
 		}
 	}
@@ -997,6 +1019,11 @@ func (s *Server) patchDevPod(r *http.Request, sess Session, dp *devpodv1alpha1.D
 			unpinAuto(dp) // the queue's pin lasts one run
 		}
 		delete(dp.Annotations, devpodv1alpha1.ExpectClearAnnotation) // nothing runs to be cleared
+	}
+	if req.editsSpec() || req.Shell != nil || req.Collaborators != nil || req.Node != nil {
+		if e := boundMayChange(sess, dp, "change"); e != nil {
+			return PatchResponse{}, e
+		}
 	}
 	if sess.Token != nil {
 		edits := req.editsSpec() || req.Shell != nil || req.Collaborators != nil || req.Node != nil

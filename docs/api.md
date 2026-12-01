@@ -15,7 +15,7 @@ export TOKEN=dpt_…
 curl -H "Authorization: Bearer $TOKEN" $DEVPOD/api/devpods
 ```
 
-A token acts as the user who created it, narrowed three ways:
+A token acts as the user who created it, narrowed four ways:
 
 | Control | Effect |
 |---|---|
@@ -23,7 +23,79 @@ A token acts as the user who created it, narrowed three ways:
 | **DevPod list** (optional) | The token only sees and touches the DevPods named. It then cannot create DevPods or call endpoints that do not belong to one DevPod (audit, keys, …). |
 | **Expiry** | 7 days to never; an expired token answers `401`. |
 
+| **Rules** (optional) | What is made with the token is held to machines and to what a container may have — see *A token's own rules* below. |
+
 Revoking a token in the console takes effect at once.
+
+### A token's own rules
+
+A token may carry rules of its own, in the access rules' language: each a
+condition (`match`) and an effect, the first whose condition holds
+deciding. Where none holds, the token may not use the machine. What
+applies is its owner's own decision **and** the token's, both — a token
+is never wider than its owner; an admin's token with rules is bound by
+them and is no admin's.
+
+```json
+{"name": "ci", "scopes": ["jobs:write", "jobs:read", "snapshots:write"],
+ "rules": [
+   {"match": "partition = gpu and machine != st5",
+    "effect": {"allow": true, "noHome": true}},
+   {"match": "cluster = a5", "effect": {"allow": true, "readOnly": true}}
+ ]}
+```
+
+- **The condition** tests `cluster`, `partition` (one the cluster is in),
+  `machine` (a name, a glob, or a label `key=value`), joined by `and`,
+  `or`, `not`; empty = every machine.
+- **The effect** is an access rule's: `allow` with `privileges`
+  (`privileged`, `capabilities`, `hostPID`, `hostIPC`, `hostNetwork`) and
+  `hostPaths`; `readOnly` (see, not use); and `noHome` — the shared home
+  may not be mounted, so what is made must say `spec.home: none` (else
+  `403 HOME_DENIED`). `partition` and `noHome` may be used in the access
+  rules themselves too.
+- **What is refused**: a DevPod or a job that could run only outside the
+  rules, or asks more than they give (`ACL_DENIED`, `READ_ONLY`,
+  `PRIVILEGE_DENIED`, `HOME_DENIED`; a machine named that the rules keep
+  the token off is "not found", as one the access rules hide). A
+  reservation of a machine outside them is refused the same way.
+- **What a token makes stays inside its rules.** A DevPod or a job made
+  with it carries `devpod.io/token: <id>`, and is judged with the token's
+  rules wherever it is judged later — a start, a move, the queue placing
+  it — whoever acts, its owner in the console too. Changing the rules
+  takes effect at once for all of it; revoking the token releases it
+  (it is then plainly its owner's).
+- **No way round.** `dp` inside what the token made is bound as the
+  token is. A token with rules — and that `dp` — changes
+  (`devpods:update`, the YAML), and opens shells or runs commands in, only
+  what the token made (`403 TOKEN_RULES` otherwise; starting, stopping
+  and deleting the owner's other DevPods stays as the scopes say). It
+  cannot carry the scopes `admin:*` or `keys:write`, and reaches no
+  endpoint under `/api/me/tokens`, `/api/admin/`, nor the password or
+  the SSH keys.
+
+Managed in the console (a browser session):
+
+| Endpoint | |
+|---|---|
+| `POST /api/me/tokens` | `rules` beside the name and scopes |
+| `PATCH /api/me/tokens/{id}` | `{"name"?, "rules"?}` — rules given replace them; `[]` leaves the token not narrowed |
+| `POST /api/me/tokens:preview` | `{"rules": […]}` → of the machines the caller may use themselves, each with `use`: `ok`, `view` or `no`, and the `rule` that says so; `problems` for rules that cannot be read |
+| `GET /api/me/tokens/{id}/record` | what was asked with the token (`?refused=1`: only what was refused), the latest first |
+
+### A token's record
+
+Every request made with a token is kept as an event of kind `token`
+about the token (`object`: its id, `owner`: whose it is): `use` when it
+was served, `refused` when it was not — with the request and its answer
+(`detail`: `POST /api/devpods → 403`), the error code (`reason`) and
+where it came from. Reads that are served are kept once a minute per
+endpoint; whatever changes something, and whatever is refused, every
+time. Making, changing and revoking a token are events of the same kind
+(`create`, `change`, `revoke`). `GET /api/me/tokens` says for each token
+when it was last used (`lastUsed`) and how many requests were refused in
+the last week (`refused`, 100 = that many or more). The record needs the
+audit store; an admin reads anyone's with `GET /api/audit/events?kind=token`.
 
 ### Scopes
 

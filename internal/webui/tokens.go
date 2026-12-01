@@ -196,6 +196,9 @@ var apiRoutes = []apiRoute{
 	{"GET /api/me/tokens", scopeNone, "My access tokens (browser only)"},
 	{"POST /api/me/tokens", scopeNone, "Create an access token (browser only)"},
 	{"DELETE /api/me/tokens/{id}", scopeNone, "Revoke an access token (browser only)"},
+	{"PATCH /api/me/tokens/{id}", scopeNone, "Change an access token's name or rules (browser only)"},
+	{"POST /api/me/tokens:preview", scopeNone, "What rules would leave a token: each machine it may use, see, or not (browser only)"},
+	{"GET /api/me/tokens/{id}/record", scopeNone, "What was asked with a token, refused or not (browser only)"},
 
 	{"GET /api/clusters", scopeAny, "Clusters this console manages: name, connected, capabilities"},
 	{"GET /api/admin/clusters", "admin:read", "Clusters with agent state and default quota"},
@@ -314,6 +317,10 @@ func (s *Server) bearerSession(w http.ResponseWriter, r *http.Request, bearer st
 		sess := Session{User: name, Admin: s.adminFor(name, userPtr) && r.Header.Get(gatewaycli.DropAdminHeader) != "1", Via: "cli"}
 		if o := r.Header.Get(gatewaycli.OriginHeader); o != "" {
 			sess.Via, sess.Origin = "dp", o
+			// dp inside what a token with rules made is bound as the token is
+			if sess.Bound = r.Header.Get(gatewaycli.BoundHeader); sess.Bound != "" {
+				sess.Admin = false
+			}
 		}
 		return sess, true
 	}
@@ -338,6 +345,13 @@ func (s *Server) bearerSession(w http.ResponseWriter, r *http.Request, bearer st
 	}
 	if tok == nil || subtle.ConstantTimeCompare([]byte(hashSecret(secret)), []byte(tok.Hash)) != 1 {
 		return deny("invalid token")
+	}
+	// whose token it is, kept on the request: what it asks is in the
+	// token's record, refused or not
+	if i := infoOf(r.Context()); i != nil {
+		i.mu.Lock()
+		i.user, i.token = owner.Name, tok.ID
+		i.mu.Unlock()
 	}
 	if tok.ExpiresAt != nil && !time.Now().Before(tok.ExpiresAt.Time) {
 		return deny("this token has expired")
@@ -382,7 +396,12 @@ func (s *Server) bearerSession(w http.ResponseWriter, r *http.Request, bearer st
 	} else {
 		admin = admin && g.has("admin:write")
 	}
-	return Session{User: owner.Name, Admin: admin, Token: g, Via: "token:" + g.ID}, true
+	sess := Session{User: owner.Name, Admin: admin, Token: g, Via: "token:" + g.ID}
+	if len(tok.Rules) > 0 {
+		// its rules bind it, an admin's too
+		sess.Bound, sess.Admin = tok.ID, false
+	}
+	return sess, true
 }
 
 /* ---- managing tokens (browser session only) ---- */
@@ -396,10 +415,17 @@ type tokenView struct {
 	CreatedAt time.Time  `json:"createdAt"`
 	ExpiresAt *time.Time `json:"expiresAt"`
 	Expired   bool       `json:"expired"`
+	// Rules: the token's own rules (none: not narrowed)
+	Rules []devpodv1alpha1.AccessRule `json:"rules"`
+	// LastUsed: its latest request; Refused: how many were refused in the
+	// last week (100: that many or more) — where there is an audit store
+	LastUsed *time.Time `json:"lastUsed"`
+	Refused  int        `json:"refused"`
 }
 
 func viewToken(t devpodv1alpha1.APIToken, now time.Time) tokenView {
-	v := tokenView{ID: t.ID, Name: t.Name, Scopes: append([]string{}, t.Scopes...), DevPods: append([]string{}, t.DevPods...), Clusters: t.Clusters, CreatedAt: t.CreatedAt.Time}
+	v := tokenView{ID: t.ID, Name: t.Name, Scopes: append([]string{}, t.Scopes...), DevPods: append([]string{}, t.DevPods...), Clusters: t.Clusters, CreatedAt: t.CreatedAt.Time,
+		Rules: append([]devpodv1alpha1.AccessRule{}, t.Rules...)}
 	if t.ExpiresAt != nil {
 		e := t.ExpiresAt.Time
 		v.ExpiresAt, v.Expired = &e, !now.Before(e)
@@ -430,7 +456,9 @@ func (s *Server) handleListTokens(w http.ResponseWriter, r *http.Request) {
 	now := time.Now()
 	items := make([]tokenView, 0, len(u.Spec.APITokens))
 	for _, t := range u.Spec.APITokens {
-		items = append(items, viewToken(t, now))
+		v := viewToken(t, now)
+		s.tokenUsage(r, sess.User, &v)
+		items = append(items, v)
 	}
 	sort.Slice(items, func(i, j int) bool { return items[i].CreatedAt.After(items[j].CreatedAt) })
 	scopes := make([]Scope, 0, len(Scopes))
@@ -453,6 +481,8 @@ func (s *Server) handleCreateToken(w http.ResponseWriter, r *http.Request) {
 		DevPods       []string `json:"devpods"`
 		Clusters      []string `json:"clusters"`
 		ExpiresInDays int      `json:"expiresInDays"` // 0 = never
+		// Rules: the token's own rules, in the access rules' language
+		Rules []devpodv1alpha1.AccessRule `json:"rules"`
 	}
 	dec := json.NewDecoder(r.Body)
 	dec.DisallowUnknownFields()
@@ -497,10 +527,16 @@ func (s *Server) handleCreateToken(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 	}
+	rules, apiErr := checkedRules(req.Rules, req.Scopes)
+	if apiErr != nil {
+		s.writeServerErr(w, apiErr)
+		return
+	}
 	id, secret := randString(10), randString(40)
 	now := time.Now()
 	tok := devpodv1alpha1.APIToken{ID: id, Name: req.Name, Hash: hashSecret(secret), Scopes: slices.Compact(slices.Sorted(slices.Values(req.Scopes))),
-		DevPods: slices.Compact(slices.Sorted(slices.Values(req.DevPods))), Clusters: slices.Compact(slices.Sorted(slices.Values(req.Clusters))), CreatedAt: metav1.NewTime(now.UTC().Truncate(time.Second))}
+		DevPods: slices.Compact(slices.Sorted(slices.Values(req.DevPods))), Clusters: slices.Compact(slices.Sorted(slices.Values(req.Clusters))), CreatedAt: metav1.NewTime(now.UTC().Truncate(time.Second)),
+		Rules: rules}
 	if req.ExpiresInDays > 0 {
 		e := metav1.NewTime(now.Add(time.Duration(req.ExpiresInDays) * 24 * time.Hour).UTC().Truncate(time.Second))
 		tok.ExpiresAt = &e
@@ -525,6 +561,7 @@ func (s *Server) handleCreateToken(w http.ResponseWriter, r *http.Request) {
 		s.writeErr(w, http.StatusConflict, "TOO_MANY", fmt.Sprintf("at most %d tokens; revoke one first", maxTokens), nil)
 		return
 	}
+	s.recordToken(r, sess, id, "create", fmt.Sprintf("%s; scopes: %s; rules: %d", req.Name, strings.Join(tok.Scopes, " "), len(rules)))
 	// the only time the token itself is returned
 	s.writeJSON(w, http.StatusCreated, map[string]any{"token": tokenPrefix + id + "_" + secret, "info": viewToken(tok, now)})
 }
@@ -553,6 +590,7 @@ func (s *Server) handleDeleteToken(w http.ResponseWriter, r *http.Request) {
 	case !found:
 		s.writeErr(w, http.StatusNotFound, "NOT_FOUND", "no such token", nil)
 	default:
+		s.recordToken(r, sess, id, "revoke", "")
 		w.WriteHeader(http.StatusNoContent)
 	}
 }

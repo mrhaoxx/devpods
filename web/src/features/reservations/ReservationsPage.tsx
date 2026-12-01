@@ -903,11 +903,6 @@ export function ReservationsPage() {
             </button>
           ))}
         </div>
-        <span className="text-[11px] text-muted">
-            {nodes.some((n) => partialIn(n.cluster))
-              ? "在时间轴上拖动（触屏或手写笔点一下）来预约，左右滑动看更多天。每台机器上面一条是 GPU、下面一条是 CPU：约到的部分在预约期间只归你，可以只约几张卡。北京时间。"
-              : "在时间轴上拖动（触屏或手写笔点一下）来预约整台机器，预约期间整台只归你；左右滑动看更多天。北京时间。"}
-          </span>
         <span className="flex-1" />
         <LiveMark fed={fed} />
         <Button variant="primary" disabled={reservable.length === 0} onClick={() => setDraft({ node: keyOf(reservable[0]), start: first, end: first + Math.max(2 * g, HOUR) })}>

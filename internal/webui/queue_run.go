@@ -633,13 +633,25 @@ func (s *Server) queueViewFor(ctx context.Context, cc *clusters.ClusterClients, 
 		if v, seen := allowed[key]; seen {
 			return v
 		}
-		oa, seen := owners[e.Owner]
+		// what a token with rules made is judged inside them
+		bound, home := "", ""
+		switch {
+		case e.Job != nil:
+			bound, home = boundOf(e.Job), e.Job.Spec.Home
+			if e.Role != nil {
+				home = e.Role.Home
+			}
+		case e.DevPod != nil:
+			bound = boundOf(e.DevPod)
+		}
+		okey := e.Owner + "\x00" + bound
+		oa, seen := owners[okey]
 		if !seen {
 			var err error
-			if oa, err = s.ownerAccess(ctx, e.Owner); err != nil {
+			if oa, err = s.ownerAccess(withBound(ctx, e.Owner, bound), e.Owner); err != nil {
 				slog.Warn("queue_access", "owner", e.Owner, "err", err)
 			}
-			owners[e.Owner] = oa
+			owners[okey] = oa
 		}
 		n := byName[machine]
 		ok := false
@@ -652,12 +664,12 @@ func (s *Server) queueViewFor(ctx context.Context, cc *clusters.ClusterClients, 
 					tmpl = &e.Role.Template.Spec
 				}
 				d, admin := oa.decide(cluster, access.Node{Name: n.Name, Labels: n.Labels})
-				ok = admin || (d.Allow && d.Admits(access.NeedsOf(tmpl)) == nil)
+				ok = admin || (d.Allow && d.Admits(needsOfRank(&devpodv1alpha1.PodWorkloadSpec{Spec: *tmpl}, home)) == nil)
 			}
 		case e.DevPod != nil && e.DevPod.Spec.Pod != nil:
 			if spec := &e.DevPod.Spec.Pod.Spec; podFits(spec, n) {
 				d, admin := oa.decide(cluster, access.Node{Name: n.Name, Labels: n.Labels})
-				ok = admin || (d.Allow && !d.NeedsReservation && d.Admits(access.NeedsOf(spec)) == nil)
+				ok = admin || (d.Allow && !d.NeedsReservation && d.Admits(needsOf(e.DevPod)) == nil)
 			}
 		}
 		allowed[key] = ok

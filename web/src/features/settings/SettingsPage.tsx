@@ -1,12 +1,13 @@
-// 设置 (UI spec §5.11): SSH keys (read-only when keys are managed
-// elsewhere) and the password.
+// 设置 (UI spec §5.11): SSH keys — each with when it was last used; changed
+// here only where they are kept here — and the password, where there is
+// one to change.
 import { useEffect, useState } from "react";
-import { changePassword, getPubkeys, putPubkeys, sshConfig, ApiFailure } from "../../data/api";
+import { changePassword, getPubkeys, putPubkeys, ApiFailure, type KeyView } from "../../data/api";
 import { useMe } from "../../data/queries";
 import { Button } from "../../design/Button";
-import { CopyBlock } from "../../design/Copy";
-import { Field, Input, Notice, Textarea } from "../../design/Form";
+import { Field, Input, Textarea } from "../../design/Form";
 import { Panel } from "../../design/Panel";
+import { fmtTime } from "../../lib/reservations";
 import { Tokens } from "./Tokens";
 import { Registries } from "./Registries";
 import { Cli } from "./Cli";
@@ -14,10 +15,16 @@ import { Cli } from "./Cli";
 function Keys({ editable }: { editable: boolean }) {
   const [text, setText] = useState("");
   const [msg, setMsg] = useState<{ ok: boolean; text: string } | null>(null);
-  useEffect(() => {
+  const [keys, setKeys] = useState<KeyView[] | null>(null);
+  const load = (fill: boolean) =>
     getPubkeys()
-      .then((r) => setText((r.pubkeys ?? []).join("\n")))
+      .then((r) => {
+        if (fill) setText((r.pubkeys ?? []).join("\n"));
+        setKeys(r.keys ?? []);
+      })
       .catch(() => {});
+  useEffect(() => {
+    void load(true);
   }, []);
   const save = async () => {
     setMsg(null);
@@ -28,23 +35,52 @@ function Keys({ editable }: { editable: boolean }) {
         .filter(Boolean);
       await putPubkeys(keys);
       setMsg({ ok: true, text: `已保存 ${keys.length} 个公钥` });
+      void load(false);
     } catch (e) {
       setMsg({ ok: false, text: e instanceof ApiFailure ? e.body.message : String(e) });
     }
   };
   return (
     <div className="space-y-2 p-3">
-      {!editable && <Notice tone="idle">公钥由外部系统管理（如 LDAP），这里只读；需要修改请联系管理员。</Notice>}
-      <Textarea
-        aria-label="SSH 公钥"
-        value={text}
-        onChange={(e) => setText(e.target.value)}
-        readOnly={!editable}
-        rows={6}
-        spellCheck={false}
-        className="mono text-xs"
-        placeholder="ssh-ed25519 AAAA… laptop（每行一个）"
-      />
+      {keys && keys.length > 0 && (
+        <table className="w-full border-collapse text-xs" aria-label="我的公钥">
+          <thead>
+            <tr className="h-6 border-b border-line text-left text-[11px] text-muted">
+              <th className="font-normal">公钥</th>
+              <th className="font-normal">指纹</th>
+              <th className="font-normal">最近使用</th>
+            </tr>
+          </thead>
+          <tbody>
+            {keys.map((k) => {
+              const [type, , ...comment] = k.key.split(/\s+/);
+              return (
+                <tr key={k.fingerprint} className="border-b border-line last:border-0">
+                  <td className="py-1 pr-3 whitespace-nowrap">
+                    <span className="mono">{type || "—"}</span>
+                    {comment.length > 0 && <span className="ml-2 text-muted">{comment.join(" ")}</span>}
+                  </td>
+                  <td className="mono py-1 pr-3 break-all text-muted">{k.fingerprint}</td>
+                  <td className="py-1 whitespace-nowrap">{k.lastUsed ? <span className="mono">{fmtTime(k.lastUsed)}</span> : <span className="text-faint">90 天内未使用</span>}</td>
+                </tr>
+              );
+            })}
+          </tbody>
+        </table>
+      )}
+      {!editable && keys && keys.length === 0 && <p className="text-xs text-faint">最近 90 天没有用公钥登录过。</p>}
+      {!editable && <p className="text-[11px] text-muted">公钥由外部系统管理（如 LDAP）。</p>}
+      {editable && (
+        <Textarea
+          aria-label="SSH 公钥"
+          value={text}
+          onChange={(e) => setText(e.target.value)}
+          rows={6}
+          spellCheck={false}
+          className="mono text-xs"
+          placeholder="ssh-ed25519 AAAA… laptop（每行一个）"
+        />
+      )}
       {editable && (
         <div className="flex items-center gap-3">
           <Button variant="primary" onClick={save}>
@@ -97,12 +133,6 @@ export function SettingsPage() {
     <div className="max-w-3xl space-y-4 p-4">
       <Panel title="SSH 公钥">
         <Keys editable={me.features.pubkeySelfService} />
-        <div className="space-y-1 border-t border-line p-3">
-          <div className="text-xs text-muted">
-            ~/.ssh/config 示例（每个 DevPod 的详情页有现成的片段）：
-          </div>
-          <CopyBlock value={sshConfig(me, me.user, `${me.user}-pod`)} />
-        </div>
       </Panel>
       <Cli me={me} />
       <Panel title="访问令牌">
@@ -111,19 +141,12 @@ export function SettingsPage() {
       <Panel title="镜像仓库凭证">
         <Registries />
       </Panel>
-      <Panel title="密码">
-        {!me.features.passwordAuth ? (
-          <div className="p-3">
-            <Notice tone="idle">本部署未启用密码登录。</Notice>
-          </div>
-        ) : me.hasPassword ? (
+      {/* a password kept elsewhere (a directory's, GitLab's) is not changed here: nothing to show */}
+      {me.features.passwordAuth && me.hasPassword && (
+        <Panel title="密码">
           <Password />
-        ) : (
-          <div className="p-3">
-            <Notice tone="idle">你通过 GitLab 登录，没有可修改的密码。</Notice>
-          </div>
-        )}
-      </Panel>
+        </Panel>
+      )}
     </div>
   );
 }

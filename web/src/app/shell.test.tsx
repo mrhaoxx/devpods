@@ -92,14 +92,24 @@ describe("console shell and routes", () => {
     expect(screen.getByText("实时数据重连中…")).toBeTruthy();
   });
 
-  it("settings keys are read-only when pubkeySelfService is false", async () => {
-    stubFetch({ "/api/me/pubkeys": { pubkeys: ["ssh-ed25519 AAAA x"] }, "/api/devpods": empty });
+  it("keys kept elsewhere are listed with their last use, not edited; a password kept elsewhere is not shown at all", async () => {
+    stubFetch({
+      "/api/me/pubkeys": { pubkeys: [], keys: [{ key: "ssh-ed25519 AAAA", fingerprint: "SHA256:abc", lastUsed: "2026-12-01T02:03:04Z" }, { key: "", fingerprint: "SHA256:old", lastUsed: null }] },
+      "/api/devpods": empty,
+    });
     const me = stubMe();
     me.features.pubkeySelfService = false;
+    me.features.passwordAuth = true;
+    me.hasPassword = false;
     renderWithProviders(app(), { route: "/settings", me });
-    const ta = (await screen.findByLabelText("SSH 公钥")) as HTMLTextAreaElement;
-    expect(ta.readOnly).toBe(true);
+    expect(await screen.findByText("SHA256:abc")).toBeTruthy();
+    expect(screen.getByText("12-01 10:03:04")).toBeTruthy();
+    expect(screen.getByText("90 天内未使用")).toBeTruthy();
+    expect(screen.queryByLabelText("SSH 公钥")).toBeNull();
     expect(screen.queryByRole("button", { name: "保存公钥" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "修改密码" })).toBeNull();
+    expect(screen.queryByText(/没有可修改的密码|未启用密码登录/)).toBeNull();
+    expect(screen.queryByText(/ssh\/config 示例/)).toBeNull();
   });
 
   it("配置 sits in the sidebar for everyone, after 我的镜像", async () => {

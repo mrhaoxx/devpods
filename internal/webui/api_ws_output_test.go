@@ -10,6 +10,7 @@ import (
 	"io"
 	"net/http"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -112,6 +113,8 @@ func TestWSOutputSlowReader(t *testing.T) {
 	p, srv := wsRig(t, "os", "os-alice")
 	const lines, width = 2000, 16 << 10
 	pad := strings.Repeat("x", width)
+	printed := make(chan struct{}) // closed when the job has printed it all
+	var once sync.Once
 	p.s.PodLogs = func(context.Context, string, string, string, string, bool) (io.ReadCloser, error) {
 		pr, pw := io.Pipe()
 		go func() {
@@ -121,6 +124,7 @@ func TestWSOutputSlowReader(t *testing.T) {
 				}
 			}
 			_ = pw.Close()
+			once.Do(func() { close(printed) })
 		}()
 		return pr, nil
 	}
@@ -139,7 +143,13 @@ func TestWSOutputSlowReader(t *testing.T) {
 	roundUntil(t, p, id, devpodv1alpha1.JobStarting)
 	s := wsDial(t, srv, p.as("os-alice"))
 	s.sub("o", "job.output", map[string]any{"id": id, "ranks": 0})
-	time.Sleep(500 * time.Millisecond) // it prints; the page reads nothing
+	// it prints all of it — far more than a socket holds — while the page
+	// reads nothing: no pace of either side decides whether it falls behind
+	select {
+	case <-printed:
+	case <-time.After(30 * time.Second):
+		t.Fatal("the job never finished printing")
+	}
 	s.sub("j", "job", map[string]any{"id": id})
 	var behind, job, ended bool
 	last := ""

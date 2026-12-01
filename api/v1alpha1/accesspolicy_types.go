@@ -94,6 +94,11 @@ type AccessEffect struct {
 	//
 	// +optional
 	ReadOnly bool `json:"readOnly,omitempty"`
+	// NoHome: the shared home may not be mounted — a DevPod there must
+	// say spec.home: none.
+	//
+	// +optional
+	NoHome bool `json:"noHome,omitempty"`
 }
 
 // AccessPrivileges: each of what makes a container more than an

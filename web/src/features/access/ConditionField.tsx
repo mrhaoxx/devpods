@@ -7,6 +7,8 @@ import { Field } from "../../design/Form";
 import { useClusterList } from "../../data/clusterFilter";
 import { useDebounced } from "../../lib/useDebounced";
 import { previewMatch, type Group, type Preview } from "./api";
+import { ConditionInput, useMachineWords } from "./ConditionInput";
+import { ALL_FIELDS, type Field as CondField } from "./conditionComplete";
 
 export type Condition = {
   text: string;
@@ -27,33 +29,20 @@ export function useCondition(initial: string, enabled = true): Condition {
   return { text, setText, err, hits, bad: enabled && !!err && text === match };
 }
 
-export function ConditionField({ c, groups, hint, warnUnreservable }: { c: Condition; groups: Group[]; hint?: string; warnUnreservable?: boolean }) {
+export function ConditionField({ c, groups, hint, warnUnreservable, fields }: { c: Condition; groups: Group[]; hint?: string; warnUnreservable?: boolean; fields?: CondField[] }) {
   const clusters = useClusterList().data?.items ?? [];
+  const machineWords = useMachineWords();
   const { err, hits } = c;
   const machines = (hits?.machines ?? []).reduce((a, m) => ({ count: a.count + m.count, maybe: a.maybe + m.maybe, unreservable: a.unreservable + m.unreservable }), { count: 0, maybe: 0, unreservable: 0 });
   return (
     <>
       <Field label="条件" hint={hint}>
-        <textarea
-          aria-label="条件"
-          className="mono w-full rounded border border-line bg-surface px-2 py-1"
-          rows={3}
-          spellCheck={false}
-          value={c.text}
-          onChange={(ev) => c.setText(ev.target.value)}
-        />
+        <ConditionInput value={c.text} onChange={c.setText} words={{ ...machineWords, cluster: clusters.map((x) => x.name), group: groups.map((g) => g.name) }} everyone rows={3} fields={fields} />
       </Field>
       <p className="text-[11px] text-muted">
-        字段 <code>cluster</code> <code>machine</code> <code>user</code> <code>group</code>；运算 <code>=</code> <code>!=</code> <code>in (…)</code> <code>not in (…)</code>；组合{" "}
-        <code>and</code> <code>or</code> <code>not</code> 和括号。名字可用 <code>*</code> 通配，机器还可以写标签 <code>key=value</code>。例：<code>cluster in (st2, a5)</code>、
-        <code>cluster = st and machine != st5</code>、<code>everyone and not group = interns</code>
+        边写边补全：字段 {(fields ?? ALL_FIELDS).map((f) => <code key={f}>{f} </code>)}，运算 <code>=</code> <code>!=</code> <code>in (…)</code>{" "}
+        <code>not in (…)</code>，用 <code>and</code> <code>or</code> <code>not</code> 和括号组合；名字可用 <code>*</code> 通配，机器可写标签 <code>key=value</code>。
       </p>
-      {(clusters.length > 0 || groups.length > 0) && (
-        <p className="text-[11px] text-muted">
-          {clusters.length > 0 && <>集群：{clusters.map((x) => x.name).join("、")}　</>}
-          {groups.length > 0 && <>组：{groups.map((g) => g.name).join("、")}</>}
-        </p>
-      )}
       {err && (
         <p className="text-fail">
           第 {err.offset + 1} 个字符：{err.message}

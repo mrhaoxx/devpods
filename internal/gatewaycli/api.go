@@ -34,6 +34,10 @@ const DropAdminHeader = "X-DevPod-Drop-Admin"
 // console hears it only with the shared key.
 const OriginHeader = "X-DevPod-Origin"
 
+// BoundHeader, beside OriginHeader: the id of the token with rules that
+// DevPod was made with — the command is bound by its rules as the token is.
+const BoundHeader = "X-DevPod-Bound"
+
 // API calls the console's REST API on a user's behalf.
 type API struct {
 	BaseURL string // e.g. http://devpod-webui.devpod-system.svc:80
@@ -44,6 +48,8 @@ type API struct {
 	DropAdmin bool
 	// Origin: the DevPod every request comes from (OriginHeader; "" none)
 	Origin string
+	// Bound: the token whose rules bind every request (BoundHeader; "" none)
+	Bound string
 	// Token: Key is a personal access token (dpt_…), sent as it is — the
 	// console knows whose it is, and holds every call to its scopes
 	Token bool
@@ -106,6 +112,9 @@ func (a *API) newRequest(ctx context.Context, user, method, path string, body io
 	}
 	if a.Origin != "" {
 		req.Header.Set(OriginHeader, a.Origin)
+		if a.Bound != "" {
+			req.Header.Set(BoundHeader, a.Bound)
+		}
 	}
 	return req, nil
 }

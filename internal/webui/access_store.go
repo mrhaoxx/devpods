@@ -54,7 +54,19 @@ func (s *Server) accessFor(ctx context.Context, user string) (*access.Policy, ma
 			mine[g.Name] = true
 		}
 	}
+	// one bound by a token's rules: their own decision (an admin's:
+	// everything) and each token's, both
+	bound := s.boundRules(ctx, user)
+	if len(bound) > 0 && s.adminNow(ctx, user) {
+		spec = &devpodv1alpha1.AccessPolicySpec{Default: devpodv1alpha1.DefaultAccessEffect()}
+	}
 	p := access.Compile(spec, all)
+	p.Partitions = s.clusterPartitions(ctx)
+	for _, rules := range bound {
+		q := access.Compile(&devpodv1alpha1.AccessPolicySpec{Rules: rules}, all)
+		q.Partitions = p.Partitions
+		p = p.Within(q)
+	}
 	for _, pr := range p.Problems() {
 		// once per version of the rules (design §5.5), not on every request
 		if _, seen := s.accessLogged.LoadOrStore(rv+"/"+strconv.Itoa(pr.Rule)+"/"+pr.Message, true); !seen {
@@ -116,7 +128,6 @@ func (s *Server) groupsOf(ctx context.Context, user string) (map[string]bool, er
 	return in, nil
 }
 
-// ownerIsAdmin: the rules do not bind admins.
 // clusterGate says which clusters the session's user is shown: those the
 // rules give them some machine of (access.ClusterOpen); every one to an
 // admin. Read once per request. It hides, it does not guard: where a
@@ -124,7 +135,7 @@ func (s *Server) groupsOf(ctx context.Context, user string) (map[string]bool, er
 // reaches the DevPods they have in a cluster no longer shown.
 func (s *Server) clusterGate(ctx context.Context, sess Session) func(cluster string) bool {
 	all := func(string) bool { return true }
-	if sess.Admin || s.ownerIsAdmin(ctx, sess.User) {
+	if sess.Bound == "" && (sess.Admin || s.ownerIsAdmin(ctx, sess.User)) {
 		return all
 	}
 	p, groups, err := s.accessFor(ctx, sess.User)
@@ -135,7 +146,17 @@ func (s *Server) clusterGate(ctx context.Context, sess Session) func(cluster str
 	return func(cluster string) bool { return p.ClusterOpen(sess.User, groups, cluster) }
 }
 
+// ownerIsAdmin: the rules do not bind admins — unless, under ctx, a
+// token's rules bind this one (a request made with it, or what it made).
 func (s *Server) ownerIsAdmin(ctx context.Context, owner string) bool {
+	if len(s.boundRules(ctx, owner)) > 0 {
+		return false
+	}
+	return s.adminNow(ctx, owner)
+}
+
+// adminNow: owner is an admin, whatever binds them here.
+func (s *Server) adminNow(ctx context.Context, owner string) bool {
 	var u devpodv1alpha1.User
 	if err := s.Client.Get(ctx, types.NamespacedName{Name: owner}, &u); err != nil {
 		return s.adminFor(owner, nil)

@@ -5,11 +5,13 @@
 package webui
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"log/slog"
 	"net/http"
 	"strconv"
+	"time"
 
 	"golang.org/x/crypto/ssh"
 	corev1 "k8s.io/api/core/v1"
@@ -19,6 +21,7 @@ import (
 
 	devpodv1alpha1 "github.com/mrhaoxx/devpod/api/v1alpha1"
 	"github.com/mrhaoxx/devpod/internal/access"
+	"github.com/mrhaoxx/devpod/internal/audit/store"
 	"github.com/mrhaoxx/devpod/internal/gpures"
 )
 
@@ -162,7 +165,61 @@ func (s *Server) handleGetPubkeys(w http.ResponseWriter, r *http.Request) {
 		s.writeErr(w, http.StatusInternalServerError, "INTERNAL", err.Error(), nil)
 		return
 	}
-	s.writeJSON(w, http.StatusOK, map[string]any{"pubkeys": u.Spec.Pubkeys})
+	s.writeJSON(w, http.StatusOK, map[string]any{"pubkeys": u.Spec.Pubkeys, "keys": s.keysOf(r.Context(), sess.User, u.Spec.Pubkeys)})
+}
+
+// keyView is one of a user's keys: the key, and when a session last
+// signed in with it (nil: not in the time the audit store looks back).
+type keyView struct {
+	Key         string     `json:"key"`
+	Fingerprint string     `json:"fingerprint"`
+	LastUsed    *time.Time `json:"lastUsed"`
+}
+
+// keysOf: the user's keys — those kept here (pubkeys), and those their
+// sessions of the last 90 days signed in with (keys kept elsewhere, a
+// directory's, are known only so) — each with its last use.
+func (s *Server) keysOf(ctx context.Context, user string, pubkeys []string) []keyView {
+	out := []keyView{}
+	at := map[string]int{}
+	for _, k := range pubkeys {
+		pk, _, _, _, err := ssh.ParseAuthorizedKey([]byte(k))
+		if err != nil {
+			continue
+		}
+		fp := ssh.FingerprintSHA256(pk)
+		if _, seen := at[fp]; !seen {
+			at[fp] = len(out)
+			out = append(out, keyView{Key: k, Fingerprint: fp})
+		}
+	}
+	if s.Audit == nil || s.Audit.Store == nil {
+		return out
+	}
+	now := time.Now()
+	rows, _, err := s.Audit.Store.ListSessions(ctx, store.SessionFilter{User: user, From: now.Add(-90 * 24 * time.Hour), To: now.Add(time.Minute), Limit: 500})
+	if err != nil {
+		return out
+	}
+	for _, r := range rows {
+		if r.PubkeyFP == "" || r.User != user {
+			continue
+		}
+		i, seen := at[r.PubkeyFP]
+		if !seen {
+			i = len(out)
+			at[r.PubkeyFP] = i
+			out = append(out, keyView{Key: r.Pubkey, Fingerprint: r.PubkeyFP})
+		}
+		t := r.OpenedAt
+		if r.LastActive.After(t) {
+			t = r.LastActive
+		}
+		if out[i].LastUsed == nil || t.After(*out[i].LastUsed) {
+			out[i].LastUsed = &t
+		}
+	}
+	return out
 }
 
 func (s *Server) handlePutPubkeys(w http.ResponseWriter, r *http.Request) {

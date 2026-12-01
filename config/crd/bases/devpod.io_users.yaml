@@ -95,6 +95,139 @@ spec:
                     name:
                       description: Name is the user's label for it.
                       type: string
+                    rules:
+                      description: |-
+                        Rules narrow what may be made with the token, in the access rules'
+                        language: the first whose condition holds decides, and where none
+                        does the token may not use the machine. What applies is the owner's
+                        own decision and this one, both. None = not narrowed.
+                      items:
+                        description: |-
+                          AccessRule: a condition on the cluster, the machine and the user, and
+                          what those it holds for get. Match is the condition; a rule without it
+                          is in the old form (Cluster, Machines, Subject), read as the condition
+                          they make.
+                        properties:
+                          cluster:
+                            description: 'Cluster (the old form): a cluster''s name;
+                              empty = any cluster.'
+                            type: string
+                          effect:
+                            description: |-
+                              AccessEffect: deny (Allow false), or allow with what comes with it —
+                              or, ReadOnly, allow to see and no more.
+                            properties:
+                              allow:
+                                type: boolean
+                              hostPaths:
+                                description: |-
+                                  HostPaths: the host directories a DevPod may mount (its home, put
+                                  there by the controller, aside).
+                                items:
+                                  description: |-
+                                    HostPathGrant: a host directory and what is below it; read-only unless
+                                    Writable. A writable one is no security boundary (a symlink in it can
+                                    lead anywhere on the host): granting it is trusting the user.
+                                  properties:
+                                    path:
+                                      type: string
+                                    writable:
+                                      type: boolean
+                                  required:
+                                  - path
+                                  type: object
+                                type: array
+                              needsReservation:
+                                description: |-
+                                  NeedsReservation: only while the DevPod's owner holds a
+                                  reservation of the machine.
+                                type: boolean
+                              noHome:
+                                description: |-
+                                  NoHome: the shared home may not be mounted — a DevPod there must
+                                  say spec.home: none.
+                                type: boolean
+                              privileged:
+                                description: |-
+                                  Privileged (the old form): all of Privileges. Ignored when
+                                  Privileges is set.
+                                type: boolean
+                              privileges:
+                                description: 'Privileges: what beyond an ordinary
+                                  container may be asked for.'
+                                properties:
+                                  capabilities:
+                                    description: |-
+                                      Capabilities that may be added (NET_ADMIN, SYS_PTRACE; with or
+                                      without CAP_, any case); "*" = any, ALL included.
+                                    items:
+                                      type: string
+                                    type: array
+                                  hostIPC:
+                                    type: boolean
+                                  hostNetwork:
+                                    type: boolean
+                                  hostPID:
+                                    type: boolean
+                                  privileged:
+                                    description: 'Privileged: privileged containers
+                                      (every capability with them).'
+                                    type: boolean
+                                type: object
+                              readOnly:
+                                description: |-
+                                  ReadOnly (with Allow): the machine is theirs to see — that it is
+                                  there, what it has, who holds it, its reservations — and not to use:
+                                  no DevPod, no job, no reservation of theirs goes there. The
+                                  privileges, host paths and NeedsReservation beside it say nothing.
+                                type: boolean
+                            required:
+                            - allow
+                            type: object
+                          machines:
+                            description: |-
+                              Machines (the old form): empty = every machine (of Cluster); else
+                              any of these matches — a node name, "*" globs allowed, or a label
+                              "key=value".
+                            items:
+                              type: string
+                            type: array
+                          match:
+                            description: |-
+                              Match: the condition — tests of cluster, machine, user and group
+                              joined by and, or, not and parentheses (cluster in (st2, a5) and
+                              machine != st5); empty = everything. Set, the old fields below are
+                              ignored.
+                            maxLength: 2000
+                            type: string
+                          subject:
+                            description: 'Subject (the old form): who the rule is
+                              about; none = everyone.'
+                            properties:
+                              groups:
+                                items:
+                                  type: string
+                                type: array
+                              kind:
+                                description: |-
+                                  Kind: "everyone", or "some" — the users named in Users and the
+                                  members of the groups named in Groups, any of them.
+                                enum:
+                                - everyone
+                                - some
+                                type: string
+                              users:
+                                items:
+                                  type: string
+                                type: array
+                            required:
+                            - kind
+                            type: object
+                        required:
+                        - effect
+                        type: object
+                      maxItems: 20
+                      type: array
                     scopes:
                       description: |-
                         Scopes lists what the token may do (e.g. "devpods:read",

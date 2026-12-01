@@ -85,7 +85,7 @@ func (s *Server) HandleDP(w http.ResponseWriter, r *http.Request) {
 	}
 	fw, stop := newFrameWriter(w)
 	defer stop()
-	origin := &gatewaycli.Origin{Cluster: cluster, DevPod: dp.Name, Cwd: req.Cwd, Env: req.Env, Group: dp.Labels[lblGroup]}
+	origin := &gatewaycli.Origin{Cluster: cluster, DevPod: dp.Name, Cwd: req.Cwd, Env: req.Env, Group: dp.Labels[lblGroup], Bound: boundOf(dp)}
 	// a rank of a job: its job
 	if dp.Spec.Job != nil {
 		origin.Job, origin.Group = dp.Spec.Job.Name, ""

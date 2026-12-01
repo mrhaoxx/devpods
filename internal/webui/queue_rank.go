@@ -291,6 +291,9 @@ func rankDevPodAt(job *devpodv1alpha1.Job, rank int32, node, ns, master string, 
 	if role != nil {
 		labels[jobRoleLabel], annotations[jobRoleIndexAnnotation] = role.Name, itoa(roleIndex)
 	}
+	if b := boundOf(job); b != "" {
+		annotations[devpodv1alpha1.BoundTokenAnnotation] = b // its job's token binds it too
+	}
 	return &devpodv1alpha1.DevPod{
 		ObjectMeta: metav1.ObjectMeta{Name: rankNameOf(job, rank), Namespace: ns, Labels: labels, Annotations: annotations},
 		Spec: devpodv1alpha1.DevPodSpec{

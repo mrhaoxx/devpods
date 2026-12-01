@@ -2,6 +2,10 @@
 // in read in the UI.
 
 export const ACTIONS: Record<string, string> = {
+  use: "使用",
+  refused: "被拒绝",
+  change: "修改",
+  revoke: "撤销",
   create: "创建",
   delete: "删除",
   start: "启动",
@@ -33,7 +37,7 @@ export const ACTIONS: Record<string, string> = {
   closed: "机器关闭",
 };
 
-export const KINDS: Record<string, string> = { devpod: "DevPod", job: "任务", machine: "机器" };
+export const KINDS: Record<string, string> = { devpod: "DevPod", job: "任务", machine: "机器", token: "令牌" };
 
 export const actionLabel = (a: string) => ACTIONS[a] ?? a;
 export const kindLabel = (k: string) => KINDS[k] ?? k;

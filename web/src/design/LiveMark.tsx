@@ -1,7 +1,8 @@
-// The live mark (design 2026-12-01): whether what a page shows is kept
-// current by the socket — 实时, or away with the age of what is shown —
-// said once, top right, never flashing. Where there is no socket it says
-// nothing: the page asks for itself as it always did.
+// The live mark (design 2026-12-01): said only when what a page shows is
+// NOT kept current by the socket — connecting, or away with the age of
+// what is shown — once, top right, never flashing. Kept current it says
+// nothing (the user, 2026-12-01), as where there is no socket: the page
+// asks for itself as it always did.
 import { useSocketStatus } from "../data/ws/hooks";
 
 /** age: how old, exactly, as a clock (0:12, 1:12): its shape steady as it counts up. */
@@ -14,13 +15,7 @@ function age(ms: number): string {
 export function LiveMark({ fed }: { fed: boolean }) {
   const { status, ageMs } = useSocketStatus();
   if (status === "off") return null;
-  if (status === "live" && fed)
-    return (
-      <span role="status" data-live="live" className="inline-flex shrink-0 items-center gap-1.5 rounded-full bg-run-soft px-2 py-0.5 text-xs text-run">
-        <span aria-hidden="true" className="live-dot inline-block size-[7px] rounded-full bg-run" />
-        实时
-      </span>
-    );
+  if (status === "live" && fed) return null; // kept current: nothing to say
   if (status === "reconnecting")
     return (
       <span role="status" data-live="away" className="inline-flex shrink-0 items-center gap-1.5 rounded-full bg-warm-soft px-2 py-0.5 text-xs text-warm">

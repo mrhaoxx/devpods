@@ -203,9 +203,6 @@ export function ImagesPage({ everyone }: { everyone?: boolean }) {
           </Chip>
         ))}
       </div>
-      <p className="border-b border-line px-3 py-1.5 text-[11px] text-muted">
-        在 DevPod 详情页点「保存为镜像」，把装好环境的容器存成镜像；之后新建 DevPod 时可以直接选它。镜像不包含持久卷（home 目录）。
-      </p>
       {retry.isError && (
         <p role="alert" className="border-b border-line bg-fail-soft px-3 py-1.5 text-xs text-fail">
           重试失败：{said(retry.error)}

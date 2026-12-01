@@ -29,10 +29,8 @@ export function MineStrip() {
   const q = useQuery({ queryKey: NEXT_KEY, queryFn: reservationsNext, refetchInterval: fed ? false : 30_000, retry: false });
   if (!q.data) return null;
   const { current, next } = q.data;
-  const clears = next?.clears ?? [];
-  const whose = [...new Set(clears.map((c) => c.devpod || c.owner).filter(Boolean))];
   return (
-    <div role="group" aria-label="我的预约" className="grid grid-cols-1 rounded-md border border-line bg-surface sm:grid-cols-3">
+    <div role="group" aria-label="我的预约" className="grid grid-cols-1 rounded-md border border-line bg-surface sm:grid-cols-2">
       <Cell name="正在用的预约">
         {current ? (
           <>
@@ -60,16 +58,6 @@ export function MineStrip() {
           </>
         ) : (
           <Quiet>没有下一个预约</Quiet>
-        )}
-      </Cell>
-      <Cell name="开始时会清走">
-        {clears.length > 0 ? (
-          <>
-            <div className="text-lg leading-tight font-semibold">{`${clears.length} 个 DevPod`}</div>
-            <Note>{`${whose.join("、")}，${fmtClock(Date.parse(clears[0].at))} 休眠`}</Note>
-          </>
-        ) : (
-          <Quiet>—</Quiet>
         )}
       </Cell>
     </div>

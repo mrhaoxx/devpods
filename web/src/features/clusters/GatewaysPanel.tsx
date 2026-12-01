@@ -180,7 +180,7 @@ export function GatewaysPanel({ every = 10_000 }: { every?: number }) {
     <section aria-label="网关" className="space-y-2">
       <header className="flex flex-wrap items-center gap-2">
         <h2 className="text-sm font-semibold">网关</h2>
-        <p className="min-w-0 flex-1 text-xs text-muted">用户经网关 SSH 和访问端口链接；一个网关可以服务多个集群（各集群的 agent 主动连到它）。</p>
+        <span className="min-w-0 flex-1" />
         <Button onClick={() => setCreating(true)}>新建网关</Button>
       </header>
       {error && <Notice>{error}</Notice>}

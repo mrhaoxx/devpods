@@ -9,6 +9,7 @@ package access
 
 import (
 	"path"
+	"slices"
 	"strings"
 
 	v1 "github.com/mrhaoxx/devpod/api/v1alpha1"
@@ -85,6 +86,19 @@ type Problem struct {
 type Policy struct {
 	rules   []compiled
 	Default v1.AccessEffect
+	// Partitions: the partitions each cluster is in (for conditions that
+	// test one); the caller's to set.
+	Partitions map[string][]string
+	// within: policies this one is narrowed by (Within) — a token's rules
+	// on its owner's.
+	within []*Policy
+}
+
+// Within: p narrowed by q — what applies is what both give.
+func (p *Policy) Within(q *Policy) *Policy {
+	out := *p
+	out.within = append(append([]*Policy(nil), p.within...), q)
+	return &out
 }
 
 type compiled struct {
@@ -141,7 +155,7 @@ func unsound(e *Expr, groups map[string]bool) string {
 }
 
 func itemsProblem(e *Expr) string {
-	for _, f := range []Field{FieldCluster, FieldMachine, FieldUser, FieldGroup} {
+	for _, f := range []Field{FieldCluster, FieldMachine, FieldUser, FieldGroup, FieldPartition} {
 		for _, it := range e.Items(f) {
 			if p := ItemProblem(f, it); p != "" {
 				return p
@@ -171,20 +185,96 @@ func (c *compiled) on(f Facts) (Tri, v1.AccessEffect) {
 	return c.expr.Eval(f), c.effect
 }
 
-func facts(user string, groups map[string]bool, cluster string, n *Node) Facts {
-	return Facts{Cluster: &cluster, Node: n, User: &user, Groups: groups}
+func (p *Policy) facts(user string, groups map[string]bool, cluster string, n *Node) Facts {
+	in := map[string]bool{}
+	for _, name := range p.Partitions[cluster] {
+		in[name] = true
+	}
+	return Facts{Cluster: &cluster, Partitions: in, Node: n, User: &user, Groups: groups}
 }
 
 // Decide: the first rule whose condition holds decides; the default when
 // none does. groups are the user's.
 func (p *Policy) Decide(user string, groups map[string]bool, cluster string, n Node) Decision {
-	f := facts(user, groups, cluster, &n)
+	d := p.decide(user, groups, cluster, n)
+	for _, q := range p.within {
+		d.AccessEffect = Both(d.AccessEffect, q.Decide(user, groups, cluster, n).AccessEffect)
+	}
+	return d
+}
+
+func (p *Policy) decide(user string, groups map[string]bool, cluster string, n Node) Decision {
+	f := p.facts(user, groups, cluster, &n)
 	for i := range p.rules {
 		if v, e := p.rules[i].on(f); v == True {
 			return Decision{AccessEffect: e, Rule: i}
 		}
 	}
 	return Decision{AccessEffect: p.Default, Rule: -1}
+}
+
+// Both: what two effects give together — allowed where both allow, to
+// see only where either says so, a reservation where either asks, and of
+// privileges and host paths what both grant.
+func Both(a, b v1.AccessEffect) v1.AccessEffect {
+	a, b = NormalizeEffect(a), NormalizeEffect(b)
+	if !a.Allow || !b.Allow {
+		return v1.AccessEffect{}
+	}
+	if a.ReadOnly || b.ReadOnly {
+		return v1.AccessEffect{Allow: true, ReadOnly: true}
+	}
+	out := v1.AccessEffect{Allow: true, NeedsReservation: a.NeedsReservation || b.NeedsReservation, NoHome: a.NoHome || b.NoHome}
+	ga, gb := Grants(a), Grants(b)
+	g := v1.AccessPrivileges{
+		Privileged:  ga.Privileged && gb.Privileged,
+		HostPID:     ga.HostPID && gb.HostPID,
+		HostIPC:     ga.HostIPC && gb.HostIPC,
+		HostNetwork: ga.HostNetwork && gb.HostNetwork,
+	}
+	anyA := ga.Privileged || slices.Contains(ga.Capabilities, "*")
+	anyB := gb.Privileged || slices.Contains(gb.Capabilities, "*")
+	switch {
+	case anyA && anyB:
+		g.Capabilities = []string{"*"}
+	case anyA:
+		g.Capabilities = gb.Capabilities
+	case anyB:
+		g.Capabilities = ga.Capabilities
+	default:
+		for _, c := range ga.Capabilities {
+			if slices.Contains(gb.Capabilities, c) {
+				g.Capabilities = append(g.Capabilities, c)
+			}
+		}
+	}
+	if g.Privileged || len(g.Capabilities) > 0 || g.HostPID || g.HostIPC || g.HostNetwork {
+		out.Privileges = &g
+	}
+	// a host path is granted where one of a's and one of b's cover it: of
+	// each pair one below the other, the lower; writable where both are
+	under := func(p, dir string) bool { return dir == "/" || p == dir || strings.HasPrefix(p, dir+"/") }
+	for _, x := range a.HostPaths {
+		for _, y := range b.HostPaths {
+			px, py := path.Clean(x.Path), path.Clean(y.Path)
+			var at string
+			switch {
+			case under(px, py):
+				at = px
+			case under(py, px):
+				at = py
+			default:
+				continue
+			}
+			w := x.Writable && y.Writable
+			if i := slices.IndexFunc(out.HostPaths, func(h v1.HostPathGrant) bool { return h.Path == at }); i >= 0 {
+				out.HostPaths[i].Writable = out.HostPaths[i].Writable || w
+			} else {
+				out.HostPaths = append(out.HostPaths, v1.HostPathGrant{Path: at, Writable: w})
+			}
+		}
+	}
+	return out
 }
 
 // Unrestricted: would every machine of cluster — those there now and any
@@ -194,10 +284,15 @@ func (p *Policy) Decide(user string, groups map[string]bool, cluster string, n N
 // an earlier rule holding for every machine (true) has already decided.
 // The console leaves an unrestricted DevPod without its allow-list.
 func (p *Policy) Unrestricted(user string, groups map[string]bool, cluster string, needs Needs) bool {
+	for _, q := range p.within {
+		if !q.Unrestricted(user, groups, cluster, needs) {
+			return false
+		}
+	}
 	takes := func(e v1.AccessEffect) bool {
 		return e.Allow && !e.NeedsReservation && (Decision{AccessEffect: e}).Admits(needs) == nil
 	}
-	f := facts(user, groups, cluster, nil)
+	f := p.facts(user, groups, cluster, nil)
 	for i := range p.rules {
 		v, e := p.rules[i].on(f)
 		if v == False {
@@ -219,7 +314,12 @@ func (p *Policy) Unrestricted(user string, groups map[string]bool, cluster strin
 // holding for every machine of it says no, as no rule after it is reached
 // for any machine; with neither, the default says.
 func (p *Policy) ClusterOpen(user string, groups map[string]bool, cluster string) bool {
-	f := facts(user, groups, cluster, nil)
+	for _, q := range p.within {
+		if !q.ClusterOpen(user, groups, cluster) {
+			return false
+		}
+	}
+	f := p.facts(user, groups, cluster, nil)
 	for i := range p.rules {
 		v, e := p.rules[i].on(f)
 		switch {

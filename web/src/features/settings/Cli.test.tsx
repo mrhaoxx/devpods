@@ -26,4 +26,32 @@ describe("the SSH CLI on the settings page", () => {
     const { container } = render(<Cli me={stubMe({ user: "alice", ssh: { host: "gw.example", port: 22 } })} />);
     expect(container.innerHTML).toBe("");
   });
+
+  it("with several gateways one is picked; each registered gateway is offered once, with the clusters it serves", () => {
+    const quota = stubMe().quota;
+    const usage = stubMe().usage;
+    const me = stubMe({
+      user: "alice",
+      cli: "devpod",
+      ssh: { host: "", port: 22 },
+      clusters: {
+        st: { quota, usage, ssh: { host: "gw-a.example", port: 22, loginSuffix: "st" } },
+        yc: { quota, usage, ssh: { host: "gw-a.example", port: 22, loginSuffix: "yc" } },
+        a5: { quota, usage, ssh: { host: "gw-b.example", port: 2222, loginSuffix: "a5" } },
+      },
+    });
+    render(<Cli me={me} />);
+    // the first is shown; its login carries no cluster (the CLI is told with --cluster)
+    expect(screen.getByText("ssh alice+devpod@gw-a.example")).toBeTruthy();
+    const pick = screen.getByLabelText("网关") as HTMLSelectElement;
+    expect([...pick.options].map((o) => o.textContent)).toEqual(["gw-a.example（st、yc）", "gw-b.example:2222（a5）"]);
+    fireEvent.change(pick, { target: { value: "1" } });
+    expect(screen.getByText("ssh -p 2222 alice+devpod@gw-b.example")).toBeTruthy();
+  });
+
+  it("with no gateway's address known it says so, and makes none up", () => {
+    render(<Cli me={stubMe({ user: "alice", cli: "devpod", ssh: { host: "", port: 22 } })} />);
+    expect(screen.getByText(/还没有登记网关的 SSH 地址/)).toBeTruthy();
+    expect(screen.queryByText(/^ssh /)).toBeNull();
+  });
 });

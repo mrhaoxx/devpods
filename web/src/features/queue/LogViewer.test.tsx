@@ -242,4 +242,25 @@ describe("LogViewer", () => {
     );
     expect(fixed).toEqual([]);
   });
+
+  it("scrolled up a little near the end, it lets go at once and is not pulled back; at the end again, it follows", async () => {
+    stubFetch({});
+    const running = job({ phase: "Running", ranks: [{ rank: 0, node: "g1", phase: "Running" }] });
+    renderWithProviders(<LogViewer job={running} rank={0} attempt={1} />);
+    const box = await screen.findByRole("log", { name: "输出" });
+    const size = (top: number) => {
+      Object.defineProperty(box, "scrollHeight", { value: 1000, configurable: true });
+      Object.defineProperty(box, "clientHeight", { value: 200, configurable: true });
+      box.scrollTop = top;
+      fireEvent.scroll(box);
+    };
+    const following = () => screen.getByRole("button", { name: "跟随最新" }).getAttribute("aria-pressed");
+    size(800); // at the end
+    expect(following()).toBe("true");
+    size(790); // up by less than a line: still within the slack of the end
+    expect(following()).toBe("false");
+    expect(box.scrollTop).toBe(790); // not pulled back down
+    size(800);
+    expect(following()).toBe("true");
+  });
 });

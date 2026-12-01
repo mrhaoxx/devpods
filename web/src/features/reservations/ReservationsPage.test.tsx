@@ -739,7 +739,6 @@ describe("ReservationsPage", () => {
     renderWithProviders(<ReservationsPage />, { me: me() });
     const track = (await screen.findAllByText("g206"))[0].closest("[data-row]") as HTMLElement;
     await waitFor(() => expect(track.querySelectorAll("[data-band]").length).toBe(1));
-    expect(screen.getByText(/预约整台机器，预约期间整台只归你/)).toBeTruthy();
     fireEvent.click(await screen.findByRole("button", { name: "预约节点" }));
     const dialog = within(screen.getByRole("dialog"));
     expect(dialog.queryByRole("radiogroup", { name: "要多少" })).toBeNull();
@@ -832,7 +831,9 @@ describe("ReservationsPage", () => {
     });
     renderWithProviders(<ReservationsPage />, { me: me() });
     const track = (await screen.findAllByText("g206"))[0].closest("[data-row]") as HTMLElement;
-    await waitFor(() => expect(screen.getByText(/预约整台机器，预约期间整台只归你/)).toBeTruthy()); // the timeline is read
+    // the timeline is read (the kept reservation is of before its window): one band then, and still
+    await waitFor(() => expect(track.querySelectorAll("[data-band]").length).toBe(1));
+    await new Promise((r) => setTimeout(r, 200));
     expect(track.querySelectorAll("[data-band]").length).toBe(1);
   });
 });

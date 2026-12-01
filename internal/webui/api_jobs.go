@@ -44,6 +44,9 @@ import (
 
 // JobRequest is POST /api/jobs.
 type JobRequest struct {
+	// home: what the job is made from says of the shared home (not in the
+	// request: a judge of where it may run needs it)
+	home    string
 	Title   string   `json:"title"`
 	Command string   `json:"command"`
 	Args    []string `json:"args"`
@@ -638,6 +641,7 @@ func (s *Server) buildJob(ctx context.Context, sess Session, req JobRequest) (*d
 	// clusters (each judged as one; the cores the least share among those
 	// that could hold it)
 	var cpuMilli int64
+	req.home = home
 	if req.Partition == "" {
 		m, apiErr := s.fitIn(ctx, owner, &tmpl, req, nodes, tasks, per, model, nil)
 		if apiErr != nil {
@@ -747,6 +751,13 @@ func (s *Server) createJob(ctx context.Context, job *devpodv1alpha1.Job) *server
 		return &serverErr{http.StatusInternalServerError, "INTERNAL", err.Error(), nil}
 	}
 	job.Name = id
+	// made with a token with rules: it stays inside them
+	if ids := boundIDs(ctx, job.Spec.Owner); len(ids) > 0 {
+		if job.Annotations == nil {
+			job.Annotations = map[string]string{}
+		}
+		job.Annotations[devpodv1alpha1.BoundTokenAnnotation] = ids[0]
+	}
 	if err := s.Client.Create(ctx, job); err != nil {
 		return &serverErr{http.StatusBadRequest, "BAD_REQUEST", rejected("submit the job", err), nil}
 	}
@@ -1558,7 +1569,7 @@ func vendorOf(kind corev1.ResourceName) string {
 // ranks — and each rank's cores there (as asked, or the least share of
 // the cards).
 func (s *Server) fitIn(ctx context.Context, owner string, tmpl *devpodv1alpha1.PodWorkloadSpec, req JobRequest, nodes, tasks, per int32, model string, total *fitTotal) (int64, *serverErr) {
-	machines, usable, err := s.jobMachines(ctx, owner, access.NeedsOf(&tmpl.Spec))
+	machines, usable, err := s.jobMachines(ctx, owner, needsOfRank(tmpl, req.home))
 	if err != nil {
 		return 0, &serverErr{http.StatusServiceUnavailable, "CLUSTER_UNAVAILABLE", err.Error(), nil}
 	}

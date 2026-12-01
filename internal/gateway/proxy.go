@@ -270,26 +270,39 @@ func proxyChannel(local ssh.NewChannel, remote ssh.Conn, stats *ProxyStats, hook
 		markStartProgSent()
 	}
 
+	// answering: held while a request of the local side is passed on and
+	// answered. The local channel is not closed under it: a command that
+	// ends at once (its output, its exit status, its close all there before
+	// the answer to the "exec" that started it has been passed back) would
+	// otherwise leave the client's request without its answer — the client
+	// then sees the channel end, not the command's exit status.
+	var answering sync.Mutex
 	forwardReqs := func(in <-chan *ssh.Request, to ssh.Channel, dir audit.Dir, onStart func()) {
 		for r := range in {
-			if err := ch.Request(dir, r.Type, r.WantReply, r.Payload); err != nil {
-				if dir == audit.ClientToBackend {
-					_ = clientErr.write([]byte(err.Error() + "\n"))
+			func() {
+				if dir == l2r {
+					answering.Lock()
+					defer answering.Unlock()
 				}
-				if r.WantReply {
-					_ = r.Reply(false, nil)
+				if err := ch.Request(dir, r.Type, r.WantReply, r.Payload); err != nil {
+					if dir == audit.ClientToBackend {
+						_ = clientErr.write([]byte(err.Error() + "\n"))
+					}
+					if r.WantReply {
+						_ = r.Reply(false, nil)
+					}
+					return
 				}
-				continue
-			}
-			ok, _ := to.SendRequest(r.Type, r.WantReply, r.Payload)
-			ch.RequestResult(dir, r.Type, ok)
-			_ = r.Reply(ok, nil)
-			switch r.Type {
-			case "shell", "exec", "subsystem":
-				if onStart != nil {
-					onStart()
+				ok, _ := to.SendRequest(r.Type, r.WantReply, r.Payload)
+				ch.RequestResult(dir, r.Type, ok)
+				_ = r.Reply(ok, nil)
+				switch r.Type {
+				case "shell", "exec", "subsystem":
+					if onStart != nil {
+						onStart()
+					}
 				}
-			}
+			}()
 		}
 	}
 
@@ -309,7 +322,9 @@ func proxyChannel(local ssh.NewChannel, remote ssh.Conn, stats *ProxyStats, hook
 		forwardReqs(rreqs, lch, r2l, nil)
 		<-stdup
 		<-stderrDone
+		answering.Lock() // a request of the local side being answered is answered first
 		_ = lch.Close()
+		answering.Unlock()
 	}()
 
 	// pump reads src, lets the hooks filter each chunk, forwards Pass to
