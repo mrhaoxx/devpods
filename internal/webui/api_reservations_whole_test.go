@@ -46,8 +46,13 @@ func TestReservationsWholeUnlessAllowed(t *testing.T) {
 	if code != http.StatusCreated {
 		t.Fatalf("a whole one: %d %+v", code, a)
 	}
-	if code, v := reserveWith(t, s, bob, node, slot.Add(30*time.Minute), slot.Add(2*time.Hour), nil); code != http.StatusConflict {
-		t.Fatalf("one over it: %d %+v", code, v)
+	// (another whole one over it is made: reservations may overlap)
+	code, over := reserveWith(t, s, bob, node, slot.Add(30*time.Minute), slot.Add(2*time.Hour), nil)
+	if code != http.StatusCreated {
+		t.Fatalf("one over it: %d %+v", code, over)
+	}
+	if rec := doJSON(t, s.HandleDeleteReservationForTest(), "DELETE", "/api/reservations/"+over.ID, map[string]string{"id": over.ID}, bob, ""); rec.Code != http.StatusNoContent {
+		t.Fatalf("given up again: %d %s", rec.Code, rec.Body)
 	}
 	// allowed: a part of the machine, beside another part
 	s.Reservations.Partial = true

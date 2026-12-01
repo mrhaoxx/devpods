@@ -35,6 +35,8 @@ import (
 	devpodv1alpha1 "github.com/mrhaoxx/devpod/api/v1alpha1"
 	"github.com/mrhaoxx/devpod/internal/agent"
 	"github.com/mrhaoxx/devpod/internal/gpures"
+	"github.com/mrhaoxx/devpod/internal/jobpeer"
+	"github.com/mrhaoxx/devpod/internal/jobpeer/peers"
 	"github.com/mrhaoxx/devpod/internal/tunnel"
 )
 
@@ -134,7 +136,9 @@ func main() {
 	var telemetry *agent.TelemetryLink
 	if telemetryListen != "" {
 		telemetry = agent.NewTelemetryLink()
-		ts := &http.Server{Addr: telemetryListen, Handler: telemetry.Forward(), ReadHeaderTimeout: 10 * time.Second}
+		// (where a rank's peer is, the agent says itself: it holds the
+		// cluster's DevPods — nothing of that goes to the console)
+		ts := &http.Server{Addr: telemetryListen, Handler: jobpeer.Local(peers.Handler(devpods, devpodNamespace), telemetry.Forward()), ReadHeaderTimeout: 10 * time.Second}
 		go func() {
 			slog.Info("telemetry_over_link", "listen", telemetryListen)
 			if err := ts.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {

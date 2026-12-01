@@ -129,8 +129,10 @@ func containerEnvForSetEnv(environ []string) []string {
 		if skipEnvExact[k] {
 			continue
 		}
+		// (what a job's rank is told of its job stays: dp in a session
+		// there finds its job and its peers by it)
 		if strings.HasPrefix(k, "SUPERVISOR_") ||
-			strings.HasPrefix(k, "DEVPOD_") ||
+			(strings.HasPrefix(k, "DEVPOD_") && !strings.HasPrefix(k, "DEVPOD_JOB") && k != "DEVPOD_PREFIX") ||
 			strings.HasPrefix(k, "KUBERNETES_") {
 			continue
 		}
@@ -293,6 +295,8 @@ func defaultPasswdWriter(data []byte) error {
 // from /etc/profile.d means our fallback tools are reachable on `ssh`
 // interactive sessions on any distro that sources /etc/profile.d.
 const profileShContent = `# DevPod supervisor: re-add bundle to PATH after /etc/profile resets it.
+# (Nothing where the bundle is not: an image made of a DevPod, run elsewhere.)
+[ -d /opt/devpod/bin ] || return 0
 case ":${PATH}:" in
     *:/opt/devpod/bin:*) ;;
     *) export PATH="${PATH}:/opt/devpod/bin" ;;
@@ -307,6 +311,8 @@ esac
 // profileFishContent is the same for fish. fish does NOT source
 // /etc/profile; it has its own conf.d.
 const profileFishContent = `# DevPod supervisor: ensure bundle is on PATH for fish login shells.
+# (Nothing where the bundle is not: an image made of a DevPod, run elsewhere.)
+test -d /opt/devpod/bin; or exit 0
 if not contains /opt/devpod/bin $PATH
     set -gx PATH $PATH /opt/devpod/bin
 end
@@ -429,4 +435,31 @@ func installProfileScripts(
 		firstErr = err
 	}
 	return firstErr
+}
+
+// runtimeDir: dir when it is a directory this process may write in — the
+// one the controller mounts for what the supervisor writes while it runs
+// (render.RunDir), so that none of it is left in the container's own
+// filesystem; "" where there is none (a DevPod made before that mount).
+func runtimeDir(dir string) string {
+	st, err := os.Stat(dir)
+	if err != nil || !st.IsDir() {
+		return ""
+	}
+	f, err := os.CreateTemp(dir, ".w")
+	if err != nil {
+		return ""
+	}
+	_ = f.Close()
+	_ = os.Remove(f.Name())
+	return dir
+}
+
+// supervisorLogPath: where a job rank's sshd and supervisor write (its
+// output is its command's alone) — in the runtime directory, or /tmp.
+func supervisorLogPath(run string) string {
+	if run == "" {
+		return jobLogPath
+	}
+	return filepath.Join(run, "supervisor.log")
 }

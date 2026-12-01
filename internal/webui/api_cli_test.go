@@ -143,6 +143,19 @@ func TestTokenCLIKeepalive(t *testing.T) {
 	restore := webui.SetCLIKeepaliveForTest(50 * time.Millisecond)
 	t.Cleanup(restore)
 	tok := apiCall(t, srv, "POST", "/api/me/tokens", p.as("tk2-alice"), `{"name":"ka","scopes":["jobs:write","jobs:read"]}`, http.StatusCreated)["token"].(string)
+	// the token is known to the console once its caches have it (a moment
+	// after it is made): the stream is asked for then — before, the answer
+	// is a refusal, which carries no stream's headers
+	waitFor(t, func() bool {
+		req, _ := http.NewRequest(http.MethodGet, srv.URL+"/api/me", nil)
+		req.Header.Set("Authorization", "Bearer "+tok)
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			return false
+		}
+		_ = resp.Body.Close()
+		return resp.StatusCode == http.StatusOK
+	})
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	defer cancel()
 	body, _ := json.Marshal(map[string]any{"argv": []string{"job", "submit", "--from-devpod", "tk2-alice-dev1", "--gpus", "8", "--", "sleep", "100"}})
@@ -154,7 +167,8 @@ func TestTokenCLIKeepalive(t *testing.T) {
 	}
 	defer resp.Body.Close()
 	if resp.Header.Get("X-Accel-Buffering") != "no" {
-		t.Fatalf("X-Accel-Buffering %q", resp.Header.Get("X-Accel-Buffering"))
+		raw, _ := io.ReadAll(io.LimitReader(resp.Body, 512))
+		t.Fatalf("X-Accel-Buffering %q (status %d: %s)", resp.Header.Get("X-Accel-Buffering"), resp.StatusCode, raw)
 	}
 	blank := 0
 	sc := bufio.NewScanner(resp.Body)

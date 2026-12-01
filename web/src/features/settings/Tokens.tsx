@@ -145,7 +145,7 @@ function CreateForm({ scopes, onDone }: { scopes: TokenScope[]; onDone: (token: 
   );
 }
 
-const fmtDay = (iso: string) => new Date(iso).toLocaleDateString();
+const fmtDay = (iso: string) => new Date(iso).toLocaleString();
 
 export function Tokens() {
   const qc = useQueryClient();

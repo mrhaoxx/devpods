@@ -41,24 +41,25 @@ export function periodError(start: number, end: number, r: ReservationRules, now
   return null;
 }
 
-/** fmtSpan: 5_400_000 → "1 小时 30 分钟". */
+/** fmtSpan: a length of time in words, to the second — 5_400_000 → "1 小时 30 分钟", 61_000 → "1 分钟 1 秒". */
 export function fmtSpan(ms: number): string {
-  const m = Math.round(ms / 60_000);
-  const d = Math.floor(m / 1440);
-  const h = Math.floor((m % 1440) / 60);
-  const min = m % 60;
-  return [d && `${d} 天`, h && `${h} 小时`, min && `${min} 分钟`].filter(Boolean).join(" ") || "0 分钟";
+  const total = Math.max(0, Math.floor(ms / 1000));
+  const d = Math.floor(total / 86400);
+  const h = Math.floor((total % 86400) / 3600);
+  const min = Math.floor((total % 3600) / 60);
+  const s = total % 60;
+  return [d && `${d} 天`, h && `${h} 小时`, min && `${min} 分钟`, s && `${s} 秒`].filter(Boolean).join(" ") || "0 秒";
 }
 
 const two = (n: number) => String(n).padStart(2, "0");
 const parts = (t: number) => {
   const d = new Date(t + TZ_OFFSET_MS);
-  return { y: d.getUTCFullYear(), mo: d.getUTCMonth() + 1, d: d.getUTCDate(), h: d.getUTCHours(), mi: d.getUTCMinutes(), wd: d.getUTCDay() };
+  return { y: d.getUTCFullYear(), mo: d.getUTCMonth() + 1, d: d.getUTCDate(), h: d.getUTCHours(), mi: d.getUTCMinutes(), s: d.getUTCSeconds(), wd: d.getUTCDay() };
 };
-/** fmtTime: "11-12 10:30" in Shanghai time. */
+/** fmtTime: "11-12 10:30:00" in Shanghai time — to the second. */
 export function fmtTime(t: number | string): string {
   const p = parts(typeof t === "string" ? Date.parse(t) : t);
-  return `${two(p.mo)}-${two(p.d)} ${two(p.h)}:${two(p.mi)}`;
+  return `${two(p.mo)}-${two(p.d)} ${two(p.h)}:${two(p.mi)}:${two(p.s)}`;
 }
 export const fmtClock = (t: number | string) => fmtTime(t).slice(6);
 export function fmtDay(t: number): string {

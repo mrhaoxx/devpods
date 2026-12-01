@@ -74,6 +74,12 @@ ID=$(curl -s -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/jso
 curl -N -H "Authorization: Bearer $TOKEN" $DEVPOD/api/snapshots/$ID/progress
 ```
 
+### What is in the image
+
+A snapshot is the container's own filesystem. What is mounted into a DevPod is not in it: the shared home, the supervisor's programs (`/opt/devpod`), its keys and tokens (`/etc/devpod`), and what it writes while the DevPod runs (`/run/devpod`: its log, the session audit's files). What the platform leaves behind is a few empty directories where those were mounted, and the shell profile scripts in `/etc` (`/etc/profile.d/devpod*`, `/etc/fish/conf.d/devpod.fish`, a line in `/etc/zprofile`), which do nothing where `/opt/devpod` is not.
+
+The image's command is the base image's (entrypoint, command, working directory), so it starts anywhere as the base image does. On nodes that run Docker the image's environment and labels are the container's — the job's and Kubernetes' variables among them — which a commit there cannot take back; on containerd nodes they are the base image's.
+
 ## Common calls
 
 ```sh
@@ -109,10 +115,36 @@ cluster refuses a change, the message says why: `update rejected: <reason>`) wit
 matching HTTP status (`401` bad or expired token, `403` scope or permission,
 `404` not found or not yours, `409` conflict / quota).
 
+## Running a command in a DevPod
+
+`POST /api/devpods/{name}/exec` (scope `shell`) runs a command in a running DevPod through the SSH gateway, for whoever may open a terminal there:
+
+```sh
+curl -N -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' \
+  -d '{"argv": ["sh", "-c", "nvidia-smi && echo ok"]}' \
+  https://devpod.example.com/api/devpods/alice-dev/exec
+{"o":"…"}
+{"e":"…"}
+{"x":0}
+```
+
+- Body: `argv` (one word is a script; several are a command and its arguments), `detach` (start it and return: its output joins the DevPod's own, its exit code is not kept), `stdin` (its input, whole, base64).
+- The answer is newline-delimited JSON frames: `o` output, `e` error output, and last `x`, the command's exit code (255: it could not be asked; 130: the caller went away). Output is byte for byte what was written: text as a string, and bytes that are not text as base64 in `ob` / `eb` instead. Empty lines keep the connection alive. An answer that ends with no `x` was cut.
+- When the request is dropped the command is sent SIGTERM (what it does with it is its own).
+- Refused before any frame: `404` (not yours to enter), `403 FORBIDDEN` (an admin who is no collaborator), `409 NOT_RUNNING`, `429 TOO_MANY_EXECS` (16 at once per person), `503 EXEC_DISABLED` (the console has no web terminal key).
+- `POST /api/jobs/{id}/exec?rank=N` is the same in a replica of a job.
+
+A job's own replicas do not use this: they reach each other straight, inside the cluster (see `docs/cli.md`).
+
+## A DevPod without the shared home
+
+Where a cluster mounts each owner's shared home into their DevPods, `spec.home: none` declines it: no home mount, and `HOME` is the image's own. What the DevPod writes is then its container's — a snapshot keeps it — and it sees none of its owner's files. `spec.persistence` (a volume of its own) is unaffected. It needs a controller that knows the field; an older one mounts the home all the same.
+
 ## Nodes and reservations
 
 `GET /api/nodes` (scope `devpods:read`) lists the nodes a DevPod can be pinned
-to: capacity, whether the node is open for reservation, who holds it now
+to: its `labels` (what a DevPod's or a job's `nodeSelector` and node
+affinity are matched against), capacity, whether the node is open for reservation, who holds it now
 (`held`), the next reservation by someone else (`next`) and whether your own
 DevPods may go there (`selectable`). Pin with `"node"` on create or
 `PATCH /api/devpods/{name} {"node": "<name>"}` (`""` unpins). A node someone
@@ -133,6 +165,81 @@ curl -X DELETE … $DEVPOD/api/reservations/<id>
 Times are RFC 3339 and must fall on the granularity from
 `GET /api/reservations/rules`. A period that overlaps someone else's answers
 `409 RESERVATION_CONFLICT` with the winner in `detail`.
+
+## Reservations may overlap
+
+A reservation is leave to use a machine up to its share for a time — not a promise of the share. Reservations of one machine may overlap past what it has: two people may each reserve the whole of it for the same hours, and none is refused for the room others hold (one reservation alone still asks no more than the machine has). Those that do not fit beside the others carry `overbooked: true` in `GET /api/reservations`.
+
+- Among the holders of overlapping reservations the cards go to who starts first. A DevPod pinned to the machine starts at once inside its owner's reservation when what it asks is there to take; when another has it, it waits in the queue and starts when it is let go. No holder is hibernated for another holder.
+- Whoever holds no reservation there is still told and hibernated after the notice, as before, when reservations in force need the room.
+
+## An admin's pinned DevPod
+
+An admin's own DevPod **pinned** to a machine starts at once — not through the queue — whatever is reserved there, and no reservation clears it. Not pinned, it waits in line as anyone's.
+
+## Access rules: read-only
+
+An access rule's effect (`GET`/`PUT /api/admin/access`) is a deny
+(`{"allow": false}`), an allow with what comes with it, or
+`{"allow": true, "readOnly": true}`: those the rule holds for **see** the
+machine — in `GET /api/nodes` (with `"access": "view"`, not selectable), in
+`GET /api/cluster` (with its holders, and `"readOnly": true`), its
+reservations in `GET /api/reservations` — and may not **use** it: pinning a
+DevPod there, starting one there, or reserving it answers `403 READ_ONLY`;
+the queue places nothing of theirs there; its cards are not counted free
+to them (`GET /api/jobs/free`). The privileges,
+host paths and `needsReservation` beside `readOnly` are ignored.
+
+## The socket
+
+`GET /api/ws` is a WebSocket: one connection on which a client subscribes
+to **topics**. A topic is a GET of this API that the console answers again
+whenever its answer changes — the same JSON, whole, each time — so a page
+(or a script) is told of a change without asking.
+
+A topic is its request, made by the console as you: it needs the scope its
+request needs, shows what its request would show you and nothing more, and
+ends with the error its request would give (not found, forbidden, your
+session over).
+
+Messages are JSON text frames.
+
+From the client:
+
+    {"op":"sub","id":"1","topic":"job","params":{"id":"k3f9a"}}
+    {"op":"unsub","id":"1"}
+    {"op":"ping"}
+
+`id` is yours to choose; a `sub` with an id in use takes the place of the
+one before. A connection holds at most 32 subscriptions.
+
+From the console:
+
+    {"op":"hello","now":"2026-12-01T08:00:00Z"}      first: its clock
+    {"id":"1","data":{…}}                             a topic's answer, at once and again when it differs
+    {"id":"1","error":{"status":404,"code":"NOT_FOUND","message":"…"}}   the subscription is over
+    {"id":"2","event":"line.0","text":"step 10"}     a stream topic's event
+    {"id":"2","behind":true}                         events were dropped for you: read from the tail again
+    {"op":"pong"}
+
+| Topic | Params | Is the answer of | At most every |
+|---|---|---|---|
+| `jobs` | `mine`, `states[]`, `q`, `owner`, `cluster`, `partition` | `GET /api/jobs?…&limit=50` (the first page) | 0.3 s |
+| `job` | `id` | `GET /api/jobs/{id}` | 0.3 s |
+| `job.wait` | `id` | `GET /api/jobs/{id}/wait` | 0.3 s |
+| `job.output` | `id`, `ranks` (`"all"` or a rank), `tailLines` | `GET /api/jobs/{id}/logs?rank=…&follow=1&cr=1`, its events passed on (`line`, `cr`, `nl`, `part`; of all ranks `line.<rank>` …); ends `ENDED` when the stream does, `NOT_LIVE` for a job that has ended | — |
+| `cluster` | — | `GET /api/cluster` | 1 s |
+| `reservations` | `from`, `to` (RFC 3339) | `GET /api/reservations?from=&to=` | 1 s |
+| `reservations.mine` | — | `GET /api/reservations/next` | 1 s |
+
+Every answer is worked out again at least every 10 s, whether or not a
+change was heard. A reader that does not read gets the latest answer when
+it does, not a queue of old ones. A socket lost is opened again by the
+client, which subscribes anew: first answers bring it up to date.
+
+`GET /api/reservations/next` is your own: `current` (the reservation you
+are in, with `atEnd`: your DevPods its end hibernates) and `next` (with
+`clears`: what its start will clear, and when).
 
 ## Saved configs
 

@@ -6,6 +6,7 @@ package webui_test
 
 import (
 	"context"
+	"fmt"
 	"net/http"
 	"slices"
 	"testing"
@@ -89,6 +90,32 @@ func TestClearingNoticeThenHibernate(t *testing.T) {
 			t.Fatal("the reservation does not say whom it cleared")
 		}
 		time.Sleep(100 * time.Millisecond)
+	}
+}
+
+// An admin's DevPod is not cleared for a reservation: it was put there by
+// one the reservations do not hold; whoever else is in the way is.
+func TestClearingLeavesAdmins(t *testing.T) {
+	p, clock := clearRig(t, "ca")
+	p.s.Admins = map[string]bool{"ca-root": true}
+	root := forge(p.sm, "ca-root", true)
+	rec := doJSON(t, p.s.HandleCreateDevPodForTest(), "POST", "/api/devpods", nil, root, fmt.Sprintf(`{"name":"g2","image":"ubuntu:24.04","cpu":"2","memory":"4Gi","gpu":"2","node":%q}`, p.n1))
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("the admin's: %d %s", rec.Code, rec.Body)
+	}
+	waitDevPod(t, "ca-root-g2")
+	p.createGPU("ca-bob", "g2", 2, p.n1, http.StatusCreated)
+	code, r := reserveAs(t, p.s, p.as("ca-alice"), p.n1, p.slot, p.slot.Add(time.Hour)) // the whole machine, in force
+	if code != http.StatusCreated {
+		t.Fatalf("reserve: %d %+v", code, r)
+	}
+	p.s.EnforceReservations(context.Background())
+	devPodWhen(t, p, "ca-bob-g2", "marked", marked(clock.Add(30*time.Minute), r.ID))
+	*clock = clock.Add(31 * time.Minute)
+	p.s.EnforceReservations(context.Background())
+	devPodWhen(t, p, "ca-bob-g2", "hibernated", func(dp *devpodv1alpha1.DevPod) bool { return !dp.Spec.Running })
+	if dp := p.get("ca-root-g2"); !unmarked(&dp) {
+		t.Fatalf("the admin's DevPod: running %v, annotations %v — want it left alone", dp.Spec.Running, dp.Annotations)
 	}
 }
 

@@ -33,6 +33,17 @@ func (s *Server) originGuard(next http.Handler) http.Handler {
 
 // Routes assembles the full webui handler.
 func (s *Server) Routes() http.Handler {
+	inner := s.routes()
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		// only the console itself marks a request as a topic's (api_ws.go)
+		r.Header.Del(topicHeader)
+		inner.ServeHTTP(w, r)
+	})
+}
+
+// routes: the handler behind Routes, which a topic's own request is
+// given to directly.
+func (s *Server) routes() http.Handler {
 	mux := http.NewServeMux()
 
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, _ *http.Request) {
@@ -125,6 +136,7 @@ func (s *Server) Routes() http.Handler {
 	mux.HandleFunc("POST /api/configs:launch", s.handleLaunchYAML)
 	mux.HandleFunc("GET /api/reservations", s.handleListReservations)
 	mux.HandleFunc("GET /api/reservations/rules", s.handleReservationRules)
+	mux.HandleFunc("GET /api/reservations/next", s.handleNextReservations)
 	mux.HandleFunc("POST /api/reservations", s.handleCreateReservation)
 	mux.HandleFunc("PATCH /api/reservations/{id}", s.handlePatchReservation)
 	mux.HandleFunc("DELETE /api/reservations/{id}", s.handleDeleteReservation)
@@ -133,6 +145,7 @@ func (s *Server) Routes() http.Handler {
 	mux.HandleFunc("GET /api/jobs/limits", s.handleJobLimits)
 	mux.HandleFunc("GET /api/jobs/free", s.handleJobsFree)
 	mux.HandleFunc("GET /api/cluster", s.handleCluster)
+	mux.HandleFunc("GET /api/ws", s.handleWS)
 	mux.HandleFunc("GET /api/jobs/{id}", s.handleGetJob)
 	mux.HandleFunc("GET /api/jobs/{id}/history", s.handleJobHistory)
 	mux.HandleFunc("DELETE /api/jobs/{id}", s.handleCancelJob)
@@ -144,6 +157,8 @@ func (s *Server) Routes() http.Handler {
 	mux.HandleFunc("GET /api/jobs/{id}/peers", s.handleJobPeers)
 	mux.HandleFunc("GET /api/jobs/{id}/wait", s.handleJobWait)
 	mux.HandleFunc("POST /api/jobs/{id}/peers/{role}/{index}/{action}", s.handleJobPeerAction)
+	mux.HandleFunc("POST /api/jobs/{id}/exec", s.handleJobExec)
+	mux.HandleFunc("POST /api/devpods/{name}/exec", s.handleDevPodExec)
 	mux.HandleFunc("GET /api/admin/job-priority-rules", s.handleGetPriorityRules)
 	mux.HandleFunc("PUT /api/admin/job-priority-rules", s.handlePutPriorityRules)
 	mux.HandleFunc("PUT /api/admin/nodes/{name}/reservable", s.handleSetReservable)

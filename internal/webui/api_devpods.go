@@ -37,6 +37,7 @@ import (
 	"github.com/mrhaoxx/devpod/internal/gatewaycli"
 	"github.com/mrhaoxx/devpod/internal/gpures"
 	"github.com/mrhaoxx/devpod/internal/webui/clusters"
+	"github.com/mrhaoxx/devpod/internal/webui/ws"
 )
 
 // Server carries the webui backend's dependencies. Handlers run the
@@ -57,6 +58,23 @@ type Server struct {
 	// nudge: a round asked for soon (a start waits in line); made once
 	nudge     chan struct{}
 	nudgeOnce sync.Once
+	// changes: the signal that something the queue's pages read changed
+	// (changes.go); made on first use
+	changes     *changeBus
+	changesOnce sync.Once
+	// inner: the console's routes as a topic's own request reaches them
+	// (api_ws.go); built once
+	inner     http.Handler
+	innerOnce sync.Once
+	// topicSeen, in tests: told what each job list request says of being
+	// a topic's
+	topicSeen func(string)
+	// jobStoreMemos: what the audit store said of the ended jobs, kept a
+	// few seconds for the jobs topic (api_jobs_list.go)
+	jobStoreMemos     sync.Map
+	jobStoreMemoSwept atomic.Int64
+	// wsOptions, in tests: may change what a socket is served with
+	wsOptions func(*ws.Options)
 
 	Client client.Client // cached manager client
 	Reader client.Reader // uncached APIReader: events, live Pod readback
@@ -179,6 +197,13 @@ type Server struct {
 	// Webshell bridges browser terminals to the SSH gateway; nil turns
 	// the web terminal off.
 	Webshell *Webshell
+	// Exec runs a command in a DevPod through the gateway (api_exec.go);
+	// nil: the web terminal's way (Webshell), or none without it.
+	Exec ExecRunner
+	// ExecPerUser: such commands one person runs at once (0: 16).
+	ExecPerUser int
+	execMu      sync.Mutex
+	execs       map[string]int
 
 	// logins slows down the guessing of passwords (login_guard.go).
 	logins loginGuard

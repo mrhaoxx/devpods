@@ -14,13 +14,17 @@ describe("fmtBytes", () => {
 describe("fmtDuration", () => {
   it("shows the two largest units", () => {
     expect(fmtDuration(42_000)).toBe("42s");
-    expect(fmtDuration(7_920_000)).toBe("2h12m");
-    expect(fmtDuration(194_400_000)).toBe("2d6h");
+    expect(fmtDuration(7_920_000)).toBe("2h12m00s");
+    expect(fmtDuration(194_400_000)).toBe("2d06h00m00s");
+    // exactly, to the second, in a shape that does not change as it runs
+    expect(fmtDuration(7_924_000)).toBe("2h12m04s");
+    expect(fmtDuration(194_403_000)).toBe("2d06h00m03s");
+    expect(fmtDuration(59_999)).toBe("59s");
     expect(fmtDuration(-5)).toBe("0s");
   });
   it("fmtAge measures from an ISO timestamp", () => {
     const now = new Date("2026-11-09T12:00:00Z");
-    expect(fmtAge("2026-11-09T11:15:00Z", now)).toBe("45m");
+    expect(fmtAge("2026-11-09T11:15:00Z", now)).toBe("45m00s");
   });
 });
 

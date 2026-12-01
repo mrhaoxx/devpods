@@ -4,7 +4,7 @@ import { Route, Routes } from "react-router-dom";
 import { ReservationsPage } from "./ReservationsPage";
 import { renderWithProviders, stubFetch, stubMe } from "../../test/render";
 
-const now = "2026-11-12T02:10:00Z"; // 10:10 in Shanghai
+const now = "2026-11-12T02:10:00Z"; // 10:10:00 in Shanghai
 const rules = { granularitySeconds: 600, maxDurationSeconds: 0, maxAdvanceSeconds: 1209600, clearNoticeSeconds: 1800, timezone: "Asia/Shanghai", now };
 const node = (name: string, o: object = {}) => ({
   name, ready: true, cpu: { allocatable: 64, allocated: 8 }, mem: { allocatable: 1, allocated: 0 }, gpuModel: "A100", gpuTotal: 8, gpuUsed: 0,
@@ -45,8 +45,8 @@ describe("ReservationsPage", () => {
     expect(screen.getByRole("group", { name: "g207 的预约" })).toBeTruthy(); // no reservation needed there: reservable all the same
     expect(screen.queryByRole("group", { name: "g208 的预约" })).toBeNull(); // barred
     expect(screen.queryByRole("group", { name: "c101 的预约" })).toBeNull(); // not reservable
-    expect(await within(row).findByText(/bob · 12:00–14:00/)).toBeTruthy();
-    expect(within(row).getByText(/carol · 12:30–13:30/)).toBeTruthy();
+    expect(await within(row).findByText(/bob · 12:00:00–14:00:00/)).toBeTruthy();
+    expect(within(row).getByText(/carol · 12:30:00–13:30:00/)).toBeTruthy();
 
     fireEvent.click(screen.getByRole("button", { name: "预约节点" }));
     const dialog = within(screen.getByRole("dialog"));
@@ -56,9 +56,25 @@ describe("ReservationsPage", () => {
     // not on a ten-minute mark: rounded out, said, not refused
     fireEvent.change(input(dialog, "结束"), { target: { value: "2026-11-12T11:55" } }); // up to bob's (his holds the whole machine)
     expect(dialog.queryByRole("alert")).toBeNull();
-    expect(dialog.getByText(/实际预约：11\/12 四 10:10 – 11\/12 四 12:00/)).toBeTruthy();
+    expect(dialog.getByText(/实际预约：11\/12 四 10:10:00 – 11\/12 四 12:00:00/)).toBeTruthy();
     fireEvent.click(dialog.getByRole("button", { name: "预约" }));
     await waitFor(() => expect(calls.find((c) => c.method === "POST")?.body).toBe('{"node":"g206","start":"2026-11-12T02:10:00.000Z","end":"2026-11-12T04:00:00.000Z"}'));
+  });
+
+  it("a machine read-only to me is a row of the timeline — its reservations shown — and not one I can reserve", async () => {
+    at();
+    stubFetch({
+      "/api/reservations/rules": rules,
+      "/api/nodes": { items: [node("g206", { access: "view", selectable: false, reason: "read-only" }), node("g207")] },
+      "/api/reservations": { items: [block({ id: "b1", user: "bob", mine: false })] },
+    });
+    renderWithProviders(<ReservationsPage />, { me: me() });
+    const row = await screen.findByRole("group", { name: "g206 的预约" });
+    expect(within(row).getByRole("button", { name: /bob/ })).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "预约节点" }));
+    const dialog = within(await screen.findByRole("dialog"));
+    expect(dialog.queryByText("g206")).toBeNull();
+    expect(dialog.getAllByText(/g207/).length).toBeGreaterThan(0);
   });
 
   it("draws what a running queue job holds, until when at most; it opens the job", async () => {
@@ -79,7 +95,7 @@ describe("ReservationsPage", () => {
       { me: me() },
     );
     const row = await screen.findByRole("group", { name: "g206 的预约" });
-    const hold = await within(row).findByRole("button", { name: "队列 abc12 · bob · 至 21:00" });
+    const hold = await within(row).findByRole("button", { name: "队列 abc12 · bob · 至 21:00:00" });
     expect(hold.getAttribute("title")).toMatch(/不可抢占：预约要给它留出空间/);
     fireEvent.click(hold);
     expect(await screen.findByText("job page")).toBeTruthy();
@@ -110,13 +126,13 @@ describe("ReservationsPage", () => {
     }
     Object.defineProperty(document, "elementFromPoint", { value: elementFromPoint, configurable: true });
     try {
-      // 15 days from 11/12 00:00 Shanghai over 5000 px (3 days a 1000 px): 166.7 px ≈ 12:00, 194.4 px ≈ 13:59
+      // 15 days from 11/12 00:00:00 Shanghai over 5000 px (3 days a 1000 px): 166.7 px ≈ 12:00:00, 194.4 px ≈ 13:59:00
       // a press there starts no text selection
       expect(fireEvent.pointerDown(tracks[0], { clientX: 166.7, clientY: 10, pointerId: 1, cancelable: true })).toBe(false);
       fireEvent.pointerMove(tracks[0], { clientX: 194.4, clientY: 120, pointerId: 1 });
       // while dragging: no text is selected, and the time is said once, on the top row
       expect(tracks[0].closest("[data-row]")!.parentElement!.className).toMatch(/select-none/);
-      expect(screen.getAllByText(/12:00–14:00 ·/)).toHaveLength(1);
+      expect(screen.getAllByText(/12:00:00–14:00:00 ·/)).toHaveLength(1);
       fireEvent.pointerUp(tracks[0], { clientX: 194.4, clientY: 120, pointerId: 1 });
       const dialog = within(await screen.findByRole("dialog"));
       for (const n of ["g206", "g207", "g208"]) expect((dialog.getByLabelText(n) as HTMLInputElement).checked).toBe(true);
@@ -150,7 +166,7 @@ describe("ReservationsPage", () => {
     }
     Object.defineProperty(document, "elementFromPoint", { value: () => track, configurable: true });
     try {
-      // 15 days over 5000 px (3 days a 1000 px): 111.1 px ≈ 08:00, 125 px ≈ 09:00, 194.4 px ≈ 13:59; now is 10:1x
+      // 15 days over 5000 px (3 days a 1000 px): 111.1 px ≈ 08:00:00, 125 px ≈ 09:00:00, 194.4 px ≈ 13:59:00; now is 10:1x
       fireEvent.pointerDown(track, { clientX: 111.2, clientY: 10, pointerId: 1, cancelable: true });
       fireEvent.pointerMove(track, { clientX: 125.1, clientY: 10, pointerId: 1 });
       expect(screen.getByText(/不可预约/)).toBeTruthy();
@@ -159,7 +175,7 @@ describe("ReservationsPage", () => {
 
       fireEvent.pointerDown(track, { clientX: 125.1, clientY: 10, pointerId: 1, cancelable: true });
       fireEvent.pointerMove(track, { clientX: 194.4, clientY: 10, pointerId: 1 });
-      expect(screen.getByText(/10:10–14:00 ·/)).toBeTruthy();
+      expect(screen.getByText(/10:10:00–14:00:00 ·/)).toBeTruthy();
       expect(screen.queryByText(/不可预约/)).toBeNull();
       fireEvent.pointerUp(track, { clientX: 194.4, clientY: 10, pointerId: 1 });
       const dialog = within(await screen.findByRole("dialog"));
@@ -424,7 +440,7 @@ describe("ReservationsPage", () => {
       // a swipe: the browser scrolls; no selection, no form
       fireEvent.pointerDown(tracks[1], { clientX: 166.7, clientY: 60, pointerId: 2, pointerType: "touch" });
       fireEvent.pointerMove(tracks[1], { clientX: 400, clientY: 62, pointerId: 2, pointerType: "touch" });
-      expect(screen.queryAllByText(/12:00–/)).toHaveLength(0);
+      expect(screen.queryAllByText(/12:00:00–/)).toHaveLength(0);
       fireEvent.pointerUp(tracks[1], { clientX: 400, clientY: 62, pointerId: 2, pointerType: "touch" });
       expect(screen.queryByRole("dialog")).toBeNull();
       // a tap: the form, for g207, from the tapped slot
@@ -466,7 +482,7 @@ describe("ReservationsPage", () => {
     });
     renderWithProviders(<ReservationsPage />, { me: me() });
     await screen.findByRole("group", { name: "g206 的预约" });
-    // 11/12 00:00 Shanghai + 21 days (now 10:10 + 20 days reaches into the 21st)
+    // 11/12 00:00:00 Shanghai + 21 days (now 10:10:00 + 20 days reaches into the 21st)
     await waitFor(() =>
       expect(calls.some((c) => c.url.pathname === "/api/reservations" && !c.url.searchParams.get("mine") && c.url.searchParams.get("to") === "2026-12-02T16:00:00.000Z")).toBe(true),
     );
@@ -508,7 +524,7 @@ describe("ReservationsPage", () => {
     const c = track.querySelector('[data-band="cpu"] [data-res="b1"]') as HTMLElement;
     const band = track.querySelector('[data-band="gpu"]') as HTMLElement;
     expect(parseFloat(g.style.height)).toBeCloseTo(parseFloat(band.style.height) / 2, 1);
-    expect(within(row).getByText("GPU 4/8")).toBeTruthy(); // now (10:10) is in it
+    expect(within(row).getByText("GPU 4/8")).toBeTruthy(); // now (10:10:00) is in it
     expect(within(row).getByText("CPU 96/192")).toBeTruthy();
     fireEvent.mouseEnter(g);
     expect(g.dataset.hot).toBe("true");
@@ -594,7 +610,7 @@ describe("ReservationsPage", () => {
     expect(dialog.getByText(/✓ 这段时间 g206/)).toBeTruthy();
     expect(dialog.getByText(/✓ 这段时间 g207/)).toBeTruthy(); // 2 cards there take 16 cores: 24 are free
     fireEvent.click(within(dialog.getByRole("radiogroup", { name: "要多少" })).getByRole("radio", { name: "4 卡" }));
-    expect(dialog.getByText(/✗ g207 这段时间最多还能约 8 卡 · 24 核/)).toBeTruthy();
+    expect(dialog.getByText(/⚠ g207 这段时间已有预约，会与之重叠：谁先启动谁先用（不重叠最多还能约 8 卡 · 24 核）/)).toBeTruthy();
     fireEvent.click(within(dialog.getByRole("radiogroup", { name: "要多少" })).getByRole("radio", { name: "2 卡" }));
     fireEvent.click(dialog.getByRole("button", { name: "预约 2 台" }));
     await waitFor(() => expect(calls.filter((c) => c.method === "POST")).toHaveLength(2));
@@ -619,34 +635,37 @@ describe("ReservationsPage", () => {
     expect(amounts.getByRole("radio", { name: "整台" }).getAttribute("aria-checked")).toBe("true");
   });
 
-  it("with no room in that time it says so, and does not send", async () => {
+  it("over a time already reserved it says the reservations will overlap, and may be sent all the same", async () => {
     at();
-    stubFetch({
+    const calls = stubFetch({
       "/api/reservations/rules": rules,
       "/api/nodes": { items: [node("g206")] },
       "/api/reservations": { items: [block({ id: "w", user: "bob", mine: false, start: "2026-11-12T02:00:00Z", end: "2026-11-12T04:00:00Z" })] },
+      "POST /api/reservations": { id: "n", node: "g206", user: "alice", start: "2026-11-12T02:10:00Z", end: "2026-11-12T03:00:00Z", phase: "Active", mine: true, overbooked: true },
     });
     renderWithProviders(<ReservationsPage />, { me: me() });
     fireEvent.click(await screen.findByRole("button", { name: "预约节点" }));
     const dialog = within(screen.getByRole("dialog"));
-    expect(dialog.getByText(/g206 这段时间已约满/)).toBeTruthy();
-    expect((dialog.getByRole("button", { name: "预约" }) as HTMLButtonElement).disabled).toBe(true);
+    // said, as a notice — not as a refusal
+    expect(dialog.getByText(/g206 这段时间已有预约，会与之重叠：谁先启动谁先用/)).toBeTruthy();
+    expect(dialog.queryByText(/已约满/)).toBeNull();
+    const send = dialog.getByRole("button", { name: "预约" }) as HTMLButtonElement;
+    expect(send.disabled).toBe(false);
+    fireEvent.click(send);
+    await waitFor(() => expect(calls.find((c) => c.method === "POST")?.body).toContain('"node":"g206"'));
   });
 
-  it("the console's refusal says what is free and from when; a start within the notice says others are told first", async () => {
+  it("a start within the notice says others are told first", async () => {
     at();
     stubFetch({
       "/api/reservations/rules": rules,
       "/api/nodes": { items: [node("g206")] },
       "/api/reservations": { items: [] },
-      "POST /api/reservations": new Response(JSON.stringify({ code: "NO_ROOM", message: "no room", detail: { free: { gpu: 2, cpu: 16 }, earliest: "2026-11-12T06:00:00Z" } }), { status: 409 }),
     });
     renderWithProviders(<ReservationsPage />, { me: me() });
     fireEvent.click(await screen.findByRole("button", { name: "预约节点" }));
     const dialog = within(screen.getByRole("dialog"));
-    expect(dialog.getByText(/最晚 10:40 前腾出/)).toBeTruthy(); // from now: the notice is 30 minutes
-    fireEvent.click(dialog.getByRole("button", { name: "预约" }));
-    expect(await dialog.findByText(/g206：这段时间最多还能约 2 卡 · 16 核；最早 11-12 14:00 起有空/)).toBeTruthy();
+    expect(dialog.getByText(/最晚 10:40:00 前腾出/)).toBeTruthy(); // from now: the notice is 30 minutes
   });
 
   it("an edit sends a new amount only when it changed", async () => {
@@ -669,7 +688,7 @@ describe("ReservationsPage", () => {
     await waitFor(() => expect(calls.find((c) => c.method === "PATCH")?.body).toBe('{"gpu":2,"cpu":48}'));
   });
 
-  it("one made before shares that overlaps another can still have its purpose changed or be shortened; not lengthened over the other", async () => {
+  it("one that overlaps another can have its purpose changed, be shortened, or be lengthened over the other (said, not refused)", async () => {
     at();
     const calls = stubFetch({
       "/api/reservations/rules": rules,
@@ -688,7 +707,8 @@ describe("ReservationsPage", () => {
     fireEvent.click(within(await screen.findByRole("menu")).getByRole("menuitem", { name: "修改" }));
     const dialog = within(screen.getByRole("dialog"));
     fireEvent.change(input(dialog, "结束"), { target: { value: "2026-11-12T11:30" } }); // past its end, over bob's
-    expect((dialog.getByRole("button", { name: "保存" }) as HTMLButtonElement).disabled).toBe(true);
+    expect((dialog.getByRole("button", { name: "保存" }) as HTMLButtonElement).disabled).toBe(false);
+    expect(dialog.getByText(/g206 这段时间已有预约，会与之重叠/)).toBeTruthy();
     fireEvent.change(input(dialog, "结束"), { target: { value: "2026-11-12T10:40" } }); // shorter
     fireEvent.change(dialog.getByLabelText("用途"), { target: { value: "新" } });
     const save = dialog.getByRole("button", { name: "保存" }) as HTMLButtonElement;

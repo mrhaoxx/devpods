@@ -71,11 +71,9 @@ type Env struct {
 // its name, the working directory there.
 type Origin struct {
 	Cluster, DevPod, Cwd string
-	// Job: the DevPod is a rank of this job — of its role Role (Master:
-	// the job's master role). Group: it was launched with others under a
-	// prefix (config launch --prefix).
-	Job, Role, Group string
-	Master           bool
+	// Job: the DevPod is a rank of this job. Group: it was launched with
+	// others under a prefix (config launch --prefix).
+	Job, Group string
 	// Env: the shell's environment dp sent (a submit's), which a job
 	// takes along unless --export NONE
 	Env map[string]string
@@ -98,14 +96,10 @@ type AttachTo struct {
 	Attempt int    `json:"attempt,omitempty"`
 }
 
-// OriginCommands are the commands dp may run from inside a DevPod: the
-// queue's, the reservations' and the harmless — not what touches the
-// owner's DevPods or keys (a DevPod's collaborators can call dp too).
-var OriginCommands = []string{"job", "jobs", "srun", "sbatch", "squeue", "scancel", "sinfo", "partitions", "reserve", "reservations", "help", "whoami", "peers", "wait"}
-
 type parsed struct {
 	cluster string // --cluster, taken by every command
 	pos     []string
+	posAt   []int // where each of pos stood in the command line
 	val     map[string]string
 	all     map[string][]string // every value of a flag given more than once
 	has     map[string]bool
@@ -127,7 +121,17 @@ type command struct {
 	bools   []string // flags that do not
 	// raw: the command reads its own arguments (Slurm's); no flags parsed
 	raw bool
-	run func(e *Env, a *parsed) int
+	// origin: dp may run it from inside a DevPod that is no job's rank —
+	// the queue's, the reservations' and the harmless: not what touches
+	// the owner's DevPods or keys (a DevPod's collaborators can call dp
+	// too).
+	origin bool
+	// rank: set, dp may run it from inside a job's rank, where it does
+	// only its own job's business (rank.go) — it says whether these
+	// arguments are that (errNotTheJobs when not) and gives the arguments
+	// to run. Nil: not from a rank.
+	rank func(e *Env, a *parsed, args []string) ([]string, error)
+	run  func(e *Env, a *parsed) int
 }
 
 var commands []*command
@@ -135,7 +139,7 @@ var commands []*command
 func init() {
 	edit := []string{"image", "cpu", "memory", "gpu", "gpu-type", "shell"}
 	commands = []*command{
-		{name: "help", args: "[command]", short: "this list, or one command in full", run: nil},
+		{name: "help", origin: true, rank: anyArgs, args: "[command]", short: "this list, or one command in full", run: nil},
 		{group: "DevPods", name: "list", aliases: []string{"ls"}, args: "[--all] [--cluster C]", short: "list your DevPods (--all: everyone's, admin)", bools: []string{"all"}, run: runList},
 		{name: "show", aliases: []string{"status", "get"}, args: "<name>", short: "one DevPod in detail, with its Pod's state", run: runShow},
 		{name: "events", args: "<name>", short: "a DevPod's recent events (scheduling, pulls, restarts)", run: runEvents},
@@ -173,9 +177,10 @@ func init() {
 	commands = append(commands, jobCommands()...)
 	commands = append(commands, slurmCommands()...)
 	commands = append(commands, snapshotCommands()...)
+	commands = append(commands, execCommands()...)
 	commands = append(commands, configCommands()...)
 	commands = append(commands, peersCommands()...)
-	commands = append(commands, &command{group: "You", name: "whoami", short: "who you are, your quota and usage (per cluster)", run: runWhoami})
+	commands = append(commands, &command{group: "You", name: "whoami", origin: true, rank: anyArgs, short: "who you are, your quota and usage (per cluster)", run: runWhoami})
 	commands = append(commands, accountCommands()...)
 	commands = append(commands, registryCommands()...)
 	commands = append(commands, &command{group: "Admin", name: "users", short: "list users", admin: true, run: runUsers})
@@ -289,11 +294,13 @@ func parse(c *command, argv []string) (*parsed, error) {
 	for i := 0; i < len(argv); i++ {
 		w := argv[i]
 		if w == "--" {
-			a.pos = append(a.pos, argv[i+1:]...)
+			for j := i + 1; j < len(argv); j++ {
+				a.pos, a.posAt = append(a.pos, argv[j]), append(a.posAt, j)
+			}
 			break
 		}
 		if !strings.HasPrefix(w, "-") || w == "-" {
-			a.pos = append(a.pos, w)
+			a.pos, a.posAt = append(a.pos, w), append(a.posAt, i)
 			continue
 		}
 		name, inline, hasInline := strings.Cut(strings.TrimLeft(w, "-"), "=")
@@ -376,8 +383,30 @@ func Run(e *Env, argv []string) int {
 		}
 		return ExitOK
 	}
+	// <command> … -h: that command's help (before --: after it the words are another program's)
+	for _, w := range rest {
+		if w == "--" {
+			break
+		}
+		if w == "-h" || w == "--help" {
+			if !help(e.Out, name, e.Interactive, isAdmin(e)) {
+				fmt.Fprintf(e.Err, "error: no such command %q; try `help`\n", name)
+				return ExitUsage
+			}
+			return ExitOK
+		}
+	}
 	c := find(name)
-	if c != nil && e.Origin != nil && !slices.Contains(OriginCommands, c.name) {
+	// from inside a DevPod: what the command says of itself — a job's rank
+	// does only its own job's business, any other DevPod the queue's
+	if e.Origin != nil && e.Origin.Job != "" {
+		gated, err := rankGate(e, c, rest)
+		if err != nil {
+			fmt.Fprintf(e.Err, "error: %s\n", err)
+			return ExitAPI
+		}
+		rest = gated
+	} else if c != nil && e.Origin != nil && !c.origin {
 		fmt.Fprintf(e.Err, "error: %s is not available from inside a DevPod; use it over SSH\n", name)
 		return ExitUsage
 	}
@@ -387,10 +416,6 @@ func Run(e *Env, argv []string) int {
 	if c == nil {
 		fmt.Fprintf(e.Err, "error: no such command %q; try `help`\n", name)
 		return ExitUsage
-	}
-	if slices.Contains(rest, "--help") || slices.Contains(rest, "-h") {
-		help(e.Out, c.name, e.Interactive, true)
-		return ExitOK
 	}
 	var a *parsed
 	if c.raw {

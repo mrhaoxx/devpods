@@ -101,6 +101,7 @@ const (
 var apiRoutes = []apiRoute{
 	{"GET /api/me", scopeAny, "Who am I: user, admin, quota, usage, features"},
 	{"GET /api/openapi.json", scopeAny, "This API as OpenAPI 3"},
+	{"GET /api/ws", scopeAny, "The socket (a WebSocket): subscribe to topics, each a GET of this API answered again whenever its answer changes; a topic needs its request's scope"},
 
 	{"GET /api/devpods", "devpods:read", "List my DevPods (?scope=all: everyone's, admins)"},
 	{"GET /api/devpods/{name}", "devpods:read", "One DevPod with its Pod"},
@@ -117,7 +118,7 @@ var apiRoutes = []apiRoute{
 	{"POST /api/devpods/{name}/redeploy", "devpods:power", "Recreate the Pod"},
 	{"DELETE /api/devpods/{name}", "devpods:delete", "Delete a DevPod"},
 
-	{"GET /api/nodes", "devpods:read", "Nodes a DevPod can be pinned to, with capacity and reservation state"},
+	{"GET /api/nodes", "devpods:read", "Nodes a DevPod can be pinned to, with their labels, capacity and reservation state"},
 	{"POST /api/devpods/{name}/snapshots", "snapshots:write", "Save a running DevPod as an image: {name, tag?, pause?} or {image, pushAuth: {username, password}}"},
 	{"GET /api/snapshots", "snapshots:read", "My saved images (?scope=all: everyone's, admins; ?devpod=)"},
 	{"GET /api/snapshots/{id}", "snapshots:read", "One snapshot"},
@@ -127,6 +128,7 @@ var apiRoutes = []apiRoute{
 
 	{"GET /api/reservations", "reservations:read", "Node reservation timeline (?from=&to=&node=)"},
 	{"GET /api/reservations/rules", scopeAny, "Reservation rules: granularity, limits, timezone"},
+	{"GET /api/reservations/next", "reservations:read", "Your own: the reservation you are in now (atEnd: your DevPods its end hibernates) and your next (clears: what its start will clear, and when)"},
 	{"POST /api/reservations", "reservations:write", "Reserve a reservable node you may use: {node, start, end, user? (admins)}"},
 	{"PATCH /api/reservations/{id}", "reservations:write", "Move a reservation that has not started, or move the end of one that has: {start?, end?}"},
 	{"DELETE /api/reservations/{id}", "reservations:write", "Delete one that has not started, or end one now"},
@@ -153,6 +155,8 @@ var apiRoutes = []apiRoute{
 	{"GET /api/devpods/{name}/processes", "metrics:read", "Server-sent events: processes"},
 
 	{"GET /api/devpods/{name}/shell", "shell", "WebSocket terminal through the SSH gateway"},
+	{"POST /api/devpods/{name}/exec", "shell", "Run a command in a running DevPod, through the SSH gateway (who may open a terminal there may): {argv: [...], detach?, stdin? (base64)}; answers newline-delimited JSON frames {\"o\": …}, {\"e\": …}, {\"x\": <exit code>}. detach: started and left, its output the DevPod's own"},
+	{"POST /api/jobs/{id}/exec", "shell", "The same in a running replica of a job (?rank=N)"},
 	{"GET /api/devpods/{name}/http", "http:read", "The DevPod's port address and public ports"},
 	{"PUT /api/devpods/{name}/http", "http:write", "Set public ports {publicPorts} or draw a new address {reset}"},
 	{"POST /api/http/ticket", "http:connect", "Trade a login for access to a private port: {host, rd} → {url}"},

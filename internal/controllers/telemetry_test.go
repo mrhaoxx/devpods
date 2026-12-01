@@ -5,6 +5,7 @@
 package controllers_test
 
 import (
+	"bytes"
 	"encoding/json"
 	"testing"
 	"time"
@@ -18,6 +19,7 @@ import (
 
 	devpodv1alpha1 "github.com/mrhaoxx/devpod/api/v1alpha1"
 	"github.com/mrhaoxx/devpod/internal/controllers"
+	"github.com/mrhaoxx/devpod/internal/jobkey"
 	"github.com/mrhaoxx/devpod/internal/render"
 	"github.com/mrhaoxx/devpod/internal/telemetry/config"
 	"github.com/mrhaoxx/devpod/internal/telemetry/wire"
@@ -106,5 +108,70 @@ func TestDevPodReconciler_TelemetryOffLeavesSecret(t *testing.T) {
 	}
 	if _, ok := sec.Data["telemetry.json"]; ok {
 		t.Fatal("telemetry off: no telemetry.json key")
+	}
+}
+
+// A job's rank trusts its job's key beside the gateways', holds the
+// private half, and has the host key its job's key gives; a DevPod that
+// is no rank has none of it. The job's key comes from a seed of this
+// cluster's own (a Secret the controller makes once), not from a key
+// other clusters hold — and it is there without telemetry. A Secret
+// written before (without them) is brought up to date, its host key left
+// alone.
+func TestDevPodReconciler_RankTrustsItsJob(t *testing.T) {
+	setupSuiteWith(t, func(r *controllers.DevPodReconciler) { r.Telemetry = nil })
+	env := newTestEnv(t)
+	plain := telemetryDevPod(t, env, "jk", "jk-dev")
+	rank := &devpodv1alpha1.DevPod{
+		ObjectMeta: metav1.ObjectMeta{Name: "jk-k3f9a-0", Namespace: "devpods"},
+		Spec: devpodv1alpha1.DevPodSpec{Owner: "jk", Running: true, Job: &devpodv1alpha1.DevPodJob{Name: "k3f9a", Rank: 0},
+			Pod: &devpodv1alpha1.PodWorkloadSpec{Spec: corev1.PodSpec{Containers: []corev1.Container{{Name: "dev", Image: "x"}}}}},
+	}
+	if err := env.Client.Create(env.Ctx, rank); err != nil {
+		t.Fatal(err)
+	}
+	sec := waitSecret(t, env, rank.Name, func(s *corev1.Secret) bool { return len(s.Data[jobkey.SecretKey]) > 0 })
+	var seed corev1.Secret
+	if err := env.Client.Get(env.Ctx, types.NamespacedName{Name: jobkey.SeedSecret, Namespace: "devpods"}, &seed); err != nil || len(seed.Data["seed"]) != 32 {
+		t.Fatalf("the cluster's seed for job keys: %v, %d bytes", err, len(seed.Data["seed"]))
+	}
+	wantPriv, wantLine, _ := jobkey.Key(seed.Data["seed"], "k3f9a")
+	if !bytes.Equal(sec.Data[jobkey.SecretKey], wantPriv) {
+		t.Fatal("the rank's job-key is not its job's, from this cluster's seed")
+	}
+	if !bytes.HasSuffix(sec.Data["authorized_keys"], wantLine) {
+		t.Fatalf("authorized_keys %q does not end with the job's line", sec.Data["authorized_keys"])
+	}
+	hostPriv, hostPub, _ := jobkey.RankHostKey(wantPriv, rank.Name)
+	if !bytes.Equal(sec.Data["ssh_host_ed25519_key"], hostPriv) || !bytes.Equal(sec.Data["ssh_host_ed25519_key.pub"], hostPub) {
+		t.Fatal("the rank's host key is not the one its job's key gives")
+	}
+
+	other := waitSecret(t, env, plain.Name, func(s *corev1.Secret) bool { return len(s.Data["ssh_host_ed25519_key"]) > 0 })
+	if len(other.Data[jobkey.SecretKey]) > 0 || bytes.Contains(other.Data["authorized_keys"], []byte("devpod-job:")) {
+		t.Fatal("a DevPod that is no rank has a job's key")
+	}
+
+	// a Secret of before: brought up to date
+	if err := retry.RetryOnConflict(retry.DefaultRetry, func() error {
+		var cur corev1.Secret
+		if err := env.Client.Get(env.Ctx, client.ObjectKeyFromObject(sec), &cur); err != nil {
+			return err
+		}
+		delete(cur.Data, jobkey.SecretKey)
+		cur.Data["authorized_keys"] = []byte("")
+		return env.Client.Update(env.Ctx, &cur)
+	}); err != nil {
+		t.Fatal(err)
+	}
+	var live devpodv1alpha1.DevPod
+	_ = env.Client.Get(env.Ctx, client.ObjectKeyFromObject(rank), &live)
+	live.Annotations = map[string]string{"test/poke": "1"}
+	_ = env.Client.Update(env.Ctx, &live)
+	fixed := waitSecret(t, env, rank.Name, func(s *corev1.Secret) bool {
+		return bytes.Equal(s.Data[jobkey.SecretKey], wantPriv) && bytes.HasSuffix(s.Data["authorized_keys"], wantLine)
+	})
+	if !bytes.Equal(fixed.Data["ssh_host_ed25519_key"], hostPriv) {
+		t.Fatal("bringing the Secret up to date changed the host key")
 	}
 }

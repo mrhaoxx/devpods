@@ -8,6 +8,8 @@ import { useSearchParams } from "react-router-dom";
 import { ApiFailure, clusterState, listPartitions, type ClusterMachine } from "../../data/api";
 import { useClusterFilter } from "../../data/clusterFilter";
 import { useMe } from "../../data/queries";
+import { useTopic } from "../../data/ws/hooks";
+import { LiveMark } from "../../design/LiveMark";
 import { Badge } from "../../design/Badge";
 import { Chip } from "../../design/Chip";
 import { EmptyState } from "../../design/EmptyState";
@@ -43,7 +45,9 @@ export function ClusterPage() {
       { replace: true },
     );
   const top = useClusterFilter().filter; // the top bar's cluster
-  const state = useQuery({ queryKey: ["cluster-state"], queryFn: clusterState, refetchInterval: 10_000, placeholderData: keepPreviousData });
+  // the machines are the cluster topic's, pushed as they change; the socket away, asked for every 10 s
+  const { fed } = useTopic({ topic: "cluster", params: {}, queryKey: ["cluster-state"] });
+  const state = useQuery({ queryKey: ["cluster-state"], queryFn: clusterState, refetchInterval: fed ? false : 10_000, placeholderData: keepPreviousData });
   const partitions = useQuery({ queryKey: ["partitions"], queryFn: listPartitions, staleTime: 60_000 }).data?.items ?? [];
   // the tile whose timeline shows: pinned by a click, else hovered
   const [hover, setHover] = useState<string | null>(null);
@@ -86,9 +90,23 @@ export function ClusterPage() {
           我的
         </Chip>
         <span className="flex-1" />
+        <span role="group" aria-label="图例" className="flex flex-wrap items-center gap-x-3 text-[11px] text-muted">
+          {[
+            ["我的", "bg-run"],
+            ["别人的", "bg-[var(--owner-2)]"],
+            ["占用", "bg-idle"],
+            ["空", "bg-sunk"],
+          ].map(([word, tone]) => (
+            <span key={word} className="inline-flex items-center gap-1">
+              <i aria-hidden="true" className={`inline-block size-2.5 rounded-[2px] ${tone}`} />
+              {word}
+            </span>
+          ))}
+        </span>
         {parts.map((p) => (
           <Badge key={p.name}>{`分区 ${p.name} · 空 ${cardsIn(p.name) ? `${p.gpu} 卡` : `${cores(p.cpu)} 核`}`}</Badge>
         ))}
+        <LiveMark fed={fed} />
       </header>
       {state.isError && (
         <div className="border-b border-line px-3 py-1.5">

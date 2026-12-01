@@ -73,7 +73,10 @@ export function shortNames(names: string[]): string[] {
   return cut > 0 ? names.map((n) => n.slice(cut) || n) : names;
 }
 
-export const hasRoom = (m: ClusterMachine) => (m.gpuTotal > 0 ? m.gpu > 0 : m.cpu > 0);
+/** hasRoom: something of m is free to the viewer — none of a machine they may only see. */
+export const hasRoom = (m: ClusterMachine) => !m.readOnly && (m.gpuTotal > 0 ? m.gpu > 0 : m.cpu > 0);
+/** freeOf: what of m is free to the viewer (a machine read-only to them: nothing). */
+const freeOf = (m: ClusterMachine) => (m.readOnly ? { gpu: 0, cpu: 0 } : { gpu: m.gpu, cpu: m.cpu });
 export const holdsMine = (m: ClusterMachine) => m.holders.some((h) => h.mine);
 
 export type Group = { model: string; machines: ClusterMachine[]; gpu: number; cpu: number }; // model "": no cards
@@ -89,12 +92,12 @@ export function sectionsOf(items: ClusterState[], keep: (m: ClusterMachine) => b
       const model = m.gpuTotal > 0 ? m.model || "GPU" : "";
       const g = groups.get(model) ?? { model, machines: [], gpu: 0, cpu: 0 };
       g.machines.push(m);
-      g.gpu += m.gpu;
-      g.cpu += m.cpu;
+      g.gpu += freeOf(m).gpu;
+      g.cpu += freeOf(m).cpu;
       groups.set(model, g);
     }
     const ordered = [...groups.values()].sort((a, b) => (a.model === "" ? 1 : b.model === "" ? -1 : a.model.localeCompare(b.model)));
-    return { cluster: c.cluster, error: c.error, away: c.away, machines: ms.length, gpu: ms.reduce((n, m) => n + m.gpu, 0), cpu: ms.reduce((n, m) => n + m.cpu, 0), groups: ordered };
+    return { cluster: c.cluster, error: c.error, away: c.away, machines: ms.length, gpu: ms.reduce((n, m) => n + freeOf(m).gpu, 0), cpu: ms.reduce((n, m) => n + freeOf(m).cpu, 0), groups: ordered };
   });
 }
 
@@ -102,6 +105,6 @@ export function sectionsOf(items: ClusterState[], keep: (m: ClusterMachine) => b
 export function partitionFree(partitions: { name: string; clusters: string[] }[], items: ClusterState[]) {
   return partitions.map((p) => {
     const ms = items.filter((c) => c.cluster && p.clusters.includes(c.cluster)).flatMap((c) => c.machines);
-    return { name: p.name, gpu: ms.reduce((n, m) => n + m.gpu, 0), cpu: ms.reduce((n, m) => n + m.cpu, 0) };
+    return { name: p.name, gpu: ms.reduce((n, m) => n + freeOf(m).gpu, 0), cpu: ms.reduce((n, m) => n + freeOf(m).cpu, 0) };
   });
 }

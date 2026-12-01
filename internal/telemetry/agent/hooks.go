@@ -72,12 +72,7 @@ func (h *HookReader) Run(ctx context.Context, alive func(pid int) bool, out chan
 	if err == nil {
 		defer w.Close()
 	}
-	for _, d := range h.Dirs {
-		// World-writable + sticky like /tmp: shells of any user append
-		// their own files; the directory's existence switches hooks on.
-		if os.MkdirAll(d, 0o1777) == nil {
-			_ = os.Chmod(d, 0o1777)
-		}
+	for _, d := range makeHookDirs(h.Dirs) {
 		if w != nil {
 			_ = w.Add(d)
 		}
@@ -260,4 +255,21 @@ func (h *HookReader) toCommand(r hookRec) wire.Command {
 	sum := sha256.Sum256([]byte(fmt.Sprintf("%s/%s/%d", h.BootID, key, h.seq[key])))
 	return wire.Command{TS: start, EventID: hex.EncodeToString(sum[:]), ShellPid: r.pid, ShellStart: r.shellStart,
 		TTY: r.tty, Cwd: r.cwd, Cmd: r.cmd, End: end, Exit: r.exit}
+}
+
+// makeHookDirs makes the hook directory: the first of dirs that can be
+// had, and no other — the ones after it are to fall back to (the last is
+// in /tmp, the container's own filesystem: not left in every DevPod, and
+// in images made of them, when the one mounted for it is there). A
+// directory's existence switches the shells' hooks on; it is
+// world-writable and sticky like /tmp: shells of any user append their
+// own files.
+func makeHookDirs(dirs []string) []string {
+	for _, d := range dirs {
+		if os.MkdirAll(d, 0o1777) == nil {
+			_ = os.Chmod(d, 0o1777)
+			return []string{d}
+		}
+	}
+	return nil
 }

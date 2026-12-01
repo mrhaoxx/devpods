@@ -93,6 +93,44 @@ func (e *APIError) Error() string {
 	return fmt.Sprintf("%s (%s)", msg, e.Code)
 }
 
+// newRequest: a request to path as user, with who it is from and what it
+// is made on behalf of.
+func (a *API) newRequest(ctx context.Context, user, method, path string, body io.Reader) (*http.Request, error) {
+	req, err := http.NewRequestWithContext(ctx, method, a.BaseURL+path, body)
+	if err != nil {
+		return nil, err
+	}
+	a.authorize(req, user)
+	if a.DropAdmin {
+		req.Header.Set(DropAdminHeader, "1")
+	}
+	if a.Origin != "" {
+		req.Header.Set(OriginHeader, a.Origin)
+	}
+	return req, nil
+}
+
+// untimed: a.HTTP without its total time limit, for answers that stream.
+func (a *API) untimed() *http.Client {
+	hc := &http.Client{}
+	if a.HTTP != nil {
+		hc.Transport = a.HTTP.Transport
+	}
+	return hc
+}
+
+// apiError: a non-2xx answer (b: its body) as the API's error.
+func apiError(resp *http.Response, b []byte) *APIError {
+	e := &APIError{Status: resp.StatusCode, Body: b}
+	if json.Unmarshal(b, e) != nil || e.Message == "" {
+		e.Code, e.Message = "HTTP_"+fmt.Sprint(resp.StatusCode), strings.TrimSpace(string(b))
+		if e.Message == "" {
+			e.Message = resp.Status
+		}
+	}
+	return e
+}
+
 // Do sends one request as user and returns the response body; a non-2xx
 // answer comes back as *APIError.
 func (a *API) Do(ctx context.Context, user, method, path string, body any) ([]byte, error) {
@@ -104,16 +142,9 @@ func (a *API) Do(ctx context.Context, user, method, path string, body any) ([]by
 		}
 		rd = bytes.NewReader(b)
 	}
-	req, err := http.NewRequestWithContext(ctx, method, a.BaseURL+path, rd)
+	req, err := a.newRequest(ctx, user, method, path, rd)
 	if err != nil {
 		return nil, err
-	}
-	a.authorize(req, user)
-	if a.DropAdmin {
-		req.Header.Set(DropAdminHeader, "1")
-	}
-	if a.Origin != "" {
-		req.Header.Set(OriginHeader, a.Origin)
 	}
 	req.Header.Set("Accept", "application/json")
 	if body != nil {
@@ -136,14 +167,7 @@ func (a *API) Do(ctx context.Context, user, method, path string, body any) ([]by
 		return nil, &APIError{Status: resp.StatusCode, Code: "TOO_LARGE", Message: "the API response is too large for the CLI"}
 	}
 	if resp.StatusCode < 200 || resp.StatusCode > 299 {
-		e := &APIError{Status: resp.StatusCode, Body: b}
-		if json.Unmarshal(b, e) != nil || e.Message == "" {
-			e.Code, e.Message = "HTTP_"+fmt.Sprint(resp.StatusCode), strings.TrimSpace(string(b))
-			if e.Message == "" {
-				e.Message = resp.Status
-			}
-		}
-		return nil, e
+		return nil, apiError(resp, b)
 	}
 	return b, nil
 }
@@ -164,23 +188,12 @@ const maxEventLine = 1 << 20
 func (a *API) Stream(ctx context.Context, user, path string, idle time.Duration, fn func(data []byte) error) error {
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, a.BaseURL+path, nil)
+	req, err := a.newRequest(ctx, user, http.MethodGet, path, nil)
 	if err != nil {
 		return err
 	}
-	a.authorize(req, user)
-	if a.DropAdmin {
-		req.Header.Set(DropAdminHeader, "1")
-	}
-	if a.Origin != "" {
-		req.Header.Set(OriginHeader, a.Origin)
-	}
 	req.Header.Set("Accept", "text/event-stream")
-	hc := &http.Client{} // a.HTTP's total timeout would cut the stream
-	if a.HTTP != nil {
-		hc.Transport = a.HTTP.Transport
-	}
-	resp, err := hc.Do(req)
+	resp, err := a.untimed().Do(req) // a.HTTP's total timeout would cut the stream
 	if err != nil {
 		if ctx.Err() != nil {
 			return ctx.Err()
@@ -190,14 +203,7 @@ func (a *API) Stream(ctx context.Context, user, path string, idle time.Duration,
 	defer resp.Body.Close()
 	if resp.StatusCode < 200 || resp.StatusCode > 299 {
 		b, _ := io.ReadAll(io.LimitReader(resp.Body, 64<<10))
-		e := &APIError{Status: resp.StatusCode}
-		if json.Unmarshal(b, e) != nil || e.Message == "" {
-			e.Code, e.Message = "HTTP_"+fmt.Sprint(resp.StatusCode), strings.TrimSpace(string(b))
-			if e.Message == "" {
-				e.Message = resp.Status
-			}
-		}
-		return e
+		return apiError(resp, b)
 	}
 	type lineOrErr struct {
 		line []byte

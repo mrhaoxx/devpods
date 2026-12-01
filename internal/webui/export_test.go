@@ -6,6 +6,7 @@ package webui
 
 import (
 	"context"
+	"io"
 
 	"github.com/mrhaoxx/devpod/internal/audit/store"
 
@@ -21,6 +22,7 @@ import (
 	"github.com/mrhaoxx/devpod/internal/access"
 	"github.com/mrhaoxx/devpod/internal/agent"
 	"github.com/mrhaoxx/devpod/internal/render"
+	"github.com/mrhaoxx/devpod/internal/webui/ws"
 )
 
 // Handler accessors for the external test package. Test-only file.
@@ -270,4 +272,38 @@ func SetCLIKeepaliveForTest(d time.Duration) func() {
 	saved := cliKeepalive
 	cliKeepalive = d
 	return func() { cliKeepalive = saved }
+}
+
+// NotifyChangeForTest says something the queue's pages read changed, as
+// the caches' informers do.
+func (s *Server) NotifyChangeForTest() { s.bus().Notify() }
+
+// SeeTopicHeaderForTest: fn is told, of each job list request, what it
+// says of being a topic's.
+func (s *Server) SeeTopicHeaderForTest(fn func(string)) { s.topicSeen = fn }
+
+// SocketOptionsForTest: fn may change what each socket is served with.
+func (s *Server) SocketOptionsForTest(fn func(*ws.Options)) { s.wsOptions = fn }
+
+// SetStoreMemoForTest sets how long the audit store's answers are kept
+// for a topic; the returned function puts it back.
+func SetStoreMemoForTest(d time.Duration) func() {
+	was := storeMemoFor
+	storeMemoFor = d
+	return func() { storeMemoFor = was }
+}
+
+// RouteScopeForTest: the token scope route asks ("" for none listed).
+func RouteScopeForTest(route string) string {
+	for _, r := range apiRoutes {
+		if r.Pattern == route {
+			return r.Scope
+		}
+	}
+	return ""
+}
+
+// RunForTest: a command with no terminal through the gateway (Webshell.run).
+func (w *Webshell) RunForTest(ctx context.Context, user, devpod, line string, stdin io.Reader, out, errw io.Writer) (int, error) {
+	return w.run(ctx, user, devpod, "", nil, line, stdin, out, errw)
 }

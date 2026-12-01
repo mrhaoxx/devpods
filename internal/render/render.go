@@ -15,6 +15,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 	devpodv1alpha1 "github.com/mrhaoxx/devpod/api/v1alpha1"
+	"github.com/mrhaoxx/devpod/internal/telemetry/config"
 )
 
 // Label keys used across rendered objects.
@@ -36,7 +37,11 @@ const (
 	SupervisorBootstrapContainerName = "devpod-bootstrap"
 	VolumeSupervisorBin              = "devpod-bin"
 	VolumeSupervisorHost             = "devpod-host"
-	VolumeHome                       = "devpod-home"
+	// VolumeSupervisorRun: where the supervisor writes while a DevPod
+	// runs (RunDir) — a mount, so none of it is in the container's own
+	// filesystem, or in an image made of it.
+	VolumeSupervisorRun = "devpod-run"
+	VolumeHome          = "devpod-home"
 )
 
 // OwnerLabels returns labels every DevPod-owned object carries.
@@ -105,6 +110,9 @@ func BackendPort(dp *devpodv1alpha1.DevPod, cfg *devpodv1alpha1.GatewayConfig) i
 	_, _ = h.Write([]byte(dp.UID))
 	return 65000 + int32(h.Sum32()%500)
 }
+
+// RunDir is where VolumeSupervisorRun is mounted in the DevPod's container.
+const RunDir = config.RunDir
 
 // ObjectMeta produces the standard metav1.ObjectMeta the controller
 // stamps onto every rendered object. OwnerReferences are deliberately

@@ -23,6 +23,7 @@ import (
 	"k8s.io/apimachinery/pkg/types"
 
 	devpodv1alpha1 "github.com/mrhaoxx/devpod/api/v1alpha1"
+	"github.com/mrhaoxx/devpod/internal/execline"
 )
 
 // Webshell is the browser terminal (UI spec §5.12): the webui holds an
@@ -112,12 +113,12 @@ func webshellLogin(user, devpod, cluster string) string {
 	return login
 }
 
-// open connects to the gateway as user and starts a shell on a pty.
-// via, when not nil, is the way to the gateway that serves the DevPod's
-// cluster: a stream over the link its replica keeps to the console, which
-// proved who that replica is (no host key is pinned then). Without it,
-// the gateway at the configured address.
-func (w *Webshell) open(ctx context.Context, user, devpod, cluster string, via func(context.Context) (net.Conn, error), cols, rows int) (*ssh.Client, *ssh.Session, io.WriteCloser, io.Reader, io.Reader, error) {
+// connect reaches the gateway as user for devpod. via, when not nil, is
+// the way to the gateway that serves the DevPod's cluster: a stream over
+// the link its replica keeps to the console, which proved who that replica
+// is (no host key is pinned then). Without it, the gateway at the
+// configured address.
+func (w *Webshell) connect(ctx context.Context, user, devpod, cluster string, via func(context.Context) (net.Conn, error)) (*ssh.Client, error) {
 	hk := ssh.InsecureIgnoreHostKey() //nolint:gosec // in-cluster Service or an authenticated link; pinned when a host key is configured
 	if w.hostKey != nil && via == nil {
 		hk = ssh.FixedHostKey(w.hostKey)
@@ -129,7 +130,7 @@ func (w *Webshell) open(ctx context.Context, user, devpod, cluster string, via f
 	defer cancel()
 	conn, err := via(ctx)
 	if err != nil {
-		return nil, nil, nil, nil, nil, err
+		return nil, err
 	}
 	_ = conn.SetDeadline(time.Now().Add(webshellDialTimeout))
 	cc, chans, reqs, err := ssh.NewClientConn(conn, w.addr, &ssh.ClientConfig{
@@ -137,10 +138,61 @@ func (w *Webshell) open(ctx context.Context, user, devpod, cluster string, via f
 	})
 	if err != nil {
 		_ = conn.Close()
-		return nil, nil, nil, nil, nil, err
+		return nil, err
 	}
 	_ = conn.SetDeadline(time.Time{})
-	client := ssh.NewClient(cc, chans, reqs)
+	return ssh.NewClient(cc, chans, reqs), nil
+}
+
+// run asks line of devpod through the gateway as user, with no terminal
+// (execline.Run: the command's exit code; told to end when ctx ends).
+func (w *Webshell) run(ctx context.Context, user, devpod, cluster string, via func(context.Context) (net.Conn, error), line string, stdin io.Reader, out, errw io.Writer) (int, error) {
+	client, err := w.connect(ctx, user, devpod, cluster, via)
+	if err != nil {
+		return 0, err
+	}
+	return execline.Run(ctx, client, line, stdin, out, errw)
+}
+
+// shellAccess: sess may open a session in dp — the gateway's rule: its
+// owner and collaborators, admins included (they add themselves first).
+// Otherwise the answer is written (to: what was asked, for the admin's)
+// and it is false.
+func (s *Server) shellAccess(w http.ResponseWriter, sess Session, dp *devpodv1alpha1.DevPod, to string) bool {
+	switch {
+	case dp.Spec.Owner == sess.User || contains(dp.Spec.Collaborators, sess.User):
+		return true
+	case sess.Admin:
+		s.writeErr(w, http.StatusForbidden, "FORBIDDEN", "only the owner and collaborators "+to+"; add yourself as a collaborator first", nil)
+	default:
+		s.writeErr(w, http.StatusNotFound, "NOT_FOUND", "devpod not found", nil)
+	}
+	return false
+}
+
+// gatewayVia: the way to the gateway that serves cluster — over its link
+// to the console (cluster named to it); nil where the cluster names none
+// (the configured gateway). False, the answer written, when this console
+// holds no links.
+func (s *Server) gatewayVia(w http.ResponseWriter, ctx context.Context, cluster string) (string, func(context.Context) (net.Conn, error), bool) {
+	g := s.gatewayOf(ctx, cluster)
+	if g == nil {
+		return "", nil, true
+	}
+	if s.GatewayLinks == nil {
+		s.writeErr(w, http.StatusBadGateway, "GATEWAY_UNAVAILABLE", "this console holds no links to gateways", nil)
+		return "", nil, false
+	}
+	return cluster, func(ctx context.Context) (net.Conn, error) { return s.GatewayLinks.DialSSH(ctx, g.Name) }, true
+}
+
+// open connects to the gateway as user and starts a shell on a pty (via:
+// connect's).
+func (w *Webshell) open(ctx context.Context, user, devpod, cluster string, via func(context.Context) (net.Conn, error), cols, rows int) (*ssh.Client, *ssh.Session, io.WriteCloser, io.Reader, io.Reader, error) {
+	client, err := w.connect(ctx, user, devpod, cluster, via)
+	if err != nil {
+		return nil, nil, nil, nil, nil, err
+	}
 	fail := func(err error) (*ssh.Client, *ssh.Session, io.WriteCloser, io.Reader, io.Reader, error) {
 		_ = client.Close()
 		return nil, nil, nil, nil, nil, err
@@ -198,14 +250,11 @@ func (s *Server) handleDevPodShell(w http.ResponseWriter, r *http.Request) {
 	}
 	var dp devpodv1alpha1.DevPod
 	err := s.k(r).Client.Get(r.Context(), types.NamespacedName{Name: r.PathValue("name"), Namespace: s.NS}, &dp)
-	// the gateway's rule: the owner and collaborators, admins included
-	allowed := err == nil && (dp.Spec.Owner == sess.User || contains(dp.Spec.Collaborators, sess.User))
-	switch {
-	case err == nil && !allowed && sess.Admin:
-		s.writeErr(w, http.StatusForbidden, "FORBIDDEN", "only the owner and collaborators can open a shell; add yourself as a collaborator first", nil)
-		return
-	case err != nil || !allowed:
+	if err != nil {
 		s.writeErr(w, http.StatusNotFound, "NOT_FOUND", "devpod not found", nil)
+		return
+	}
+	if !s.shellAccess(w, sess, &dp, "can open a shell") {
 		return
 	}
 	if dp.Status.Phase != devpodv1alpha1.DevPodRunning {
@@ -232,15 +281,9 @@ func (s *Server) handleDevPodShell(w http.ResponseWriter, r *http.Request) {
 	defer ws.release(sess.User)
 
 	cols, rows := termSize(r.URL.Query())
-	// the gateway that serves the DevPod's cluster, over its link; the
-	// configured one when the cluster names none
-	cluster, via := "", (func(context.Context) (net.Conn, error))(nil)
-	if g := s.gatewayOf(r.Context(), s.k(r).Name); g != nil {
-		if s.GatewayLinks == nil {
-			s.writeErr(w, http.StatusBadGateway, "GATEWAY_UNAVAILABLE", "this console holds no links to gateways", nil)
-			return
-		}
-		cluster, via = s.k(r).Name, func(ctx context.Context) (net.Conn, error) { return s.GatewayLinks.DialSSH(ctx, g.Name) }
+	cluster, via, ok := s.gatewayVia(w, r.Context(), s.k(r).Name)
+	if !ok {
+		return
 	}
 	client, shell, stdin, stdout, stderr, err := ws.open(r.Context(), sess.User, dp.Name, cluster, via, cols, rows)
 	if err != nil {

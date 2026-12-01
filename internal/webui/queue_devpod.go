@@ -326,7 +326,8 @@ func (s *Server) watchQueued(ctx context.Context, leads func() bool) {
 // queue on: refused at once for what a wait would not mend (its pin's
 // access rules, a priority over the owner's cap, a size no machine could
 // ever take); started at once inside its owner's own reservation in force
-// on its pinned machine (false); else stopped and put in line (true).
+// on its pinned machine, or when an admin pinned it (false); else stopped
+// and put in line (true).
 // With the queue off, an unpinned one is pinned now where it fits
 // (placeNow; false), or refused.
 func (s *Server) admitStart(ctx context.Context, dp *devpodv1alpha1.DevPod, prio int32) (bool, *serverErr) {
@@ -380,6 +381,11 @@ func (s *Server) admitStart(ctx context.Context, dp *devpodv1alpha1.DevPod, prio
 		needs := access.NeedsOf(spec)
 		if e := j.refusal(&n, &needs, true); e != nil {
 			return false, e
+		}
+		// an operator's pin: started at once, not through the line and not
+		// held to what is reserved there (placeDevPod)
+		if operatorPin(dp, j.admin) {
+			return false, nil
 		}
 		// inside its owner's own reservation there: that room is theirs,
 		// now; one who may have the machine only under a reservation and
@@ -684,9 +690,9 @@ func dropConsoleMarks(dp *devpodv1alpha1.DevPod) {
 }
 
 // insideOwnReservation: dp, pinned to n, fits inside its owner's own
-// reservation in force there (j: the owner's judge) — and, when it does
-// not though its owner may have n only under a reservation, why it may
-// not run there at all.
+// reservation in force there (j: the owner's judge) and what it asks is
+// there to take now — and, when it does not fit theirs though its owner
+// may have n only under a reservation, why it may not run there at all.
 func (s *Server) insideOwnReservation(ctx context.Context, j *judge, n *corev1.Node, dp *devpodv1alpha1.DevPod) (bool, *serverErr) {
 	needsRes := !j.admin && j.on(n).NeedsReservation
 	if !j.reserved[n.Name] && !needsRes {
@@ -699,6 +705,12 @@ func (s *Server) insideOwnReservation(ctx context.Context, j *judge, n *corev1.N
 	e := rm.refusal(n, dp.Spec.Owner, true, dp.Name, askOfPod(&dp.Spec.Pod.Spec))
 	if e == nil && j.reserved[n.Name] {
 		return true, nil
+	}
+	// its share is there, but another (a holder too) has the cards now —
+	// reservations may overlap: it waits in line for them, and starts when
+	// they are let go (startInOwnReservation, every round)
+	if e != nil && e.Code == codeInUse {
+		return false, nil
 	}
 	if needsRes {
 		return false, e
@@ -720,6 +732,12 @@ func (s *Server) startInOwnReservation(ctx context.Context, cc *clusters.Cluster
 	}
 	var n corev1.Node
 	if err := cc.Client.Get(ctx, types.NamespacedName{Name: node}, &n); err != nil {
+		return false
+	}
+	// the rules as they are now (they may have changed since it got in
+	// line): a machine no longer its owner's to use starts nothing of theirs
+	needs := access.NeedsOf(&dp.Spec.Pod.Spec)
+	if j.refusal(&n, &needs, true) != nil {
 		return false
 	}
 	if inside, _ := s.insideOwnReservation(ctx, j, &n, dp); !inside {

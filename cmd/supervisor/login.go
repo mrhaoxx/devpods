@@ -7,6 +7,7 @@ package main
 import (
 	"bytes"
 	"fmt"
+	"github.com/mrhaoxx/devpod/internal/execline"
 	"os"
 	"strings"
 	"syscall"
@@ -80,7 +81,7 @@ echo "devpod: could not start the login command ($DEVPOD_LOGIN): bash instead" >
 exec "$0" -l`
 
 // shQuote quotes s for sh.
-func shQuote(s string) string { return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'" }
+func shQuote(s string) string { return execline.Quote(s) }
 
 // runLogin is the supervisor run as devpod-login: it hands over to the
 // bundle's bash running loginScript.

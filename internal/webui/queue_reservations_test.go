@@ -7,6 +7,7 @@ package webui_test
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"testing"
 	"time"
@@ -25,17 +26,21 @@ func startedJob(t *testing.T, p *placeRig, user string, gpus int, preemptible bo
 	return id
 }
 
-// A job that may not be stopped holds what it runs on, for as long as it
-// may run: a reservation there and then must leave it room.
-func TestReservationBlockedByJob(t *testing.T) {
+// A reservation over a running job that may not be stopped is made, as
+// any that overlaps what is there: the job runs on (it is never in a
+// reservation's way), and its cards are the reservation's holder's when
+// it ends.
+func TestReservationOverARunningJob(t *testing.T) {
 	p, _ := queueRig(t, "rj", "rj-alice")
-	startedJob(t, p, "rj-alice", 4, false)
+	id := startedJob(t, p, "rj-alice", 4, false)
 	bob := p.as("rj-bob")
-	if code, v := reserveAs(t, p.s, bob, p.n1, p.slot, p.slot.Add(time.Hour)); code != http.StatusConflict || v.Code != "NO_ROOM" {
+	if code, v := reserveAs(t, p.s, bob, p.n1, p.slot, p.slot.Add(time.Hour)); code != http.StatusCreated {
 		t.Fatalf("whole over a running job: %d %+v", code, v)
 	}
-	if code, v := reserveWith(t, p.s, bob, p.n1, p.slot, p.slot.Add(time.Hour), map[string]any{"gpu": 4}); code != http.StatusCreated {
-		t.Fatalf("the other half: %d %+v", code, v)
+	p.s.EnforceReservations(context.Background())
+	p.s.QueueRound(context.Background())
+	if j := jobNow(t, id); j.Status.Phase != devpodv1alpha1.JobStarting && j.Status.Phase != devpodv1alpha1.JobRunning {
+		t.Fatalf("the job under the reservation: %s — want it running on", j.Status.Phase)
 	}
 }
 
@@ -185,4 +190,65 @@ func TestJobsFreeModels(t *testing.T) {
 	if ms := free.Items[0].Models; len(ms) != 1 || ms[0].Model != "NVIDIA-A100-80GB-PCIe" || ms[0].GPU != 4 || ms[0].Total != 8 || ms[0].Machines != 1 {
 		t.Fatalf("models %+v", ms)
 	}
+}
+
+// Reservations may overlap past what a machine has (the user, 2026-12-01:
+// "就是可以预约重叠"): a reservation is leave to use the machine up to its
+// share, not a promise of it. Two may each hold the whole machine at one
+// time; both are made, and both are said to be overbooked.
+func TestReservationsOverlap(t *testing.T) {
+	p := newPlaceRig(t, "ol")
+	code, a := reserveAs(t, p.s, p.as("ol-alice"), p.n1, p.slot, p.slot.Add(time.Hour))
+	if code != http.StatusCreated {
+		t.Fatalf("alice, the whole machine: %d %+v", code, a)
+	}
+	code, b := reserveAs(t, p.s, p.as("ol-bob"), p.n1, p.slot, p.slot.Add(time.Hour))
+	if code != http.StatusCreated {
+		t.Fatalf("bob, the whole machine at the same time: %d %+v", code, b)
+	}
+	if code, v := reserveWith(t, p.s, p.as("ol-carol"), p.n1, p.slot.Add(30*time.Minute), p.slot.Add(2*time.Hour), map[string]any{"gpu": 6}); code != http.StatusCreated {
+		t.Fatalf("carol, six cards across both: %d %+v", code, v)
+	}
+	// made longer and larger over the others too
+	rec := doJSON(t, p.s.HandlePatchReservationForTest(), "PATCH", "/api/reservations/"+b.ID, map[string]string{"id": b.ID}, p.as("ol-bob"),
+		fmt.Sprintf(`{"end":%q}`, p.slot.Add(3*time.Hour).UTC().Format(time.RFC3339)))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("bob's made longer over carol's: %d %s", rec.Code, rec.Body)
+	}
+}
+
+// Among those who hold overlapping reservations the cards go to who comes
+// first: one whose share is there but whose cards another holder has
+// waits in line, and starts when they are let go. Neither is cleared for
+// the other; one who holds nothing is.
+func TestOverlappingHoldersFirstCome(t *testing.T) {
+	p, clock := clearRig(t, "oh")
+	queueOn(p.s)
+	p.s.Queue.Now = func() time.Time { return *clock }
+	ctx := context.Background()
+	for _, u := range []string{"oh-alice", "oh-bob"} {
+		if code, v := reserveAs(t, p.s, p.as(u), p.n1, p.slot, p.slot.Add(2*time.Hour)); code != http.StatusCreated {
+			t.Fatalf("%s reserves the whole machine: %d %+v", u, code, v)
+		}
+	}
+	p.createGPU("oh-alice", "g8", 8, p.n1, http.StatusCreated)
+	if dp := waitDevPod(t, "oh-alice-g8"); !dp.Spec.Running || queuedNow(dp) {
+		t.Fatalf("alice, first, inside her reservation: running %v queued %v", dp.Spec.Running, queuedNow(dp))
+	}
+	p.createGPU("oh-bob", "g8", 8, p.n1, http.StatusCreated)
+	if dp := waitDevPod(t, "oh-bob-g8"); dp.Spec.Running || !queuedNow(dp) {
+		t.Fatalf("bob, second, his share there but the cards alice's: running %v queued %v — want him in line", dp.Spec.Running, queuedNow(dp))
+	}
+	// no reservation clears a holder for another holder
+	p.s.EnforceReservations(ctx)
+	*clock = clock.Add(40 * time.Minute)
+	p.s.EnforceReservations(ctx)
+	if dp := p.get("oh-alice-g8"); !unmarked(&dp) {
+		t.Fatalf("alice's, a holder's: running %v annotations %v — want it left alone", dp.Spec.Running, dp.Annotations)
+	}
+	// alice lets go: bob's starts
+	if rec := doJSON(t, p.s.HandlePatchDevPodForTest(), "PATCH", "/api/devpods/oh-alice-g8", map[string]string{"name": "oh-alice-g8"}, p.as("oh-alice"), `{"running":false}`); rec.Code != http.StatusOK {
+		t.Fatalf("alice stops: %d %s", rec.Code, rec.Body)
+	}
+	roundsUntil(t, p, "bob's starts once alice's cards are free", func() bool { dp := p.get("oh-bob-g8"); return dp.Spec.Running && !queuedNow(dp) })
 }

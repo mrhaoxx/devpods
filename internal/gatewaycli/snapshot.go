@@ -58,7 +58,7 @@ With --json the progress is one JSON object per line.`
 
 func snapshotCommands() []*command {
 	return []*command{
-		{group: "Images", name: "snapshot", args: "<devpod> [--name N] [--tag T | --new-tag] [--image REF [--username U] [--password-stdin]] [--no-pause] [--detach] | show <id> | follow <id> | retry <id> | cancel <id> | rm <id>",
+		{group: "Images", name: "snapshot", rank: snapshotInRank, args: "<devpod> [--name N] [--tag T | --new-tag] [--image REF [--username U] [--password-stdin]] [--no-pause] [--detach] | show <id> | follow <id> | retry <id> | cancel <id> | rm <id>",
 			brief: "<devpod> [flags] | show|follow|retry|cancel|rm <id>",
 			short: "save a DevPod as an image and follow it (Ctrl-C cancels; --detach)",
 			long:  snapshotLong,

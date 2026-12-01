@@ -23,16 +23,16 @@ import (
 
 func slurmCommands() []*command {
 	return []*command{
-		{group: "Queue", name: "sbatch", raw: true, args: "[options] script [args…]",
+		{group: "Queue", name: "sbatch", raw: true, origin: true, args: "[options] script [args…]",
 			short: "submit a batch script, as Slurm's sbatch (-N, --gpus-per-node, -G, -c, -t, -J, -o, -e, -p, #SBATCH lines)",
 			long:  sbatchLong, run: runSbatch},
-		{name: "srun", raw: true, args: "[options] command [args…]",
+		{name: "srun", raw: true, origin: true, args: "[options] command [args…]",
 			short: "run a job and stay attached to it, as Slurm's srun (sbatch's options, and --pty for a terminal)",
 			long:  srunLong, run: runSrun},
-		{name: "squeue", raw: true, args: "[--me | -u USER]", short: "the queue, as Slurm's squeue", run: runSqueue},
-		{name: "scancel", raw: true, args: "<jobid>…", short: "cancel jobs, as Slurm's scancel", run: runScancel},
-		{name: "sinfo", raw: true, short: "the partitions and clusters jobs go to (-p), and their free cards, as Slurm's sinfo", run: runPartitions},
-		{name: "partitions", short: "the partitions and clusters jobs go to (-p), and their free cards", run: runPartitions},
+		{name: "squeue", raw: true, origin: true, args: "[--me | -u USER]", short: "the queue, as Slurm's squeue", run: runSqueue},
+		{name: "scancel", raw: true, origin: true, args: "<jobid>…", short: "cancel jobs, as Slurm's scancel", run: runScancel},
+		{name: "sinfo", raw: true, origin: true, short: "the partitions and clusters jobs go to (-p), and their free cards, as Slurm's sinfo", run: runPartitions},
+		{name: "partitions", origin: true, short: "the partitions and clusters jobs go to (-p), and their free cards", run: runPartitions},
 	}
 }
 

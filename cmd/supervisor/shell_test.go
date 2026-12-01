@@ -7,6 +7,7 @@ package main
 import (
 	"io/fs"
 	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -545,5 +546,60 @@ func TestInstallProfileScripts_IncludesHooks(t *testing.T) {
 	}
 	if f := string(files["/etc/fish/conf.d/devpod.fish"]); !strings.Contains(f, "fish_postexec") {
 		t.Fatalf("fish hook: %s", f)
+	}
+}
+
+// A session keeps what a job's rank is told of its job (dp there finds
+// its job by it); the supervisor's own stays out.
+func TestSessionKeepsTheJobsVariables(t *testing.T) {
+	got := containerEnvForSetEnv([]string{
+		"FOO=bar", "RANK=1", "DEVPOD_JOB=k3f9a", "DEVPOD_JOB_PORTS=20000-20015", "DEVPOD_PREFIX=k3f9a",
+		"DEVPOD_SHELL=fish", "DEVPOD_LOGIN=x", "SUPERVISOR_JOB=true", "HOME=/root",
+	})
+	want := map[string]bool{"FOO=bar": true, "RANK=1": true, "DEVPOD_JOB=k3f9a": true, "DEVPOD_JOB_PORTS=20000-20015": true, "DEVPOD_PREFIX=k3f9a": true}
+	if len(got) != len(want) {
+		t.Fatalf("session env %q", got)
+	}
+	for _, kv := range got {
+		if !want[kv] {
+			t.Fatalf("session env has %q: %q", kv, got)
+		}
+	}
+}
+
+// Where the supervisor keeps what it writes while it runs: the directory
+// mounted for it when it is there to write, so that none of it is left in
+// the container's filesystem (and in an image made of it); a DevPod made
+// before that mount: /tmp, as before.
+func TestRuntimeDir(t *testing.T) {
+	mounted := t.TempDir()
+	if got := runtimeDir(mounted); got != mounted {
+		t.Fatalf("a directory there to write: %q", got)
+	}
+	if got := runtimeDir(filepath.Join(mounted, "absent")); got != "" {
+		t.Fatalf("no such directory: %q, want none", got)
+	}
+	if got := supervisorLogPath(mounted); got != filepath.Join(mounted, "supervisor.log") {
+		t.Fatalf("the log beside it: %q", got)
+	}
+	if got := supervisorLogPath(""); got != "/tmp/.devpod-supervisor.log" {
+		t.Fatalf("the log without it: %q", got)
+	}
+}
+
+// The shell scripts left in /etc do nothing where the supervisor's bundle
+// is not there: an image made of a DevPod, run anywhere else.
+func TestProfileScriptsDoNothingWithoutTheBundle(t *testing.T) {
+	for name, body := range map[string]string{"sh": profileShContent, "fish": profileFishContent} {
+		first := ""
+		for _, l := range strings.Split(body, "\n") {
+			if l = strings.TrimSpace(l); l != "" && !strings.HasPrefix(l, "#") {
+				first = l
+				break
+			}
+		}
+		if !strings.Contains(first, "/opt/devpod/bin") || !(strings.Contains(first, "return") || strings.Contains(first, "exit")) {
+			t.Errorf("%s: the first thing it does is %q — want it to leave where /opt/devpod/bin is not", name, first)
+		}
 	}
 }

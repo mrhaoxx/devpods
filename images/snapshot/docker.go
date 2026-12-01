@@ -5,6 +5,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -72,6 +73,7 @@ type dockerBackend struct {
 
 	prevID    string // what the target name pointed at before the commit ("" = nothing)
 	committed bool
+	note      string // what Commit could not do, for the log
 }
 
 func newDockerBackend(o options) (*dockerBackend, error) {
@@ -132,7 +134,9 @@ func (d *dockerBackend) negotiate(ctx context.Context) error {
 
 // do sends a request; a non-2xx answer becomes an error carrying the
 // daemon's message ({"message": "…"}, the API's ErrorResponse).
-func (d *dockerBackend) do(ctx context.Context, method, path string, q url.Values, hdr map[string]string) (*http.Response, error) {
+// do sends one request (sent: its JSON body, none when empty — and then
+// no Content-Type: the daemon takes it so).
+func (d *dockerBackend) do(ctx context.Context, method, path string, q url.Values, hdr map[string]string, sent ...byte) (*http.Response, error) {
 	if err := d.negotiate(ctx); err != nil {
 		return nil, err
 	}
@@ -140,9 +144,16 @@ func (d *dockerBackend) do(ctx context.Context, method, path string, q url.Value
 	if len(q) > 0 {
 		u += "?" + q.Encode()
 	}
-	req, err := http.NewRequestWithContext(ctx, method, u, nil)
+	var rd io.Reader
+	if len(sent) > 0 {
+		rd = bytes.NewReader(sent)
+	}
+	req, err := http.NewRequestWithContext(ctx, method, u, rd)
 	if err != nil {
 		return nil, err
+	}
+	if len(sent) > 0 {
+		req.Header.Set("Content-Type", "application/json")
 	}
 	for k, v := range hdr {
 		req.Header.Set(k, v)
@@ -212,15 +223,74 @@ func (d *dockerBackend) Commit(ctx context.Context) error {
 		d.prevID = prev
 	}
 	q := url.Values{"container": {d.container}, "repo": {d.repo}, "tag": {d.tag}, "pause": {strconv.FormatBool(d.pause)}}
-	// no container config in the body: the daemon takes an empty body
-	// (and then needs no Content-Type)
-	resp, err := d.do(ctx, http.MethodPost, "/commit", q, nil)
+	// the image gets the command of the image the container was made of,
+	// not the container's own — that is the supervisor's, which is not in
+	// the image: an image made of a DevPod would start nowhere else
+	var body []byte
+	if cfg, err := d.baseCommand(ctx); err != nil {
+		d.note = "读不到容器的基础镜像（" + err.Error() + "）：镜像沿用容器的启动命令，脱离平台不能直接运行"
+	} else {
+		body = cfg
+	}
+	// no config, no body: the daemon takes an empty one (and then needs
+	// no Content-Type)
+	resp, err := d.do(ctx, http.MethodPost, "/commit", q, nil, body...)
 	if err != nil {
 		return err
 	}
 	resp.Body.Close()
 	d.committed = true
 	return nil
+}
+
+// Note: what Commit has to say of what it could not do ("" for nothing).
+func (d *dockerBackend) Note() string { return d.note }
+
+// baseCommand: the entrypoint, command and working directory of the image
+// the container was made of, as the config a commit is given (JSON): the
+// daemon gives a committed image the container's otherwise. An entrypoint
+// the image has none of is sent empty, not left out — left out, or said
+// as a change, it is taken for none said and the container's is kept. The
+// image's environment and labels cannot be taken back this way (a commit
+// only adds to the container's): they stay the container's.
+func (d *dockerBackend) baseCommand(ctx context.Context) ([]byte, error) {
+	var c struct{ Image string }
+	if err := d.getJSON(ctx, "/containers/"+url.PathEscape(d.container)+"/json", &c); err != nil {
+		return nil, err
+	}
+	if c.Image == "" {
+		return nil, errors.New("the container names no image")
+	}
+	var img struct {
+		Config struct {
+			Entrypoint, Cmd []string
+			WorkingDir      string
+		}
+	}
+	if err := d.getJSON(ctx, "/images/"+imagePath(c.Image)+"/json", &img); err != nil {
+		return nil, err
+	}
+	cfg := img.Config
+	if cfg.Entrypoint == nil {
+		cfg.Entrypoint = []string{}
+	}
+	if cfg.Cmd == nil {
+		cfg.Cmd = []string{}
+	}
+	if cfg.WorkingDir == "" {
+		cfg.WorkingDir = "/"
+	}
+	return json.Marshal(cfg)
+}
+
+// getJSON reads path's answer into v.
+func (d *dockerBackend) getJSON(ctx context.Context, path string, v any) error {
+	resp, err := d.do(ctx, http.MethodGet, path, nil, nil)
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	return json.NewDecoder(resp.Body).Decode(v)
 }
 
 func (d *dockerBackend) Size(ctx context.Context) (int64, error) {

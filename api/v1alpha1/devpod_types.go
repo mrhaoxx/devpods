@@ -39,6 +39,9 @@ type DevPodJob struct {
 	Rank int32 `json:"rank"`
 }
 
+// HomeNone: spec.home's "none".
+const HomeNone = "none"
+
 // PersistenceSpec opts a DevPod into a persistent home volume.
 type PersistenceSpec struct {
 	// Size of the home PVC.
@@ -155,6 +158,16 @@ type DevPodSpec struct {
 	//
 	// +optional
 	Persistence *PersistenceSpec `json:"persistence,omitempty"`
+
+	// Home: "none" declines the cluster's shared home — where a cluster
+	// mounts each owner's home into their DevPods and points HOME at it,
+	// this one gets neither (the image's own HOME stands). What it writes
+	// is then the container's own: a snapshot keeps it. Persistence, a
+	// volume the DevPod asks for itself, is not touched by it.
+	//
+	// +optional
+	// +kubebuilder:validation:Enum=none
+	Home string `json:"home,omitempty"`
 
 	// ExitOnUserCommandExit controls the in-container supervisor's
 	// behavior when the user's main command process exits. Default

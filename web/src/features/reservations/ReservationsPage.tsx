@@ -34,6 +34,10 @@ import { EmptyState } from "../../design/EmptyState";
 import { Field, Input, Notice, Select } from "../../design/Form";
 import { Panel } from "../../design/Panel";
 import { useNow } from "../../lib/useNow";
+import { useTopic } from "../../data/ws/hooks";
+import { useSecond } from "../../design/Clock";
+import { LiveMark } from "../../design/LiveMark";
+import { MineStrip } from "./MineStrip";
 import { LoadMore } from "../audit/common";
 import {
   type Amount,
@@ -68,14 +72,6 @@ function apiMessage(e: unknown, whole = false): string {
     if (e.code === "NOT_RESERVABLE") return "这台机器没有开放预约。";
     if (e.code === "ACL_DENIED") return "你没有使用这台机器的权限。";
     if (e.code === "WHOLE_MACHINES") return "这个集群只能预约整台机器；要按卡/核预约，请管理员在集群设置里打开「按卡/核预约」。";
-    if (e.code === "NO_ROOM") {
-      const d = e.body.detail as { free?: Amount; earliest?: string } | undefined;
-      if (whole) return `这段时间这台机器已有预约或任务占着${d?.earliest ? `；最早 ${fmtTime(d.earliest)} 起有空` : ""}`;
-      if (d?.free) {
-        const what = d.free.gpu > 0 ? `${d.free.gpu} 卡 · ${num(d.free.cpu)} 核` : d.free.cpu > 0 ? `${num(d.free.cpu)} 核` : "";
-        return `${what ? `这段时间最多还能约 ${what}` : "这段时间已约满"}${d.earliest ? `；最早 ${fmtTime(d.earliest)} 起有空` : ""}`;
-      }
-    }
     return e.body.message;
   }
   return String(e);
@@ -261,7 +257,8 @@ function ReserveDialog({
     if (e > oe) out.push([Math.max(oe, from), e]);
     return out.filter(([a, b]) => a < b);
   };
-  // what is free on each machine in that time, beside the others (not the one being changed)
+  // what is free on each machine in that time, beside the others (not the
+  // one being changed) — to say whether this one will overlap them: it may
   const rooms = Number.isNaN(e) || problem
     ? []
     : (edit ? [node] : picked).flatMap((k) => {
@@ -277,7 +274,6 @@ function ReserveDialog({
         const what = c.gpu > 0 ? `${free.gpu} 卡 · ${num(free.cpu)} 核` : `${num(free.cpu)} 核`;
         return [{ k, ok, what, full: free.gpu <= 0 && free.cpu <= 0 }];
       });
-  const short = rooms.some((r) => !r.ok);
   const noticeMs = rules.clearNoticeSeconds * 1000;
   const done = () => {
     void qc.invalidateQueries({ queryKey: ["reservations"] });
@@ -334,7 +330,7 @@ function ReserveDialog({
             className="space-y-3"
             onSubmit={(ev) => {
               ev.preventDefault();
-              if (problem || short) return;
+              if (problem) return;
               save.mutate();
             }}
           >
@@ -454,17 +450,14 @@ function ReserveDialog({
                 )}
               </div>
               )}
+              {/* reservations may overlap past what a machine has: said, not refused */}
               {rooms.map((r) => (
-                <p key={r.k} className={`text-[11px] ${r.ok ? "text-run" : "text-fail"}`}>
-                  {!partial
-                    ? r.ok
-                      ? `✓ 这段时间 ${nameOf(r.k)} 空着`
-                      : `✗ ${nameOf(r.k)} 这段时间已有预约或任务占着`
-                    : r.ok
+                <p key={r.k} className={`text-[11px] ${r.ok ? "text-run" : "text-warm"}`}>
+                  {r.ok
+                    ? partial
                       ? `✓ 这段时间 ${nameOf(r.k)} 还能约 ${r.what}`
-                      : r.full
-                        ? `✗ ${nameOf(r.k)} 这段时间已约满`
-                        : `✗ ${nameOf(r.k)} 这段时间最多还能约 ${r.what}`}
+                      : `✓ 这段时间 ${nameOf(r.k)} 空着`
+                    : `⚠ ${nameOf(r.k)} 这段时间已有预约，会与之重叠：谁先启动谁先用${partial && !r.full ? `（不重叠最多还能约 ${r.what}）` : ""}`}
                 </p>
               ))}
             </div>
@@ -514,7 +507,7 @@ function ReserveDialog({
               <Dialog.Close asChild>
                 <Button type="button">取消</Button>
               </Dialog.Close>
-              <Button type="submit" variant="primary" disabled={!!problem || short || save.isPending || (!edit && picked.length === 0)}>
+              <Button type="submit" variant="primary" disabled={!!problem || save.isPending || (!edit && picked.length === 0)}>
                 {edit ? "保存" : picked.length > 1 ? `预约 ${picked.length} 台` : "预约"}
               </Button>
             </div>
@@ -526,6 +519,22 @@ function ReserveDialog({
 }
 
 /** One node's row: blocks, the now line, and drag-to-reserve on free time. */
+/** NowLine: where now is in a track of [from, to), by the console's clock
+ *  (skew: its difference from this machine's) — the line, and what is past
+ *  dimmed (it is not reservable). It runs by the second, and redraws itself
+ *  alone (design 2026-12-01). */
+export function NowLine({ from, to, skew }: { from: number; to: number; skew: number }) {
+  useSecond();
+  const now = Date.now() + skew;
+  const at = Math.min(100, Math.max(0, ((now - from) / (to - from)) * 100));
+  return (
+    <>
+      <div data-testid="past" className="pointer-events-none absolute inset-y-0 left-0 bg-sunk/70" style={{ width: `${at}%` }} />
+      {now > from && now < to && <div data-testid="now-line" className="pointer-events-none absolute inset-y-0 z-[1] w-px bg-fail" style={{ left: `${at}%` }} aria-hidden />}
+    </>
+  );
+}
+
 function Row({
   node,
   blocks,
@@ -539,8 +548,11 @@ function Row({
   label,
   trackW,
   partial,
+  skew,
   onPick,
 }: {
+  /** the console's clock less this machine's (ms): where the now line is */
+  skew: number;
   node: NodeChoice;
   blocks: Reservation[];
   /** its cluster's reservations may be of part of a machine: a GPU band and a CPU band */
@@ -613,8 +625,8 @@ function Row({
         }}
         onMouseLeave={() => setHoverT(null)}
       >
-        {/* past time is not reservable */}
-        <div className="pointer-events-none absolute inset-y-0 left-0 bg-sunk/70" style={{ width: pct(now) }} />
+        {/* past time is not reservable; now is a line that moves */}
+        <NowLine from={from} to={to} skew={skew} />
         {Array.from({ length: Math.round((to - from) / DAY) - 1 }, (_, i) => (
           <div key={i} className="pointer-events-none absolute inset-y-0 w-px bg-line" style={{ left: pct(from + (i + 1) * DAY) }} />
         ))}
@@ -670,7 +682,6 @@ function Row({
             </div>
           );
         })}
-        {now > from && now < to && <div className="pointer-events-none absolute inset-y-0 w-px bg-fail" style={{ left: pct(now) }} aria-hidden />}
         {sel && (
           <div
             className={`pointer-events-none absolute inset-y-0.5 rounded border-2 border-dashed text-[11px] ${bad ? "border-fail bg-fail-soft text-fail" : "border-accent bg-accent-soft/60 text-accent"}`}
@@ -747,11 +758,15 @@ export function ReservationsPage() {
   // a touch that may be a tap (no move): where it went down
   const tap = useRef<{ x: number; y: number; track: HTMLElement; row: number } | null>(null);
   const listFrom = from - 30 * DAY;
+  // the whole window the timeline shows: its topic's, pushed as it changes;
+  // the socket away, asked for every 30 s
+  const winFrom = new Date(listFrom).toISOString();
+  const winTo = new Date(to).toISOString();
+  const { fed } = useTopic({ topic: "reservations", params: { from: winFrom, to: winTo }, queryKey: ["reservations", winFrom, winTo], enabled: !!rules.data });
   const q = useQuery({
-    // the whole window the timeline shows
-    queryKey: ["reservations", new Date(listFrom).toISOString(), new Date(to).toISOString()],
-    queryFn: () => listReservations(new Date(listFrom).toISOString(), new Date(to).toISOString()),
-    refetchInterval: 30_000,
+    queryKey: ["reservations", winFrom, winTo],
+    queryFn: () => listReservations(winFrom, winTo),
+    refetchInterval: fed ? false : 30_000,
     enabled: !!rules.data,
   });
   // my reservations, of any time: a page at a time, the latest first
@@ -763,6 +778,18 @@ export function ReservationsPage() {
     refetchInterval: 30_000,
     enabled: !!rules.data,
   });
+  // one of the viewer's own changed in the window (made, moved, ended —
+  // here or elsewhere): their list of all times is asked for again
+  const mineSig = (q.data?.items ?? [])
+    .filter((b) => b.mine)
+    .map((b) => `${b.id}|${b.start}|${b.end}|${b.phase}`)
+    .join(",");
+  const mineWas = useRef<string | null>(null);
+  useEffect(() => {
+    if (!q.data) return;
+    if (mineWas.current !== null && mineWas.current !== mineSig) void qc.invalidateQueries({ queryKey: ["reservations", "mine"] });
+    mineWas.current = mineSig;
+  }, [mineSig, q.data, qc]);
   const { matches } = useClusterFilter();
   const [draft, setDraft] = useState<Draft | null>(null);
   const [picked, setPicked] = useState<Reservation | null>(null);
@@ -811,6 +838,9 @@ export function ReservationsPage() {
   const pick = (b: Reservation) => (b.job ? nav(`/queue/${clusterSeg(b.cluster)}/${b.job.id}`) : setPicked(b));
   // the reservable machines I may use, whether I need a reservation there or not
   const nodes = (nodesQ.data?.items ?? []).filter((n) => n.reservable && (n.access !== "denied" || n.manageReservations) && matches(n));
+  // a machine read-only to the viewer is a row of the timeline (its reservations are theirs to see), not one to reserve
+  const canReserve = (n: NodeChoice | undefined) => !!n && (n.access !== "view" || !!n.manageReservations);
+  const reservable = nodes.filter(canReserve);
   // whether a cluster's reservations may be of part of a machine (a console of before says nothing: they may)
   const partialIn = (cluster?: string) => {
     const m = q.data?.partial;
@@ -879,10 +909,12 @@ export function ReservationsPage() {
               : "在时间轴上拖动（触屏或手写笔点一下）来预约整台机器，预约期间整台只归你；左右滑动看更多天。北京时间。"}
           </span>
         <span className="flex-1" />
-        <Button variant="primary" disabled={nodes.length === 0} onClick={() => setDraft({ node: keyOf(nodes[0]), start: first, end: first + Math.max(2 * g, HOUR) })}>
+        <LiveMark fed={fed} />
+        <Button variant="primary" disabled={reservable.length === 0} onClick={() => setDraft({ node: keyOf(reservable[0]), start: first, end: first + Math.max(2 * g, HOUR) })}>
           预约节点
         </Button>
       </div>
+      <MineStrip />
       <Panel title="时间轴">
         {nodes.length === 0 ? (
           <EmptyState title="没有你能预约的机器" hint={me.admin ? "在「节点」页把节点设为可预约；谁需要预约由「访问控制」的规则决定。" : "还没有向你开放预约的机器。"} />
@@ -930,7 +962,7 @@ export function ReservationsPage() {
                 if (e.pointerType === "touch" || e.pointerType === "pen") {
                   const t = tap.current;
                   tap.current = null;
-                  if (t && Math.hypot(e.clientX - t.x, e.clientY - t.y) <= 8 && nodes[t.row]) {
+                  if (t && Math.hypot(e.clientX - t.x, e.clientY - t.y) <= 8 && canReserve(nodes[t.row])) {
                     const at = Math.max(first, slotStart(timeAt(t.track, t.x), g));
                     const k = keyOf(nodes[t.row]);
                     setDraft({ node: k, nodes: [k], start: at, end: at + Math.max(2 * g, HOUR) });
@@ -938,8 +970,8 @@ export function ReservationsPage() {
                   return;
                 }
                 if (dragSel && !dragBad) {
-                  const picked = nodes.slice(rowsOf[0], rowsOf[1] + 1).map(keyOf);
-                  setDraft({ node: picked[0], nodes: picked, start: dragSel[0], end: dragSel[1] });
+                  const picked = nodes.slice(rowsOf[0], rowsOf[1] + 1).filter(canReserve).map(keyOf);
+                  if (picked.length > 0) setDraft({ node: picked[0], nodes: picked, start: dragSel[0], end: dragSel[1] });
                 }
                 setDrag(null);
               }}
@@ -956,6 +988,7 @@ export function ReservationsPage() {
                   from={from}
                   to={to}
                   now={now}
+                  skew={skew}
                   gran={g}
                   index={i}
                   sel={dragSel && i >= rowsOf[0] && i <= rowsOf[1] ? dragSel : null}
@@ -1022,7 +1055,7 @@ export function ReservationsPage() {
             : "它们都还没开始，直接取消。")}
       </ConfirmDialog>
       {bulk.toast}
-      {draft && <ReserveDialog key={`${draft.node}-${draft.start}-${draft.edit?.id ?? ""}`} draft={draft} nodes={nodes} blocks={[...live, ...holds.filter((h) => !h.job?.preemptible)]} rules={rules.data} now={now} forOthers={me.admin || !!me.permissions?.manageReservations} partialIn={partialIn} onClose={() => setDraft(null)} />}
+      {draft && <ReserveDialog key={`${draft.node}-${draft.start}-${draft.edit?.id ?? ""}`} draft={draft} nodes={reservable} blocks={[...live, ...holds.filter((h) => !h.job?.preemptible)]} rules={rules.data} now={now} forOthers={me.admin || !!me.permissions?.manageReservations} partialIn={partialIn} onClose={() => setDraft(null)} />}
       {picked && (
         <ReservationDetails
           b={picked}

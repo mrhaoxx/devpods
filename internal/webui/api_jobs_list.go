@@ -5,11 +5,15 @@
 package webui
 
 import (
+	"context"
 	"log/slog"
 	"net/http"
 	"slices"
 	"sort"
+	"strconv"
 	"strings"
+	"sync"
+	"time"
 
 	devpodv1alpha1 "github.com/mrhaoxx/devpod/api/v1alpha1"
 	"github.com/mrhaoxx/devpod/internal/audit/store"
@@ -109,7 +113,6 @@ func (s *Server) listJobsFiltered(w http.ResponseWriter, r *http.Request, sess S
 		return v
 	}
 	counts := map[string]int{}
-
 	// in the cluster: those waiting or under way, and the ended not yet
 	// let go — from the cache
 	var all devpodv1alpha1.JobList
@@ -196,6 +199,12 @@ func (s *Server) listJobsFiltered(w http.ResponseWriter, r *http.Request, sess S
 			}
 		}
 	}
+	// a topic's own request (the jobs topic, worked out again at every
+	// change) asks the store no more often than a page polling would: what
+	// it said is kept storeMemoFor for the same viewer and question
+	if st != nil && r.Header.Get(topicHeader) != "" {
+		st = s.memoStore(st, sess, r.URL.RawQuery)
+	}
 	kept := map[string]bool{} // of those ended here, the ones the store has too
 	if st != nil {
 		// the store away: the jobs under way are still listed and counted
@@ -245,4 +254,89 @@ func (s *Server) listJobsFiltered(w http.ResponseWriter, r *http.Request, sess S
 		}
 	}
 	s.writeJSON(w, http.StatusOK, map[string]any{"items": items, "devpods": devpods, "next": next, "counts": counts})
+}
+
+// storeMemoFor: how long what the audit store said of the ended jobs is
+// kept for a topic (a page polling asked every 5 s).
+var storeMemoFor = 5 * time.Second
+
+// jobStoreMemo: what the store said to one viewer's one question.
+type jobStoreMemo struct {
+	mu       sync.Mutex
+	at       time.Time
+	counts   map[string]int
+	cerr     error
+	counted  bool
+	rows     []store.JobRow
+	next     string
+	serr     error
+	searched bool
+	got      map[string]*store.JobRow
+}
+
+// memoStore: st, as asked for sess's question — its answers kept storeMemoFor.
+func (s *Server) memoStore(st AuditStore, sess Session, question string) AuditStore {
+	key := sess.User + "\x00" + strconv.FormatBool(sess.Admin) + "\x00" + question
+	now := time.Now()
+	m, _ := s.jobStoreMemos.LoadOrStore(key, &jobStoreMemo{at: now})
+	memo := m.(*jobStoreMemo)
+	// old: a new one takes its place (never the old one overwritten — its
+	// lock may be held by an answer still using it). at is set when a memo
+	// is made and not written after, so it is read without the lock.
+	if now.Sub(memo.at) >= storeMemoFor {
+		memo = &jobStoreMemo{at: now}
+		s.jobStoreMemos.Store(key, memo)
+	}
+	// those nobody asks any more are let go
+	if s.jobStoreMemoSwept.Add(1)%64 == 0 {
+		s.jobStoreMemos.Range(func(k, v any) bool {
+			if now.Sub(v.(*jobStoreMemo).at) > 10*storeMemoFor {
+				s.jobStoreMemos.Delete(k)
+			}
+			return true
+		})
+	}
+	return memoedStore{AuditStore: st, m: memo}
+}
+
+// memoedStore answers the job list's three questions from its memo.
+type memoedStore struct {
+	AuditStore
+	m *jobStoreMemo
+}
+
+func (ms memoedStore) CountJobs(ctx context.Context, f store.JobFilter) (map[string]int, error) {
+	ms.m.mu.Lock()
+	defer ms.m.mu.Unlock()
+	if !ms.m.counted {
+		ms.m.counts, ms.m.cerr = ms.AuditStore.CountJobs(ctx, f)
+		ms.m.counted = true
+	}
+	return ms.m.counts, ms.m.cerr
+}
+
+func (ms memoedStore) SearchJobs(ctx context.Context, f store.JobFilter) ([]store.JobRow, string, error) {
+	ms.m.mu.Lock()
+	defer ms.m.mu.Unlock()
+	if !ms.m.searched {
+		ms.m.rows, ms.m.next, ms.m.serr = ms.AuditStore.SearchJobs(ctx, f)
+		ms.m.searched = true
+	}
+	return ms.m.rows, ms.m.next, ms.m.serr
+}
+
+func (ms memoedStore) GetJob(ctx context.Context, id string) (*store.JobRow, error) {
+	ms.m.mu.Lock()
+	defer ms.m.mu.Unlock()
+	if row, ok := ms.m.got[id]; ok {
+		return row, nil
+	}
+	row, err := ms.AuditStore.GetJob(ctx, id)
+	if err == nil {
+		if ms.m.got == nil {
+			ms.m.got = map[string]*store.JobRow{}
+		}
+		ms.m.got[id] = row
+	}
+	return row, err
 }

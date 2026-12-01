@@ -35,6 +35,7 @@ const usable = (n: NodeChoice) => n.selectable && n.ready;
 
 function state(n: NodeChoice): string | null {
   if (n.access === "denied") return "无权限";
+  if (n.access === "view") return "只读";
   if (n.access === "reservation") return "需预约";
   if (!n.ready) return "未就绪";
   if (n.mine) return `你的预约至 ${fmtTime(n.mine.until)}`;

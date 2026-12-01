@@ -24,9 +24,13 @@ import (
 
 // Reservations hold shares (design 2026-11-26, reservations v2): a
 // reservation is some of a reservable machine's cards and cores, or all
-// of it, and a machine's reservations never add up to more than it has.
-// This is the arithmetic of it — what is booked when, what is free, who
-// is in a reservation's way. Memory is not counted.
+// of it. Reservations may overlap past what the machine has (the user,
+// 2026-12-01): a share is leave to use that much, and among holders of
+// the same cards who starts first has them. So what reservations hold
+// together is never counted for more than the machine (held): where they
+// cover it, it is closed to who holds none. This is the arithmetic of it
+// — what is held when, what is free, who is in a reservation's way.
+// Memory is not counted.
 
 // amount: GPU cards and CPU millicores.
 type amount struct{ GPU, CPU int64 }
@@ -187,111 +191,74 @@ func overlaps(nr *devpodv1alpha1.NodeReservation, start, end time.Time) bool {
 	return nr.Spec.Start.Time.Before(over) && nr.Spec.Start.Time.Before(end) && start.Before(over)
 }
 
-// bookedAt: what rs hold together at t.
-func bookedAt(rs []*devpodv1alpha1.NodeReservation, c amount, t time.Time) amount {
+// held: what rs hold of a machine with capacity c at t — never more than
+// the machine: reservations may overlap past what it has, and where they
+// cover it, it is all held.
+func held(rs []*devpodv1alpha1.NodeReservation, c amount, t time.Time) amount {
 	var sum amount
 	for _, nr := range rs {
 		if inForce(nr, t) {
 			sum = sum.add(reservedOf(nr, c))
 		}
 	}
-	return sum
+	return amount{GPU: min(sum.GPU, c.GPU), CPU: min(sum.CPU, c.CPU)}
 }
 
 // peakIn: the most rs hold together at any time in [from, to) — at from,
 // or when one of them starts (a total only grows then).
 func peakIn(rs []*devpodv1alpha1.NodeReservation, c amount, from, to time.Time) amount {
-	peak := bookedAt(rs, c, from)
+	peak := held(rs, c, from)
 	for _, nr := range rs {
 		if s := nr.Spec.Start.Time; s.After(from) && s.Before(to) {
-			peak = higher(peak, bookedAt(rs, c, s))
+			peak = higher(peak, held(rs, c, s))
 		}
 	}
 	return peak
 }
 
-// fitsIn: may a reservation of ask (whole: the whole machine) be had in
-// [start, end) beside others — and what is free there, at the least.
-func fitsIn(others []*devpodv1alpha1.NodeReservation, c, ask amount, whole bool, start, end time.Time) (bool, amount) {
+// fitsIn: a reservation of ask (whole: the whole machine) in [start, end)
+// fits beside others — none of them is left short by it.
+func fitsIn(others []*devpodv1alpha1.NodeReservation, c, ask amount, whole bool, start, end time.Time) bool {
 	if !start.Before(end) {
-		return true, c // no time at all (over before from): nothing to fit
+		return true // no time at all (over before from): nothing to fit
 	}
 	var over []*devpodv1alpha1.NodeReservation
+	var sum amount
 	for _, o := range others {
 		if overlaps(o, start, end) {
 			if isWhole(o) {
-				return false, amount{}
+				return false
 			}
 			over = append(over, o)
 		}
 	}
-	peak := peakIn(over, c, start, end)
-	free := c.sub(peak).clamped()
 	if whole && len(over) > 0 {
-		return false, free
+		return false
 	}
-	return peak.add(ask).fits(c), free
-}
-
-// roomRefusal: why a reservation cannot be had — the most that is free
-// in its time, and the earliest start (zero: none ahead) when what it
-// asks would be.
-type roomRefusal struct {
-	Free     amount
-	Earliest time.Time
-}
-
-// checkRoom: nil when a reservation of ask (whole: the whole machine) for
-// [start, end) fits beside others from from on; else what is free, and the
-// earliest start, in steps from start, before start+horizon, where it
-// would (as long as asked).
-func checkRoom(others []*devpodv1alpha1.NodeReservation, c, ask amount, whole bool, start, end, from time.Time, step, horizon time.Duration) *roomRefusal {
-	ok, free := fitsIn(others, c, ask, whole, later(start, from), end)
-	if ok {
-		return nil
-	}
-	r := &roomRefusal{Free: free}
-	if step <= 0 {
-		return r
-	}
-	// whole steps from the start asked, as long as asked (what is before
-	// from does not matter)
-	d := end.Sub(start)
-	for s := start.Add(step); s.Before(start.Add(horizon)); s = s.Add(step) {
-		if !s.Add(d).After(from) {
-			continue
+	// (their sum uncapped: this asks whether they add up to more than the machine)
+	for _, t := range append([]time.Time{start}, startsIn(over, start, end)...) {
+		sum = amount{}
+		for _, o := range over {
+			if inForce(o, t) {
+				sum = sum.add(reservedOf(o, c))
+			}
 		}
-		if ok, _ := fitsIn(others, c, ask, whole, later(s, from), s.Add(d)); ok {
-			r.Earliest = s
-			break
+		if !sum.add(ask).fits(c) {
+			return false
 		}
 	}
-	return r
+	return true
 }
 
-// madeSkew: how far apart two reservations' making may be and still count
-// as at once — the API server's clock is to the second, and replicas'
-// clocks differ.
-const madeSkew = 2 * time.Second
-
-// madeByThen: a was made before b, or so near it that it may have been.
-func madeByThen(a, b *devpodv1alpha1.NodeReservation) bool {
-	return !a.CreationTimestamp.Time.After(b.CreationTimestamp.Time.Add(madeSkew))
-}
-
-// admitted: nr fits beside those of rs made by then, from from on (what is
-// past does not matter). Of two made at once that do not fit together,
-// the one whose maker looks second always gives way; if both look after
-// both are made, both do (and are asked for again).
-func admitted(rs []*devpodv1alpha1.NodeReservation, c amount, nr *devpodv1alpha1.NodeReservation, from time.Time) bool {
-	var before []*devpodv1alpha1.NodeReservation
-	for _, o := range rs {
-		if o.Name != nr.Name && madeByThen(o, nr) {
-			before = append(before, o)
+// startsIn: when those of rs that start inside (from, to) do.
+func startsIn(rs []*devpodv1alpha1.NodeReservation, from, to time.Time) []time.Time {
+	var out []time.Time
+	for _, nr := range rs {
+		if s := nr.Spec.Start.Time; s.After(from) && s.Before(to) {
+			out = append(out, s)
 		}
 	}
-	ok, _ := fitsIn(before, c, reservedOf(nr, c), isWhole(nr), later(nr.Spec.Start.Time, from), overAt(nr))
-	return ok
+	return out
 }
 
 func later(a, b time.Time) time.Time {
@@ -302,7 +269,9 @@ func later(a, b time.Time) time.Time {
 }
 
 // overbooked: by name, those of rs (one machine's) that do not fit beside
-// the others from from on — made before reservations held shares.
+// the others from from on — reservations may overlap past what the
+// machine has, and these are the ones that do: their holders share the
+// cards, who starts first having them.
 func overbooked(rs []*devpodv1alpha1.NodeReservation, c amount, from time.Time) map[string]bool {
 	out := map[string]bool{}
 	for _, nr := range rs {
@@ -312,7 +281,7 @@ func overbooked(rs []*devpodv1alpha1.NodeReservation, c amount, from time.Time) 
 				others = append(others, o)
 			}
 		}
-		if ok, _ := fitsIn(others, c, reservedOf(nr, c), isWhole(nr), later(nr.Spec.Start.Time, from), overAt(nr)); !ok {
+		if !fitsIn(others, c, reservedOf(nr, c), isWhole(nr), later(nr.Spec.Start.Time, from), overAt(nr)) {
 			out[nr.Name] = true
 		}
 	}
@@ -326,6 +295,9 @@ type placed struct {
 	Ask   amount
 	Since time.Time
 	Job   *jobRef
+	// Fixed: put there by an admin, by hand (operatorPin): no reservation
+	// clears it
+	Fixed bool
 }
 
 // jobRef: the queue job a rank is of, and whether it may be stopped.
@@ -355,11 +327,10 @@ func (l nodeLoad) with(other amount) nodeLoad {
 // leaving out the DevPod skip.
 func loadAt(c amount, rs []*devpodv1alpha1.NodeReservation, on []placed, t time.Time, skip string) nodeLoad {
 	l := nodeLoad{Cap: c, Held: map[string]amount{}, Use: map[string]amount{}}
+	l.Booked = held(rs, c, t)
 	for _, nr := range rs {
 		if inForce(nr, t) {
-			a := reservedOf(nr, c)
-			l.Booked = l.Booked.add(a)
-			l.Held[nr.Spec.User] = l.Held[nr.Spec.User].add(a)
+			l.Held[nr.Spec.User] = l.Held[nr.Spec.User].add(reservedOf(nr, c))
 		}
 	}
 	for _, p := range on {
@@ -401,7 +372,7 @@ func (l nodeLoad) refusal(node, owner string, needsRes bool, ask amount) *server
 		// resource is not this DevPod's
 		over := use.add(ask).sub(held)
 		if (ask.GPU <= 0 || over.GPU <= 0) && (ask.CPU <= 0 || over.CPU <= 0) {
-			return nil
+			return l.inUse(node, ask)
 		}
 		return &serverErr{http.StatusConflict, "RESERVATION_TOO_SMALL",
 			fmt.Sprintf("%s holds %s of node %s and uses %s: this DevPod takes %s more", owner, held, node, use, ask),
@@ -410,10 +381,31 @@ func (l nodeLoad) refusal(node, owner string, needsRes bool, ask amount) *server
 	added := use.add(ask).sub(held).clamped().sub(use.sub(held).clamped())
 	free := l.Cap.sub(l.Booked).sub(l.outside())
 	if added.fitsAsked(free) {
-		return nil
+		return l.inUse(node, ask)
 	}
 	return &serverErr{http.StatusConflict, "NO_ROOM",
 		fmt.Sprintf("node %s has %s free outside reservations: this DevPod takes %s", node, free.clamped(), ask),
+		map[string]any{"node": node, "free": free.clamped().view(), "ask": ask.view()}}
+}
+
+// codeInUse: a share is there, but what it asks is in use now.
+const codeInUse = "IN_USE"
+
+// inUse: why ask, though it fits what its owner holds or what is free of
+// reservations, cannot be had now — reservations may overlap past what
+// the machine has, a share is leave and not the cards, and all that runs
+// there, whoever's, has taken them: who starts first has them (nil: it
+// can be had).
+func (l nodeLoad) inUse(node string, ask amount) *serverErr {
+	free := l.Cap.sub(l.Other)
+	for _, use := range l.Use {
+		free = free.sub(use)
+	}
+	if ask.fitsAsked(free) {
+		return nil
+	}
+	return &serverErr{http.StatusConflict, codeInUse,
+		fmt.Sprintf("node %s has %s not in use now: this DevPod takes %s (reservations there overlap: who starts first has the cards)", node, free.clamped(), ask),
 		map[string]any{"node": node, "free": free.clamped().view(), "ask": ask.view()}}
 }
 
@@ -435,8 +427,8 @@ func toClear(c amount, rs []*devpodv1alpha1.NodeReservation, on []placed, other 
 	}
 	var cand []placed
 	for _, p := range on {
-		if p.Job != nil && !p.Job.Preemptible {
-			continue // a job that may not be stopped is never in a reservation's way
+		if p.Fixed || (p.Job != nil && !p.Job.Preemptible) {
+			continue // an operator's pin, a job that may not be stopped: never in a reservation's way
 		}
 		if b := beyond[useKey(p)]; b.GPU > 0 || b.CPU > 0 {
 			cand = append(cand, p)

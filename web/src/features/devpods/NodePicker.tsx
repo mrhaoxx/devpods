@@ -16,6 +16,7 @@ export function nodeLabel(n: NodeChoice): string {
   if (n.mine) bits.push(`你的预约至 ${fmtTime(n.mine.until)}`);
   else if (n.access === "reservation") bits.push("需预约");
   else if (n.access === "denied") bits.push("无权限");
+  else if (n.access === "view") bits.push("只读");
   return bits.join(" · ");
 }
 
@@ -23,6 +24,7 @@ export function nodeLabel(n: NodeChoice): string {
 export function nodeWarning(n: NodeChoice | undefined): string | null {
   if (!n) return null;
   if (n.access === "denied") return `${n.name}：你没有使用这台机器的权限。`;
+  if (n.access === "view") return `${n.name} 对你是只读的：只能查看，不能使用。`;
   if (n.access === "reservation") return `${n.name} 需要预约才能使用：先在「节点预约」里预约它，预约开始后再选。`;
   if (!n.ready) return `${n.name} 目前未就绪，DevPod 会一直等待。`;
   return null;

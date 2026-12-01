@@ -404,3 +404,20 @@ func TestJobOfRolesDetails(t *testing.T) {
 	n := submitRoles(t, p, alice, map[string]any{"yaml": both}, http.StatusCreated)
 	roundsUntil(t, p, "the job is said never to fit", func() bool { return jobNow(t, n.ID).Status.Reason == "never" })
 }
+
+// A role that declines the shared home (spec.home: none) has ranks that
+// decline it; the others' ranks do not.
+func TestJobOfRolesHomeNone(t *testing.T) {
+	p, _ := queueRig(t, "jh", "jh-alice")
+	build := strings.Replace(jobRole("build", "", "my/base:1", `["sleep", "infinity"]`, psRole), "spec:\n", "spec:\n  home: none\n", 1)
+	ci := jobRole("ci", "  annotations:\n    devpod.io/master: \"true\"\n", "my/ci:1", `["sh", "ci.sh"]`, psRole)
+	v := submitRoles(t, p, p.as("jh-alice"), map[string]any{"yaml": build + "---\n" + ci}, http.StatusCreated)
+	roundUntil(t, p, v.ID, devpodv1alpha1.JobStarting)
+	ranksBecome(t, v.ID, 2)
+	if got := p.get("jh-alice-" + v.ID + "-build-0").Spec.Home; got != devpodv1alpha1.HomeNone {
+		t.Fatalf("the build rank's home %q, want none", got)
+	}
+	if got := p.get("jh-alice-" + v.ID + "-ci-0").Spec.Home; got != "" {
+		t.Fatalf("the ci rank's home %q, want the cluster's", got)
+	}
+}

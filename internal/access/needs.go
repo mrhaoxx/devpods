@@ -110,6 +110,9 @@ func NormalizeEffect(e v1.AccessEffect) v1.AccessEffect {
 	if !e.Allow {
 		return v1.AccessEffect{}
 	}
+	if e.ReadOnly { // to see, no more: nothing else beside it means anything
+		return v1.AccessEffect{Allow: true, ReadOnly: true}
+	}
 	out := e
 	out.Privileged, out.Privileges = false, nil
 	if g := Grants(e); g.Privileged || len(g.Capabilities) > 0 || g.HostPID || g.HostIPC || g.HostNetwork {
@@ -127,7 +130,7 @@ func cleanPath(p string) string {
 
 // Refusal is why a decision does not admit a pod.
 type Refusal struct {
-	Code    string // ACL_DENIED or PRIVILEGE_DENIED
+	Code    string // ACL_DENIED, READ_ONLY or PRIVILEGE_DENIED
 	Message string
 }
 
@@ -136,6 +139,9 @@ type Refusal struct {
 func (d Decision) Admits(n Needs) *Refusal {
 	if !d.Allow {
 		return &Refusal{"ACL_DENIED", "you may not use this machine"}
+	}
+	if d.ReadOnly {
+		return &Refusal{"READ_ONLY", "this machine is read-only to you"}
 	}
 	g := Grants(d.AccessEffect)
 	deny := func(what string) *Refusal { return &Refusal{"PRIVILEGE_DENIED", what + " not allowed on this machine"} }

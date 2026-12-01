@@ -5,6 +5,7 @@
 // or the whole log on the server.
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { Job } from "../../data/api";
+import { useSocket, useSocketStatus } from "../../data/ws/hooks";
 import { Button } from "../../design/Button";
 import { Chip } from "../../design/Chip";
 import { Input } from "../../design/Form";
@@ -57,6 +58,14 @@ function Row({ line, prefix, query, current, wrap }: { line: Line; prefix: boole
 export function LogViewer({ job, rank, attempt }: { job: Job; rank: number | "all"; attempt: number }) {
   const attempts = job.attempts ?? 1;
   const earlier = attempt < attempts;
+  // the console's socket, where it is live: a running job's output comes
+  // over it; where it is not (none, away) the output has its own stream,
+  // as it always had
+  const socket = useSocket();
+  const socketState = useSocketStatus().status;
+  // asked of the socket unless it is away (or the console never answered
+  // one): not open yet, asking opens it
+  const socketLive = !!socket && socket.usable() && socketState !== "reconnecting";
   const ranks = useMemo(() => (rank === "all" ? (job.ranks ?? []).map((r) => r.rank) : [rank]), [rank, job.ranks]);
   const running = job.phase === "Running" || job.phase === "Starting";
   const rankLive = (r: number) => {
@@ -106,6 +115,49 @@ export function LogViewer({ job, rank, attempt }: { job: Job; rank: number | "al
     setFollow(true);
     bump();
     let alive = true;
+    if (live && socket && socketLive) {
+      // over the console's socket (design 2026-12-01): the same events, no
+      // connection of its own. It replays from the ranks' last lines each
+      // time it is asked for: asked again (it ended, lines were dropped for
+      // a page that fell behind), what was shown of it goes first.
+      const many = ranks.length > 1;
+      const params = { id: job.id, ranks: many ? "all" : ranks[0], ...(fromStart ? {} : { tailLines: TAIL_LINES }) };
+      let off = () => {};
+      let again = 0;
+      let asked = 0;
+      const ask = () => {
+        if (asked++ > 0) {
+          for (const r of ranks) b.clearRank(r);
+          bump();
+        }
+        off = socket.subscribe("job.output", params, {
+          onData: () => {},
+          onEvent: (event, text) => {
+            const [kind, r] = event.split(".");
+            b.event(many ? Number(r) : ranks[0], kind as LineEvent, text);
+            bump();
+          },
+          // lines were dropped for a page that reads slower than the job
+          // prints: said where they are missing, and the output goes on (asked
+          // for anew it would only fall behind again, opening its logs each time)
+          onBehind: () => {
+            for (const r of ranks) b.event(r, "line", "⋯ 输出太快，中间有一些行没有显示 ⋯");
+            bump();
+          },
+          // ended, or refused for now: asked for again while this is still what is shown
+          onError: () => {
+            if (alive) again = window.setTimeout(ask, RECONNECT_MS);
+          },
+        });
+      };
+      ask();
+      setLoaded(true);
+      return () => {
+        alive = false;
+        window.clearTimeout(again);
+        off();
+      };
+    }
     if (live && typeof EventSource !== "undefined") {
       // one stream: a rank's own, or — several ranks — all of them in one
       // (each event named with its rank), so a job of many ranks holds one
@@ -180,7 +232,7 @@ export function LogViewer({ job, rank, attempt }: { job: Job; rank: number | "al
       alive = false;
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [job.id, rankKey, attempt, live, fromStart]);
+  }, [job.id, rankKey, attempt, live, fromStart, socket, socketLive]);
 
   const all = buf.current.lines;
   const lines = wrap && all.length > WRAPPED_MAX ? all.slice(all.length - WRAPPED_MAX) : all;

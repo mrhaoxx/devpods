@@ -43,7 +43,7 @@ export function AdminQueuePage() {
   });
   const counts = list.data?.pages[0]?.counts;
   const rows = useMemo(() => listRows(list.data?.pages), [list.data]);
-  const table = useJobTable({ columns: ["position", "job", "owner", "state", "cluster", "size", "priority", "limit", "submitted", "actions"], now, onError: setActionError });
+  const table = useJobTable({ columns: ["position", "job", "owner", "state", "reason", "time", "cluster", "size", "priority", "limit", "submitted", "actions"], now, onError: setActionError });
 
   return (
     <div className="flex h-full min-h-0 flex-col">

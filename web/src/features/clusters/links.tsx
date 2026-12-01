@@ -6,11 +6,7 @@ import type { LinkStats } from "./api";
 
 export const ago = (iso?: string) => {
   if (!iso) return "—";
-  const s = Math.max(0, Math.round((Date.now() - new Date(iso).getTime()) / 1000));
-  if (s < 60) return "刚刚";
-  if (s < 3600) return `${Math.floor(s / 60)} 分钟前`;
-  if (s < 86400) return `${Math.floor(s / 3600)} 小时前`;
-  return `${Math.floor(s / 86400)} 天前`;
+  return `${fmtDuration(Date.now() - new Date(iso).getTime())} 前`; // exactly, to the second
 };
 
 const at = (iso: string) => new Date(iso).toLocaleString("zh-CN");

@@ -313,11 +313,11 @@ func validTitle(t string) (string, error) {
 // — and the DevPod shell that goes with it. Machine pins and the
 // console's allow-list go (the scheduler places ranks); a source with
 // its own disk is refused (ranks run on the shared home).
-func (s *Server) resolveTemplate(ctx context.Context, sess Session, from devpodv1alpha1.JobSource) (devpodv1alpha1.PodWorkloadSpec, string, *serverErr) {
+func (s *Server) resolveTemplate(ctx context.Context, sess Session, from devpodv1alpha1.JobSource) (tmpl devpodv1alpha1.PodWorkloadSpec, shell, home string, apiErr *serverErr) {
 	var src *devpodv1alpha1.DevPod
 	switch {
 	case from.DevPod != "" && from.Config != "":
-		return devpodv1alpha1.PodWorkloadSpec{}, "", badRequest("a job comes from a DevPod or from a config, not both")
+		return devpodv1alpha1.PodWorkloadSpec{}, "", "", badRequest("a job comes from a DevPod or from a config, not both")
 	case from.DevPod != "":
 		var dp devpodv1alpha1.DevPod
 		err := s.kc(ctx).Client.Get(ctx, types.NamespacedName{Namespace: s.NS, Name: from.DevPod}, &dp)
@@ -325,16 +325,16 @@ func (s *Server) resolveTemplate(ctx context.Context, sess Session, from devpodv
 			err = s.kc(ctx).Client.Get(ctx, types.NamespacedName{Namespace: s.NS, Name: sess.User + "-" + from.DevPod}, &dp)
 		}
 		if err != nil {
-			return devpodv1alpha1.PodWorkloadSpec{}, "", &serverErr{http.StatusNotFound, "NOT_FOUND", fmt.Sprintf("no DevPod %q", from.DevPod), nil}
+			return devpodv1alpha1.PodWorkloadSpec{}, "", "", &serverErr{http.StatusNotFound, "NOT_FOUND", fmt.Sprintf("no DevPod %q", from.DevPod), nil}
 		}
 		if dp.Spec.Owner != sess.User && !sess.Admin {
-			return devpodv1alpha1.PodWorkloadSpec{}, "", &serverErr{http.StatusForbidden, "FORBIDDEN", "a job is made from a DevPod of your own", nil}
+			return devpodv1alpha1.PodWorkloadSpec{}, "", "", &serverErr{http.StatusForbidden, "FORBIDDEN", "a job is made from a DevPod of your own", nil}
 		}
 		src = &dp
 	case from.Config != "":
 		c, apiErr := s.visibleConfig(ctx, sess, from.Config)
 		if apiErr != nil {
-			return devpodv1alpha1.PodWorkloadSpec{}, "", apiErr
+			return devpodv1alpha1.PodWorkloadSpec{}, "", "", apiErr
 		}
 		vars := map[string]string{}
 		for k, v := range from.Vars {
@@ -347,33 +347,33 @@ func (s *Server) resolveTemplate(ctx context.Context, sess Session, from devpodv
 		}
 		text, err := configvars.Render(c.Spec.Content, vars)
 		if err != nil {
-			return devpodv1alpha1.PodWorkloadSpec{}, "", &serverErr{http.StatusBadRequest, "BAD_VARIABLES", err.Error(), nil}
+			return devpodv1alpha1.PodWorkloadSpec{}, "", "", &serverErr{http.StatusBadRequest, "BAD_VARIABLES", err.Error(), nil}
 		}
 		dp, apiErr := s.buildDevPod(sess, CreateRequest{YAML: text})
 		if apiErr != nil {
-			return devpodv1alpha1.PodWorkloadSpec{}, "", apiErr
+			return devpodv1alpha1.PodWorkloadSpec{}, "", "", apiErr
 		}
 		src = dp
 	default:
-		return devpodv1alpha1.PodWorkloadSpec{}, "", badRequest("say where the ranks come from: a DevPod (from.devpod) or a config (from.config)")
+		return devpodv1alpha1.PodWorkloadSpec{}, "", "", badRequest("say where the ranks come from: a DevPod (from.devpod) or a config (from.config)")
 	}
 	if src.Spec.Pod == nil {
-		return devpodv1alpha1.PodWorkloadSpec{}, "", badRequest("a job's ranks are Pods: %s is a VM", src.Name)
+		return devpodv1alpha1.PodWorkloadSpec{}, "", "", badRequest("a job's ranks are Pods: %s is a VM", src.Name)
 	}
 	// the ranks are the console's writing of what the submitter wrote:
 	// the same guards as a DevPod of theirs (no Secrets, no service
 	// account, no admin's annotations)
 	if apiErr := s.checkWriting(sess, src); apiErr != nil {
-		return devpodv1alpha1.PodWorkloadSpec{}, "", apiErr
+		return devpodv1alpha1.PodWorkloadSpec{}, "", "", apiErr
 	}
 	if src.Spec.Persistence != nil {
-		return devpodv1alpha1.PodWorkloadSpec{}, "", badRequest("a job runs on the shared home: %s has a disk of its own (spec.persistence)", src.Name)
+		return devpodv1alpha1.PodWorkloadSpec{}, "", "", badRequest("a job runs on the shared home: %s has a disk of its own (spec.persistence)", src.Name)
 	}
 	tmp := src.DeepCopy()
 	access.SetAllowed(tmp, nil) // the console's allow-list
 	delete(tmp.Spec.Pod.Spec.NodeSelector, hostnameLabel)
 	tmp.Spec.Pod.Spec.NodeName = ""
-	return *tmp.Spec.Pod, src.Spec.Shell, nil
+	return *tmp.Spec.Pod, src.Spec.Shell, src.Spec.Home, nil
 }
 
 // applyPrivileges asks of the host what p says, over the template's.
@@ -430,8 +430,8 @@ func (s *Server) jobMachines(ctx context.Context, owner string, needs access.Nee
 			continue
 		}
 		d, admin := oa.decide(cluster, access.Node{Name: n.Name, Labels: n.Labels})
-		if !admin && !d.Allow {
-			continue
+		if !admin && (!d.Allow || d.ReadOnly) {
+			continue // not theirs to use (denied, or to see only)
 		}
 		usable++
 		if admin || d.Admits(needs) == nil {
@@ -612,12 +612,12 @@ func (s *Server) buildJob(ctx context.Context, sess Session, req JobRequest) (*d
 		}
 	}
 	var tmpl devpodv1alpha1.PodWorkloadSpec
-	var shell string
+	var shell, home string
 	if req.tmpl != nil {
 		tmpl, shell = *req.tmpl.DeepCopy(), req.shell
 	} else {
 		var apiErr *serverErr
-		if tmpl, shell, apiErr = s.resolveTemplate(ctx, sess, req.From); apiErr != nil {
+		if tmpl, shell, home, apiErr = s.resolveTemplate(ctx, sess, req.From); apiErr != nil {
 			return nil, apiErr
 		}
 	}
@@ -697,7 +697,7 @@ func (s *Server) buildJob(ctx context.Context, sess Session, req JobRequest) (*d
 	job := &devpodv1alpha1.Job{
 		Spec: devpodv1alpha1.JobSpec{
 			Cluster: cluster, Partition: req.Partition, AllowCrossCluster: req.AllowCrossCluster,
-			Owner: owner, Title: title, Source: req.From, Template: tmpl, Shell: shell, Attach: req.Attach,
+			Owner: owner, Title: title, Source: req.From, Template: tmpl, Shell: shell, Home: home, Attach: req.Attach,
 			Command: command, Args: req.Args, Workdir: req.Workdir, Env: env, Nodes: nodes, Tasks: tasks, TasksPerNode: per, GPUsPerNode: req.GPUs, GPUModel: model,
 			CPUsPerNode: *resource.NewMilliQuantity(cpuMilli, resource.DecimalSI), TimeLimit: metav1.Duration{Duration: limit},
 			Priority: req.Priority, Preemptible: req.Preemptible, Requeue: req.Requeue,
@@ -927,6 +927,9 @@ func (s *Server) handleListJobs(w http.ResponseWriter, r *http.Request) {
 	if s.Queue == nil {
 		s.writeErr(w, http.StatusNotFound, "QUEUE_OFF", "the queue is not on in this console", nil)
 		return
+	}
+	if s.topicSeen != nil {
+		s.topicSeen(r.Header.Get(topicHeader))
 	}
 	if jobListAsked(r) {
 		s.listJobsFiltered(w, r, sess)

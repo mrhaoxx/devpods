@@ -4,16 +4,20 @@
 // its wait picture stands in.
 import type { Job } from "../../data/api";
 import { dayStart, fmtClock, fmtTime } from "../../lib/reservations";
-import { fmtHours, lifeOf, type LifeSegment } from "./jobs";
+import { useSecond } from "../../design/Clock";
+import { fmtRan, jobEnded, lifeOf, type LifeSegment } from "./jobs";
 
 const WORD: Record<LifeSegment["kind"], string> = { wait: "等待", start: "启动", run: "运行", left: "剩" };
-const length = (ms: number) => (ms < 60_000 ? "<1m" : fmtHours(ms)); // a start of seconds is not "0m"
+const length = (ms: number) => fmtRan(ms); // exactly, to the second, as a clock: its shape does not change as it runs
 const MIN = 1.5; // % of the bar: a minute among hours still shows
 
 const tone = (s: LifeSegment) =>
   s.kind === "wait" ? "bg-idle/50" : s.kind === "start" ? "bg-warm" : s.kind === "left" ? "bg-run/15" : s.failed ? "bg-fail" : "bg-run";
 
-export function JobTimeline({ job, now }: { job: Job; now: number }) {
+export function JobTimeline({ job, now: given }: { job: Job; now: number }) {
+  // a job still going: its parts' lengths run by the second, as its clock does (an ended one's are what they were)
+  const live = useSecond();
+  const now = jobEnded(job) ? given : live;
   const life = lifeOf(job, now);
   if (!life) return null;
   const at = (t: number) => (dayStart(t) === dayStart(now) ? fmtClock(t) : fmtTime(t)); // not today: its day too
@@ -27,7 +31,7 @@ export function JobTimeline({ job, now }: { job: Job; now: number }) {
   const nowAt = life.now === undefined ? undefined : left < 0 ? 100 : widths.slice(0, left).reduce((a, b) => a + b, 0);
   const end = life.end ? `${at(life.end.at)} ${life.end.word}` : life.limitAt && life.limitAt > now ? `${at(life.limitAt)} 时限` : undefined;
   return (
-    <div role="group" aria-label="时间线" className="max-w-3xl">
+    <div role="group" aria-label="时间线">
       <div className="relative" aria-hidden>
         <div className="flex h-2.5 overflow-hidden rounded-sm bg-sunk">
           {life.segments.map((s, i) => (
@@ -45,7 +49,7 @@ export function JobTimeline({ job, now }: { job: Job; now: number }) {
         {life.segments.map((s) => (
           <span key={s.kind} className="inline-flex items-center gap-1">
             <i className={`inline-block size-2 rounded-[2px] ${tone(s)}`} />
-            {`${word(s)} ${length(s.to - s.from)}`}
+            {word(s)} <span className="mono tabular-nums">{length(s.to - s.from)}</span>
           </span>
         ))}
       </div>

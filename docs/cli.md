@@ -39,6 +39,7 @@ The login name `devpod` is configurable (`--cli-user`, chart value `gateway.cli.
 | `ports <name> public <port>…` / `private <port>…` | Open a port to anyone with the link, or back to owner, collaborators and admins only. |
 | `ports <name> reset` | Draw a new random address; every old link stops working. |
 | `ssh <name>` | Print the `ssh` command that logs into the DevPod. |
+| `exec [-d] [-i] <name> -- command…` | Run a command in a running DevPod: its output here, its exit code this command's. `-d` starts it and returns; `-i` gives it standard input. See [Running a command in a DevPod](#running-a-command-in-a-devpod). |
 | `nodes`, `users` | List nodes / users (admin). |
 | `migrate <name> <node\|->` | Pin a DevPod to a node; `-` lets the scheduler choose again (admin). |
 | `snapshot <devpod> [--name N] [--tag T] [--no-pause] [--detach]` | Save the DevPod's container as an image and follow the progress. **Ctrl-C or disconnecting cancels it**; `--detach` starts it and returns. See [Snapshots](#snapshots). |
@@ -82,6 +83,33 @@ layer sha256:1c2d… pushed
 - **Names**: `--name` defaults to the DevPod's name without your user-name prefix, `--tag` to a timestamp. The words `create`, `show`, `follow`, `cancel` and `rm` after `snapshot` are sub-commands; a DevPod that has one of those names is reached with `snapshot create <devpod>`.
 - **Your own image address**: `--image registry/path:tag` pushes somewhere other than your default address. That needs the registry's credentials: give `--username`; the password is asked for without echo on a terminal, or read from the first line of standard input (`--password-stdin` forces that). There is no `--password` flag: the password never goes on a command line, is not logged and never appears in the output. If you leave the credentials out and the address needs them, a terminal is asked for them; without a terminal the command fails with `PUSH_AUTH_REQUIRED`.
 - **Giving up following**: if no progress arrives for 60 s, or after 60 minutes, the command stops following (exit 1) and says how to re-attach. The snapshot itself goes on.
+
+## Running a command in a DevPod
+
+```sh
+dp exec alice-dev -- nvidia-smi                 # several words: a command and its arguments, kept as given
+dp exec alice-dev -- 'cd /work && make test'    # one word: a script
+dp exec -d alice-dev -- python serve.py         # started and left
+dp job exec --job k3f9a worker/1 -- hostname    # a replica of a job (ROLE, ROLE/I, or --rank N)
+```
+
+- The command runs as the DevPod's own does: in a login bash, in the container's working directory, with its environment and user. There is no terminal (`ssh <name>` is for that).
+- Waiting, its output and error output come here apart, and the exit code is the command's. `-d` returns once it has started: its output joins the DevPod's own (a job's: `job logs`), and how it ended is not kept — run it without `-d` to know.
+- `-i` gives the command what is on `dp`'s standard input (`dp exec -i dev -- tar x < src.tar`), as it is — bytes need not be text. Without `-i` standard input is not read. Through the gateway it is read whole first and sent with the command (at most 8 MiB); between a job's replicas it is passed on as it comes.
+- It works whatever the DevPod's login shell is (bash, zsh, fish, or the node's with `spec.shell: host`: the command still runs in the container).
+- One person runs at most 16 such commands at once; each is in the DevPod's history when it starts and when it ends.
+- Who may: whoever may open a terminal in the DevPod (its owner and collaborators). A token needs the scope `shell`. It goes through the SSH gateway like any login, so it is recorded and listed as a session.
+- From inside a DevPod `exec` is not available (a DevPod's collaborators can call `dp` too; use a token there). A job's rank runs commands in its job's replicas with `job exec`, below.
+
+### Between a job's replicas
+
+Inside a rank, `dp job exec ROLE[/I] -- command…` reaches the other replica **straight**: every rank of a job holds that job's own key, and each rank lets it in. The rank asks the cluster's own agent where the peer is — the agent answers from the cluster's DevPods, without asking the console — and connects to it there. Both sides are proved: the caller by the job's key, the peer by a host key only the job's key gives — something else listening at that address is not spoken to. Nothing leaves the cluster. Interrupting `dp` sends the command SIGTERM. (It needs the cluster's agent, controller and supervisor of this version.)
+
+The job's key comes from a seed of the cluster's own (the Secret `devpod-job-key-seed` in the DevPods' namespace, made by the controller the first time): deleting it changes every later job's key, and running jobs' ranks stop reaching ranks started after.
+
+Replicas are equal: any of them runs commands in, stops (`job stop`) or starts again (`job restart`) any other. The master role is only the one whose end ends the job (its own replicas are not stopped: cancel the job).
+
+**In a job's rank `dp` does only that job's business**: `job peers`, `wait`, `stop`, `restart`, `exec`, `show`, `logs` of its own job, and `snapshot` of its replicas (named `ROLE[/I]`), with `snapshot show|follow|cancel` of those. It cannot submit or cancel jobs, see the queue, reserve, or touch anything else of its owner's. A job that needs more is given a token (`DEVPOD_URL`, `DEVPOD_TOKEN` in its environment): `dp` then acts as that token.
 
 ## Output and exit status
 
@@ -242,6 +270,35 @@ train:
     - curl -fsSL "$DEVPOD_URL/dp/download/linux/amd64" -o dp && chmod +x dp
     - ./dp job submit --from-config alice-train -N 2 --gpus 8 -t 12h -- torchrun train.py
 ```
+
+### Building an image in CI
+
+An image is built by running the install in a container and saving that container (a snapshot). A job of two roles does it in one step: `build` is the environment — it declines the shared home (`spec.home: none`), so what the install writes is the container's own and is in the image — and the master drives it and saves it.
+
+```yaml
+# image.yaml
+apiVersion: devpod.io/v1alpha1
+kind: DevPod
+metadata: {name: build}
+spec:
+  home: none                      # no shared home: pip, conda, caches land in the image
+  pod: {spec: {containers: [{name: dev, image: nvcr.io/nvidia/cuda:12.4.1-devel-ubuntu22.04, command: [sleep, infinity]}]}}
+---
+apiVersion: devpod.io/v1alpha1
+kind: DevPod
+metadata: {name: ci, annotations: {devpod.io/master: "true"}}
+spec:
+  pod: {spec: {containers: [{name: dev, image: alpine:3.20}]}}
+```
+
+```sh
+./dp job submit -f image.yaml -t 1h --env REV="$GITHUB_SHA" -- sh -c '
+  dp job wait --running build &&
+  dp job exec build -- "git clone --depth 1 https://example.com/me/proj /src && pip install -r /src/requirements.txt" &&
+  dp snapshot build --name proj --tag "$REV"'
+```
+
+(After `--` a job takes a command and its arguments, so a script is given to `sh -c`; `job exec` takes one word as a script itself.) The master's exit code is the job's and the step's: a failed install or snapshot fails the pipeline. When the master ends the job does, and `build` is removed. The token needs `jobs:write` and `jobs:read`; inside the job nothing of the token is used — the ranks act for their job only.
 
 The same is open to any HTTP client: `POST /api/cli` with
 `Authorization: Bearer dpt_…` and `{"argv": [...]}` answers newline-delimited

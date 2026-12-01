@@ -11,7 +11,7 @@ describe("reservation time math", () => {
   it("snaps to slots and days in Shanghai time", () => {
     expect(slotStart(now, G)).toBe(at("2026-11-12T02:00:00Z"));
     expect(dayStart(now)).toBe(at("2026-11-11T16:00:00Z")); // local midnight
-    expect(fmtTime(now)).toBe("11-12 10:10");
+    expect(fmtTime(now)).toBe("11-12 10:10:00"); // to the second
     expect(fmtDay(now)).toBe("11/12 四");
     expect(toInput(now)).toBe("2026-11-12T10:10");
     expect(fromInput("2026-11-12T10:30")).toBe(at("2026-11-12T02:30:00Z"));
@@ -38,6 +38,8 @@ describe("reservation time math", () => {
     expect(periodError(slot - G, slot + G, rules, now)).toMatch(/已经过去/);
     expect(periodError(slot + 15 * 86_400_000, slot + 15 * 86_400_000 + G, rules, now)).toMatch(/最多提前 14 天/);
     expect(fmtSpan(90 * 60_000)).toBe("1 小时 30 分钟");
+    expect(fmtSpan(61_500)).toBe("1 分钟 1 秒"); // exactly: never rounded to the minute
+    expect(fmtSpan(0)).toBe("0 秒");
   });
 });
 

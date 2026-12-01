@@ -21,6 +21,7 @@ import (
 	"os/signal"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"sync/atomic"
 	"syscall"
@@ -59,10 +60,17 @@ func inUserContainer(pid int, exe string) bool {
 // jobLogPath: where a job's rank keeps what sshd and the supervisor say.
 const jobLogPath = "/tmp/.devpod-supervisor.log"
 
+// runDir: where what the supervisor writes while it runs goes.
+const runDir = config.RunDir
+
 func main() {
 	// sshd running root's shell for host or a login command (login.go)
 	if strings.TrimPrefix(filepath.Base(os.Args[0]), "-") == "devpod-login" {
 		os.Exit(runLogin(os.Args[1:]))
+	}
+	// a command run in the DevPod from outside it (exec.go)
+	if filepath.Base(os.Args[0]) == "devpod-exec" {
+		os.Exit(runExec(os.Args[1:]))
 	}
 	// dp, and sbatch / squeue / scancel: the console's CLI (internal/dpclient)
 	if name := filepath.Base(os.Args[0]); slices.Contains(dpclient.Names, name) {
@@ -93,6 +101,15 @@ func main() {
 	if port := os.Getenv("SUPERVISOR_SSHD_PORT"); port != "" {
 		sshdArgs = append(sshdArgs, "-p", port)
 	}
+	// what is written while it runs goes to the directory mounted for it
+	run := runtimeDir(runDir)
+	if run != "" {
+		// which process the supervisor is, for devpod-exec
+		_ = os.WriteFile(supervisorPIDFile, []byte(strconv.Itoa(os.Getpid())+"\n"), 0o644)
+	}
+	// sshd keeps no pid file: the supervisor holds it itself, and
+	// /run/sshd.pid only stayed in images
+	sshdArgs = append(sshdArgs, "-o", "PidFile=none")
 	// Resolve the shell decision ONCE, then use it to (a) patch
 	// /etc/passwd so sshd's pre-auth `pw_shell` check passes, and (b)
 	// inject sshd SetEnv flags. Doing both from the same decision
@@ -120,7 +137,7 @@ func main() {
 	jobMode := os.Getenv("SUPERVISOR_JOB") == "true"
 	sshdOut := io.Writer(os.Stderr)
 	if jobMode {
-		if f, err := os.OpenFile(jobLogPath, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600); err == nil {
+		if f, err := os.OpenFile(supervisorLogPath(run), os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600); err == nil {
 			sshdOut, infoOut = f, f
 		} else {
 			sshdOut, infoOut = io.Discard, io.Discard
@@ -410,7 +427,7 @@ func runBootstrap() int {
 	if err := os.Symlink("../devpod-supervisor", link); err != nil {
 		fmt.Fprintf(os.Stderr, "supervisor bootstrap: devpod-login: %v\n", err)
 	}
-	for _, name := range dpclient.Names {
+	for _, name := range append([]string{"devpod-exec"}, dpclient.Names...) {
 		if err := os.Symlink("../devpod-supervisor", filepath.Join(dst, "bin", name)); err != nil {
 			fmt.Fprintf(os.Stderr, "supervisor bootstrap: %s: %v\n", name, err)
 		}

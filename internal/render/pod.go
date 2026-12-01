@@ -44,6 +44,7 @@ func Pod(dp *devpodv1alpha1.DevPod, cfg *devpodv1alpha1.GatewayConfig) (*corev1.
 	user.Volumes = append(user.Volumes,
 		supervisorBinVolume(),
 		hostKeySecretVolume(dp),
+		supervisorRunVolume(),
 	)
 
 	// Optional persistence volume (unchanged from M2).
@@ -55,7 +56,8 @@ func Pod(dp *devpodv1alpha1.DevPod, cfg *devpodv1alpha1.GatewayConfig) (*corev1.
 	}
 
 	// Optional hostPath home directory injection from shared filesystem.
-	if cfg.Spec.HomeDir != nil && dp.Spec.Persistence == nil {
+	// (not for a DevPod that declines it: spec.home none)
+	if cfg.Spec.HomeDir != nil && dp.Spec.Persistence == nil && dp.Spec.Home != devpodv1alpha1.HomeNone {
 		injectHostPathHome(user, dp, cfg)
 	}
 
@@ -129,6 +131,7 @@ func wrapTargetWithSupervisor(spec *corev1.PodSpec, dp *devpodv1alpha1.DevPod, c
 		c.VolumeMounts = append(c.VolumeMounts,
 			corev1.VolumeMount{Name: VolumeSupervisorBin, MountPath: "/opt/devpod", ReadOnly: true},
 			corev1.VolumeMount{Name: VolumeSupervisorHost, MountPath: "/etc/devpod", ReadOnly: true},
+			corev1.VolumeMount{Name: VolumeSupervisorRun, MountPath: RunDir},
 		)
 
 		// Tune the supervisor via env so the binary stays generic.
@@ -166,6 +169,20 @@ func bootstrapInitContainer(supervisorImage string) corev1.Container {
 		},
 		VolumeMounts: []corev1.VolumeMount{
 			{Name: VolumeSupervisorBin, MountPath: "/devpod-bin"},
+		},
+	}
+}
+
+// supervisorRunVolume: what the supervisor writes while the DevPod runs
+// (RunDir) — in memory, small, gone with the Pod, and never part of the
+// container's own filesystem: a snapshot does not hold the sshd log (who
+// connected, from where) or the audit's hook files.
+func supervisorRunVolume() corev1.Volume {
+	limit := resource.MustParse("16Mi")
+	return corev1.Volume{
+		Name: VolumeSupervisorRun,
+		VolumeSource: corev1.VolumeSource{
+			EmptyDir: &corev1.EmptyDirVolumeSource{Medium: corev1.StorageMediumMemory, SizeLimit: &limit},
 		},
 	}
 }

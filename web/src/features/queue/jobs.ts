@@ -4,13 +4,23 @@ import type { Job } from "../../data/api";
 import type { Tone } from "../../design/Badge";
 import { dayStart, fmtClock, fmtTime } from "../../lib/reservations";
 
-/** fmtHours: 3h, 1h30m, 40m. */
+/** fmtHours: a length of time that is set, not running (a time limit), exactly — 24h, 1h30m, 1h0m30s is "1h30s", 40s (days as hours).
+ *  One that runs is fmtRan: its shape must not change from second to second. */
 export function fmtHours(ms: number): string {
-  const m = Math.max(0, Math.round(ms / 60_000));
-  const h = Math.floor(m / 60);
-  if (h > 0 && m % 60) return `${h}h${m % 60}m`;
-  if (h > 0) return `${h}h`;
-  return `${m}m`;
+  let s = Math.max(0, Math.floor(ms / 1000));
+  const h = Math.floor(s / 3600);
+  s -= h * 3600;
+  const m = Math.floor(s / 60);
+  s -= m * 60;
+  return [h && `${h}h`, m && `${m}m`, s && `${s}s`].filter(Boolean).join("") || "0s";
+}
+
+/** fmtRan: a length of time that runs, as a clock — 0:42, 21:42, 5:21:42 — exact to the second, its shape steady. */
+export function fmtRan(ms: number): string {
+  const s = Math.max(0, Math.floor(ms / 1000));
+  const two = (n: number) => String(n).padStart(2, "0");
+  const h = Math.floor(s / 3600);
+  return h > 0 ? `${h}:${two(Math.floor((s % 3600) / 60))}:${two(s % 60)}` : `${Math.floor(s / 60)}:${two(s % 60)}`;
 }
 
 /** ranksOf: how many ranks a job has. */
@@ -20,15 +30,17 @@ export const ranksOf = (j: Pick<Job, "nodes" | "tasks">) => (j.tasks && j.tasks 
 export const askText = (r: { replicas: number; gpus?: number; cpus: number }, model?: string) =>
   `${r.replicas > 1 ? `${r.replicas}×` : ""}${r.gpus ? `${r.gpus} 卡${model ? ` ${model}` : ""}` : `${r.cpus} 核`}`;
 
-/** sizeText: "2 台 × 8 卡" (one rank on each machine), "1 台 × 2 任务 × 1 卡", "6 任务 × 1 卡" (packed), cores for a job without cards, its GPU model after;
+/** sizeText: how big a job is, in words — "4 卡" (one rank on one machine), "2 台 · 每台 8 卡" (one rank on each),
+ * "2 台 · 每台 2 个任务 · 每个 1 卡", "6 个任务 · 每个 1 卡" (packed); cores for a job without cards; its GPU model after;
  * a job of roles by its roles, "prefill 8 卡 + decode 2×8 卡 + router 8 核" (its own fields are a summary: the largest ask, all the ranks). */
 export const sizeText = (j: Pick<Job, "nodes" | "gpus" | "cpus"> & Partial<Pick<Job, "tasks" | "tasksPerNode" | "gpuModel" | "roles">>) => {
   if (j.roles?.length) return j.roles.map((r) => `${r.name} ${askText(r)}`).join(" + ");
-  const each = j.gpus > 0 ? `${j.gpus} 卡${j.gpuModel ? `（${j.gpuModel}）` : ""}` : `${j.cpus} 核`;
+  const each = j.gpus > 0 ? `${j.gpus} 卡` : `${j.cpus} 核`;
+  const model = j.gpus > 0 && j.gpuModel ? ` · ${j.gpuModel}` : "";
   const ranks = ranksOf(j);
-  if (ranks === j.nodes) return `${j.nodes} 台 × ${each}`;
-  if (j.nodes > 0) return `${j.nodes} 台 × ${ranks / j.nodes} 任务 × ${each}`;
-  return `${ranks} 任务 × ${each}`;
+  if (ranks === j.nodes) return (j.nodes === 1 ? each : `${j.nodes} 台 · 每台 ${each}`) + model;
+  if (j.nodes > 0) return `${j.nodes} 台 · 每台 ${ranks / j.nodes} 个任务 · 每个 ${each}${model}`;
+  return `${ranks} 个任务 · 每个 ${each}${model}`;
 };
 
 /** whenText: 今天 14:00, 明天 02:10, or the date and time. */
@@ -145,7 +157,7 @@ export function stateText(j: Job, now: number): string {
       const since = j.attemptAt ?? (j.phase === "Running" ? j.startedAt : undefined);
       if (!since) return word;
       const ran = now - Date.parse(since);
-      return `${word} · 已 ${fmtHours(ran)}，最多再 ${fmtHours(j.timeLimitSeconds * 1000 - ran)}`;
+      return `${word} · 已 ${fmtRan(ran)}，最多再 ${fmtRan(j.timeLimitSeconds * 1000 - ran)}`;
     }
     case "Succeeded":
       return "已完成";

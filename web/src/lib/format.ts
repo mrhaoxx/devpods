@@ -14,8 +14,11 @@ export function fmtBytes(n: number): string {
   return `${v.toFixed(1)}${UNITS[i]}`;
 }
 
-// fmtDuration shows the largest unit plus the next one when non-zero:
-// 42s, 45m, 2h12m, 2d6h.
+// fmtDuration says a length of time exactly, to the second, in a shape
+// that does not change as it runs: from its largest unit down to seconds,
+// every unit there, those after the first two figures wide — 42s, 45m00s,
+// 2h12m04s, 2d06h00m03s. Never rounded (the product owner, 2026-12-01: no
+// imprecise time anywhere), and nothing beside it jumps as a second passes.
 export function fmtDuration(ms: number): string {
   let s = Math.max(0, Math.floor(ms / 1000));
   const d = Math.floor(s / 86400);
@@ -24,9 +27,10 @@ export function fmtDuration(ms: number): string {
   s -= h * 3600;
   const m = Math.floor(s / 60);
   s -= m * 60;
-  if (d > 0) return h ? `${d}d${h}h` : `${d}d`;
-  if (h > 0) return m ? `${h}h${m}m` : `${h}h`;
-  if (m > 0) return s ? `${m}m${s}s` : `${m}m`;
+  const two = (n: number) => String(n).padStart(2, "0");
+  if (d > 0) return `${d}d${two(h)}h${two(m)}m${two(s)}s`;
+  if (h > 0) return `${h}h${two(m)}m${two(s)}s`;
+  if (m > 0) return `${m}m${two(s)}s`;
   return `${s}s`;
 }
 

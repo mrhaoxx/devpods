@@ -50,47 +50,16 @@ func TestBookedPeak(t *testing.T) {
 		got  amount
 		want amount
 	}{
-		{"booked 10:10", bookedAt(rs, cap8, at(10, 10)), amount{9, 193000}},
-		{"booked 10:30", bookedAt(rs, cap8, at(10, 30)), amount{8, 192000}},
+		// what reservations hold together is never more than the machine:
+		// they may overlap past it (a whole one and a card more, at 10:10)
+		{"held 10:10", held(rs, cap8, at(10, 10)), amount{8, 192000}},
+		{"held 10:30", held(rs, cap8, at(10, 30)), amount{8, 192000}},
 		{"peak 10:30-11:30", peakIn(rs, cap8, at(10, 30), at(11, 30)), amount{8, 192000}},
 		{"peak 11-12", peakIn(rs, cap8, at(11, 0), at(12, 0)), amount{4, 96000}},
 	} {
 		if c.got != c.want {
 			t.Errorf("%s: %+v, want %+v", c.name, c.got, c.want)
 		}
-	}
-}
-
-func TestCheckRoom(t *testing.T) {
-	step, horizon := 30*time.Minute, 14*24*time.Hour
-	whole := []*devpodv1alpha1.NodeReservation{rsvOf("r1", "alice", at(10, 0), at(11, 0), -1, "")}
-	if r := checkRoom(whole, cap8, amount{4, 96000}, false, at(10, 0), at(11, 0), at(9, 0), step, horizon); r == nil || r.Free != (amount{}) || !r.Earliest.Equal(at(11, 0)) {
-		t.Errorf("against a whole one: %+v", r)
-	}
-	if r := checkRoom(whole, cap8, amount{4, 96000}, false, at(11, 0), at(12, 0), at(9, 0), step, horizon); r != nil {
-		t.Errorf("after a whole one: %+v", r)
-	}
-	halves := []*devpodv1alpha1.NodeReservation{
-		rsvOf("r1", "alice", at(10, 0), at(11, 0), 4, "96"),
-		rsvOf("r2", "bob", at(10, 0), at(11, 0), 4, "96"),
-	}
-	if r := checkRoom(halves, cap8, cap8, true, at(10, 30), at(11, 30), at(9, 0), step, horizon); r == nil || !r.Earliest.Equal(at(11, 0)) {
-		t.Errorf("whole over two halves: %+v", r)
-	}
-	if r := checkRoom(halves[:1], cap8, amount{4, 96000}, false, at(10, 0), at(11, 0), at(9, 0), step, horizon); r != nil {
-		t.Errorf("the other half: %+v", r)
-	}
-	if r := checkRoom(halves[:1], cap8, amount{5, 96000}, false, at(10, 0), at(11, 0), at(9, 0), step, horizon); r == nil || r.Free != (amount{4, 96000}) {
-		t.Errorf("more than the other half: %+v", r)
-	}
-	// asked from the current slot (10:00, now 10:10): what would be free is
-	// a slot start, with the whole length asked
-	if r := checkRoom(whole, cap8, amount{4, 96000}, false, at(10, 0), at(11, 0), at(10, 10), step, horizon); r == nil || !r.Earliest.Equal(at(11, 0)) {
-		t.Errorf("from the current slot: %+v", r)
-	}
-	// a machine whose capacity is unknown: a whole one is still exclusive
-	if r := checkRoom(whole, amount{}, amount{}, true, at(10, 0), at(11, 0), at(9, 0), step, horizon); r == nil {
-		t.Error("two whole reservations on a 0-capacity machine overlap")
 	}
 }
 
@@ -102,25 +71,6 @@ func TestReservedOfOneAmount(t *testing.T) {
 	nr.Spec.CPU = &c
 	if got := reservedOf(nr, cap8); got != (amount{0, 16000}) {
 		t.Errorf("cores alone: %+v", got)
-	}
-}
-
-func TestAdmitted(t *testing.T) {
-	a := rsvOf("a", "alice", at(10, 0), at(11, 0), -1, "")
-	b := rsvOf("b", "bob", at(10, 30), at(11, 30), -1, "")
-	b.CreationTimestamp = metav1.NewTime(at(9, 1))
-	rs := []*devpodv1alpha1.NodeReservation{b, a}
-	if !admitted(rs, cap8, a, at(9, 0)) || admitted(rs, cap8, b, at(9, 0)) {
-		t.Errorf("the earlier keeps it: a %v b %v", admitted(rs, cap8, a, at(9, 0)), admitted(rs, cap8, b, at(9, 0)))
-	}
-	// made in the same second, or a second apart (the API server's clock
-	// is to the second, and replicas' clocks differ): neither keeps it — of
-	// two creators, the one that looks second always gives way
-	for _, d := range []time.Duration{0, time.Second} {
-		b.CreationTimestamp = metav1.NewTime(a.CreationTimestamp.Add(d))
-		if admitted(rs, cap8, a, at(9, 0)) || admitted(rs, cap8, b, at(9, 0)) {
-			t.Errorf("made %s apart: a %v b %v", d, admitted(rs, cap8, a, at(9, 0)), admitted(rs, cap8, b, at(9, 0)))
-		}
 	}
 }
 
@@ -138,9 +88,6 @@ func TestOverbooked(t *testing.T) {
 	wholes[1].Spec.Start = metav1.NewTime(at(10, 0))
 	if o := overbooked(wholes, cap8, at(10, 20)); o["a"] || o["b"] {
 		t.Errorf("overlapping only before now: %v", o)
-	}
-	if !admitted(wholes, cap8, wholes[1], at(10, 20)) {
-		t.Error("b, overlapping a only before now, gives way")
 	}
 }
 
@@ -160,6 +107,40 @@ func TestLoadRefusal(t *testing.T) {
 	}
 	if e := l.refusal("n1", "bob", false, amount{5, 0}); e == nil || e.Code != "NO_ROOM" {
 		t.Errorf("bob past the unreserved half: %+v", e)
+	}
+}
+
+// Reservations that overlap past what the machine has: the machine is
+// all held (closed to who holds none), each holder may use up to their
+// share — and who starts first has the cards: one whose share is there
+// finds them in use, whatever door it comes by.
+func TestOverlappingHolders(t *testing.T) {
+	now := at(10, 30)
+	rs := []*devpodv1alpha1.NodeReservation{rsvOf("r1", "alice", at(10, 0), at(11, 0), -1, ""), rsvOf("r2", "bob", at(10, 0), at(11, 0), -1, "")}
+	l := loadAt(cap8, rs, []placed{runningOn("a1", "alice", amount{6, 0}, at(10, 0))}, now, "")
+	if l.Booked != cap8 {
+		t.Fatalf("two whole reservations hold %+v, want the machine", l.Booked)
+	}
+	for _, needsRes := range []bool{true, false} {
+		if e := l.refusal("n1", "bob", needsRes, amount{2, 0}); e != nil {
+			t.Errorf("bob, two cards beside alice's six (needsRes %v): %+v", needsRes, e)
+		}
+		if e := l.refusal("n1", "bob", needsRes, amount{4, 0}); e == nil || e.Code != codeInUse {
+			t.Errorf("bob, four cards with two left (needsRes %v): %+v — want IN_USE", needsRes, e)
+		}
+	}
+	if e := l.refusal("n1", "carol", false, amount{1, 0}); e == nil || e.Code != "NO_ROOM" {
+		t.Errorf("carol, who holds nothing, on a machine all held: %+v", e)
+	}
+	// nobody is cleared for another holder; one who holds nothing is
+	on := []placed{runningOn("a1", "alice", amount{6, 0}, at(10, 0)), runningOn("b1", "bob", amount{2, 0}, at(10, 5)), runningOn("c1", "carol", amount{0, 4000}, at(9, 0))}
+	if got := toClear(cap8, rs, on, amount{}, now); len(got) != 1 || got[0].DP.Name != "c1" {
+		t.Errorf("cleared %v, want carol's alone", dpNames(got))
+	}
+	// an operator's pin is nobody's to clear
+	on[2].Fixed = true
+	if got := toClear(cap8, rs, on, amount{}, now); len(got) != 0 {
+		t.Errorf("cleared %v, want nobody (the one in the way is an operator's pin)", dpNames(got))
 	}
 }
 

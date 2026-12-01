@@ -12,13 +12,15 @@
 {{- end -}}
 
 {{/* devpod.telemetry.viaAgent: "true" when this cluster's DevPods post
-     their telemetry to the agent, which takes it to the console over its
-     link: in a cluster managed from elsewhere, and in the console's own
-     cluster with agent.telemetryOverLink (DevPods on the host network, which
-     the receiver's policy does not admit, reach the agent). */}}
+     their telemetry and dp's calls to the agent, which takes them to the
+     console over its link: wherever there is an agent — in a cluster
+     managed from elsewhere always, and in the console's own cluster
+     unless agent.telemetryOverLink is false. A DevPod's machine may
+     reach nothing else: on the host network the receiver's policy does
+     not admit it, and a job's machine may have its network held in. */}}
 {{- define "devpod.telemetry.viaAgent" -}}
 {{- $a := .Values.agent | default dict -}}
-{{- if or (include "devpod.telemetry.forward" .) (and (dig "enabled" false $a) (dig "telemetryOverLink" false $a)) -}}true{{- end -}}
+{{- if or (include "devpod.telemetry.forward" .) (and (dig "enabled" false $a) (ne (toString (dig "telemetryOverLink" true $a)) "false")) -}}true{{- end -}}
 {{- end -}}
 {{- define "devpod.telemetry.on" -}}
 {{- $t := .Values.telemetry | default dict -}}

@@ -17,7 +17,6 @@ import (
 
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
-	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -275,7 +274,6 @@ func (s *Server) remakeRank(ctx context.Context, cc *clusters.ClusterClients, j 
 		}
 		return internalIP(&n)
 	}
-	hostNet := j.Spec.Template.Spec.HostNetwork
 	lead := masterRank(j)
 	leadNode := ""
 	var addrs []string
@@ -284,15 +282,17 @@ func (s *Server) remakeRank(ctx context.Context, cc *clusters.ClusterClients, j 
 			leadNode = rk.Node
 		}
 	}
-	if hostNet {
-		addrs = make([]string, j.Spec.Ranks())
-		for _, rk := range j.Status.Ranks {
-			if int(rk.Rank) < len(addrs) {
-				addrs[rk.Rank] = ipOf(rk.Node)
+	// the ranks on the host's network are reached at their machine's
+	// address (each role's own template says which they are)
+	for _, rk := range j.Status.Ranks {
+		if int(rk.Rank) < int(j.Spec.Ranks()) && rankHostNet(j, rk.Rank) {
+			if addrs == nil {
+				addrs = make([]string, j.Spec.Ranks())
 			}
+			addrs[rk.Rank] = ipOf(rk.Node)
 		}
 	}
-	dp := rankDevPodAt(j, r, node, s.NS, masterAddr(j, rankNameOf(j, lead), s.NS, hostNet, ipOf(leadNode)), addrs)
+	dp := rankDevPodAt(j, r, node, s.NS, masterAddr(j, rankNameOf(j, lead), s.NS, rankHostNet(j, lead), ipOf(leadNode)), addrs)
 	dp.Annotations[attemptAnnotation] = itoa(j.Status.Attempts) // of this start, not a next one
 	if err := rcc.Client.Create(rctx, dp); err != nil {
 		if !apierrors.IsAlreadyExists(err) {
@@ -690,44 +690,25 @@ func (s *Server) queueViewFor(ctx context.Context, cc *clusters.ClusterClients, 
 
 // jobsByID: the queue's jobs not ended, by id (none with the queue off).
 func (s *Server) jobsByID(ctx context.Context) map[string]*devpodv1alpha1.Job {
+	return s.jobsByIDFrom(ctx, s.Reader)
+}
+
+// jobsByIDFrom: jobsByID as from says — the API server (the scheduler's
+// and the reservations' look), or the cache (a page's picture, asked for
+// by many and often).
+func (s *Server) jobsByIDFrom(ctx context.Context, from client.Reader) map[string]*devpodv1alpha1.Job {
 	out := map[string]*devpodv1alpha1.Job{}
 	if s.Queue == nil {
 		return out
 	}
 	var all devpodv1alpha1.JobList
-	if err := s.Reader.List(ctx, &all); err != nil {
+	if err := from.List(ctx, &all); err != nil {
 		slog.Warn("queue", "err", err)
 		return out
 	}
 	for i := range all.Items {
 		if !jobEnded(all.Items[i].Status.Phase) {
 			out[all.Items[i].Name] = &all.Items[i]
-		}
-	}
-	return out
-}
-
-// jobHolds: in-memory reservations for what cluster's running (or
-// starting) jobs that may not be stopped hold on node, until their time
-// limit — a reservation there and then must leave them room.
-func (s *Server) jobHolds(ctx context.Context, cluster, node string, now time.Time) []*devpodv1alpha1.NodeReservation {
-	var out []*devpodv1alpha1.NodeReservation
-	for _, j := range s.jobsByID(ctx) {
-		if !jobIn(j, cluster) || j.Spec.Preemptible || (j.Status.Phase != devpodv1alpha1.JobStarting && j.Status.Phase != devpodv1alpha1.JobRunning) {
-			continue
-		}
-		since := jobSince(j, now)
-		for _, r := range j.Status.Ranks {
-			if r.Node != node || rankCluster(j, r.Rank) != cluster {
-				continue
-			}
-			ask := rankAsk(j, r.Rank) // a job of roles: its role's
-			gpu, cpu := int32(ask.GPU), *resource.NewMilliQuantity(ask.CPU, resource.DecimalSI)
-			out = append(out, &devpodv1alpha1.NodeReservation{
-				ObjectMeta: metav1.ObjectMeta{Name: "job-" + j.Name + "-" + itoa(r.Rank)},
-				Spec: devpodv1alpha1.NodeReservationSpec{Cluster: cluster, Node: node, User: j.Spec.Owner,
-					Start: metav1.NewTime(since), End: metav1.NewTime(since.Add(j.Spec.TimeLimit.Duration)), GPU: &gpu, CPU: &cpu},
-			})
 		}
 	}
 	return out
@@ -774,8 +755,14 @@ func (s *Server) handleJobsFree(w http.ResponseWriter, r *http.Request) {
 		s.writeErr(w, http.StatusNotFound, "QUEUE_OFF", "the queue is not on in this console", nil)
 		return
 	}
+	s.writeJSON(w, http.StatusOK, map[string]any{"items": s.queueFreeFor(r, sess)})
+}
+
+// queueFreeFor: what the queue can use now in each cluster sess is shown,
+// on the machines they may use (GET /api/jobs/free, and 任务's strip).
+func (s *Server) queueFreeFor(r *http.Request, sess Session) []queueFree {
 	now := s.Queue.now()
-	sight := s.sightOf(r.Context(), sess)
+	sight := s.useOf(r.Context(), sess) // free to them: on the machines they may use
 	items := []queueFree{}
 	s.eachQueueCluster(r, sess, func(label, cluster string, cv cachedView, away *time.Time) {
 		if away != nil {
@@ -818,7 +805,7 @@ func (s *Server) handleJobsFree(w http.ResponseWriter, r *http.Request) {
 		slices.SortFunc(f.Models, func(a, b modelFree) int { return cmp.Compare(a.Model, b.Model) })
 		items = append(items, f)
 	})
-	s.writeJSON(w, http.StatusOK, map[string]any{"items": items})
+	return items
 }
 
 // jobHoldView: a running job's rank on a machine, as the reservation

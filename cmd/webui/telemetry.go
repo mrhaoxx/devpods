@@ -333,4 +333,5 @@ func requireToken(token string, next http.Handler) http.Handler {
 func dpRoutes(m *http.ServeMux, srv *webui.Server) {
 	m.Handle("POST /dp/v1/cli", http.HandlerFunc(srv.HandleDP))
 	m.Handle("GET /dp/v1/attach", http.HandlerFunc(srv.HandleDPAttach))
+	m.Handle("GET /dp/v1/peer", http.HandlerFunc(srv.HandleDPPeer))
 }

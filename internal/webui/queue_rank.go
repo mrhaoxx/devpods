@@ -16,6 +16,7 @@ import (
 
 	devpodv1alpha1 "github.com/mrhaoxx/devpod/api/v1alpha1"
 	"github.com/mrhaoxx/devpod/internal/gpures"
+	"github.com/mrhaoxx/devpod/internal/jobpeer/peers"
 	"github.com/mrhaoxx/devpod/internal/roles"
 )
 
@@ -38,7 +39,7 @@ const jobDeadlineSlack = 600
 // jobLabel / rankLabel: the labels the queue's DevPods carry — the
 // queue's alone (users may not set them, nor spec.job).
 const (
-	jobLabel  = "devpod.io/job"
+	jobLabel  = peers.JobLabel
 	rankLabel = "devpod.io/rank"
 )
 
@@ -121,6 +122,15 @@ func jobReplicas(job *devpodv1alpha1.Job, addrs []string) []roles.Replica {
 		}
 		return rankNameOf(job, rank)
 	})
+}
+
+// rankHostNet: rank r of job is on the host's network — its role's
+// template says (a job without roles: the job's).
+func rankHostNet(job *devpodv1alpha1.Job, r int32) bool {
+	if role, _ := job.Spec.RoleOf(r); role != nil {
+		return role.Template.Spec.HostNetwork
+	}
+	return job.Spec.Template.Spec.HostNetwork
 }
 
 // jobPortBlock: how many ports a job has on each machine (MASTER_PORT is
@@ -271,6 +281,11 @@ func rankDevPodAt(job *devpodv1alpha1.Job, rank int32, node, ns, master string, 
 	ask := rankAsk(job, rank)
 	setRankResources(c, ask.GPU, *resource.NewMilliQuantity(ask.CPU, resource.DecimalSI))
 
+	// the shared home declined (spec.home none), as what it is made from does
+	home := job.Spec.Home
+	if role != nil {
+		home = role.Home
+	}
 	labels := map[string]string{jobLabel: job.Name}
 	annotations := map[string]string{attemptAnnotation: itoa(job.Status.Attempts + 1)}
 	if role != nil {
@@ -282,6 +297,7 @@ func rankDevPodAt(job *devpodv1alpha1.Job, rank int32, node, ns, master string, 
 			Owner:   job.Spec.Owner,
 			Running: true,
 			Shell:   job.Spec.Shell,
+			Home:    home,
 			Job:     &devpodv1alpha1.DevPodJob{Name: job.Name, Rank: rank},
 			Pod:     pod,
 		},

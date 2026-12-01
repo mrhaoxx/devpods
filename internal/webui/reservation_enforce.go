@@ -239,7 +239,12 @@ func (s *Server) clearIn(ctx context.Context, cluster string, all []devpodv1alph
 		// not ready, or reporting less than its reservations hold (a device
 		// plugin restarting): what it has is not known — nobody is marked or
 		// hibernated there until it is back
-		if !readyOrUnknown(&n) || slices.ContainsFunc(moments, func(t time.Time) bool { return !bookedAt(rs, c, t).fits(c) }) {
+		// (reservations may overlap past what a machine has, so their sum
+		// says nothing: it is one reservation alone holding more than the
+		// machine reports that tells of a machine reporting less)
+		if !readyOrUnknown(&n) || slices.ContainsFunc(rs, func(nr *devpodv1alpha1.NodeReservation) bool {
+			return slices.ContainsFunc(moments, func(t time.Time) bool { return inForce(nr, t) }) && !reservedOf(nr, c).fits(c)
+		}) {
 			for _, p := range on[node] {
 				hold[p.DP.Name] = true
 			}
@@ -442,7 +447,7 @@ func (s *Server) devPodsOn(ctx context.Context, cc *clusters.ClusterClients) (ma
 	for i := range pods.Items {
 		podOf[pods.Items[i].Name] = &pods.Items[i]
 	}
-	out := map[string][]placed{}
+	out, admins := map[string][]placed{}, map[string]bool{}
 	var stopped []*devpodv1alpha1.DevPod
 	for i := range dps.Items {
 		dp := &dps.Items[i]
@@ -455,6 +460,14 @@ func (s *Server) devPodsOn(ctx context.Context, cc *clusters.ClusterClients) (ma
 		p := placed{DP: dp, Since: dp.CreationTimestamp.Time}
 		if rankShaped(dp) {
 			p.Job = &jobRef{ID: dp.Spec.Job.Name}
+		} else if pinnedNode(dp) != "" {
+			// an operator's pin (who is an admin is asked once an owner)
+			is, seen := admins[dp.Spec.Owner]
+			if !seen {
+				is = s.ownerIsAdmin(ctx, dp.Spec.Owner)
+				admins[dp.Spec.Owner] = is
+			}
+			p.Fixed = operatorPin(dp, is)
 		}
 		if dp.Spec.Pod != nil {
 			p.Ask = askOfPod(&dp.Spec.Pod.Spec)
@@ -642,7 +655,7 @@ func (s *Server) closeMachine(ctx context.Context, cc *clusters.ClusterClients, 
 			done = false // what the owner may cannot be told now
 			continue
 		}
-		if d, admin := oa.decide(cluster, access.Node{Name: n.Name, Labels: n.Labels}); admin || (d.Allow && !d.NeedsReservation) {
+		if d, admin := oa.decide(cluster, access.Node{Name: n.Name, Labels: n.Labels}); admin || (d.Allow && !d.ReadOnly && !d.NeedsReservation) {
 			continue
 		}
 		if !s.hibernateWith(ctx, cc, p.DP, "machine-closed", ev) {

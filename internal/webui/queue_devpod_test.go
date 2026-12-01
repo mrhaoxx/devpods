@@ -526,6 +526,41 @@ func TestStartAdminPinnedInOwnReservationStartsNow(t *testing.T) {
 	}
 }
 
+// An admin's start pinned to a machine starts at once — not through the
+// line, and whatever others have reserved there: the machine is theirs to
+// put a container on. Anyone else pinned there waits; and an admin's
+// DevPod that names no machine waits in line as anyone's
+// (TestAdminDevPodQueues).
+func TestStartAdminPinnedStartsNow(t *testing.T) {
+	p := newPlaceRig(t, "sy")
+	queueOn(p.s)
+	p.s.Admins = map[string]bool{"sy-root": true}
+	root := forge(p.sm, "sy-root", true)
+	if code, v := reserveAs(t, p.s, p.as("sy-alice"), p.n1, p.slot, p.slot.Add(time.Hour)); code != http.StatusCreated {
+		t.Fatalf("alice reserves the machine whole: %d %+v", code, v)
+	}
+	rec := doJSON(t, p.s.HandleCreateDevPodForTest(), "POST", "/api/devpods", nil, root, fmt.Sprintf(`{"name":"g1","image":"ubuntu:24.04","cpu":"2","memory":"4Gi","gpu":"1","node":%q}`, p.n1))
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("create: %d %s", rec.Code, rec.Body)
+	}
+	if dp := waitDevPod(t, "sy-root-g1"); !dp.Spec.Running || queuedNow(dp) || pinnedOf(&dp) != p.n1 {
+		t.Fatalf("the admin's: running %v, queued %v, on %q", dp.Spec.Running, queuedNow(dp), pinnedOf(&dp))
+	}
+	// stopped and started again: at once again
+	name := map[string]string{"name": "sy-root-g1"}
+	doJSON(t, p.s.HandlePatchDevPodForTest(), "PATCH", "/api/devpods/sy-root-g1", name, root, `{"running":false}`)
+	devPodWhen(t, p, "sy-root-g1", "stopped", func(dp *devpodv1alpha1.DevPod) bool { return !dp.Spec.Running })
+	if rec := doJSON(t, p.s.HandlePatchDevPodForTest(), "PATCH", "/api/devpods/sy-root-g1", name, root, `{"running":true}`); rec.Code != http.StatusOK {
+		t.Fatalf("start again: %d %s", rec.Code, rec.Body)
+	}
+	devPodWhen(t, p, "sy-root-g1", "running, not in line", func(dp *devpodv1alpha1.DevPod) bool { return dp.Spec.Running && !queuedNow(*dp) })
+	// one who is no admin, pinned to the same machine: in line
+	p.createGPU("sy-bob", "g1", 1, p.n1, http.StatusCreated)
+	if dp := waitDevPod(t, "sy-bob-g1"); dp.Spec.Running || !queuedNow(dp) {
+		t.Fatalf("bob's: running %v, queued %v — want it in line", dp.Spec.Running, queuedNow(dp))
+	}
+}
+
 // One who may have the machine only under a reservation, asking more
 // than theirs holds, is refused at once — no wait would mend it.
 func TestStartTooBigForOwnReservationRefused(t *testing.T) {

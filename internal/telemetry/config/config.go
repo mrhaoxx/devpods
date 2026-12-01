@@ -19,6 +19,11 @@ import (
 // Paths inside the user container (the host-key Secret is mounted at
 // /etc/devpod).
 const (
+	// RunDir: where the controller mounts a directory for what the
+	// supervisor writes while a DevPod runs — its log, the session audit's
+	// hook files — so that none of it is in the container's own
+	// filesystem, or in an image made of it.
+	RunDir     = "/run/devpod"
 	ConfigPath = "/etc/devpod/telemetry.json"
 	TokenPath  = "/etc/devpod/ingest-token"
 )

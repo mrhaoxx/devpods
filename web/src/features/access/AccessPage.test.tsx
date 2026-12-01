@@ -167,6 +167,52 @@ describe("AccessPage", () => {
     expect(sent.rules[3]).toEqual({ match: "everyone", effect: { allow: true, privileges: { hostPID: true, capabilities: ["sys_ptrace"] } } });
   });
 
+  it("只读: to see and not to use — sent as allow, read-only, with nothing else; its privileges, 需预约 and host paths are not offered", async () => {
+    const calls = stubFetch({
+      "GET /api/admin/access": policy,
+      "/api/admin/groups": { items: [] },
+      "POST /api/admin/access/preview": preview,
+      "PUT /api/admin/access": { ...policy, resourceVersion: "8" },
+    });
+    page();
+    fireEvent.click(await screen.findByRole("button", { name: "新增规则" }));
+    const drawer = within(await screen.findByRole("dialog"));
+    fireEvent.change(drawer.getByLabelText("条件"), { target: { value: "everyone" } });
+    // ticked while it was a plain allow: not kept once it is read-only
+    fireEvent.click(drawer.getByLabelText("允许"));
+    fireEvent.click(drawer.getByLabelText("主机 PID"));
+    fireEvent.click(drawer.getByLabelText("需预约"));
+    fireEvent.click(drawer.getByLabelText("只读"));
+    expect(drawer.queryByLabelText("主机 PID")).toBeNull();
+    expect(drawer.queryByLabelText("需预约")).toBeNull();
+    expect(drawer.queryByLabelText("可加的 capability")).toBeNull();
+    expect(drawer.getByText(/能看到这台机器/)).toBeTruthy();
+    await drawer.findByText(/2 台机器/);
+    fireEvent.click(drawer.getByRole("button", { name: "确定" }));
+    // in the list it reads 只读
+    expect((await screen.findAllByRole("row")).some((r) => /everyone/.test(r.textContent ?? "") && /只读/.test(r.textContent ?? ""))).toBe(true);
+    fireEvent.click(await screen.findByRole("button", { name: "保存" }));
+    await waitFor(() => expect(calls.some((c) => c.method === "PUT")).toBe(true));
+    const sent = JSON.parse(calls.find((c) => c.method === "PUT")!.body!);
+    expect(sent.rules[3]).toEqual({ match: "everyone", effect: { allow: true, readOnly: true } });
+  });
+
+  it("a read-only rule opens as 只读", async () => {
+    stubFetch({
+      "GET /api/admin/access": { ...policy, rules: [{ match: "user = bob", effect: { allow: true, readOnly: true } }] },
+      "/api/admin/groups": { items: [] },
+      "POST /api/admin/access/preview": preview,
+    });
+    page();
+    const row = (await screen.findAllByRole("row")).find((r) => /user = bob/.test(r.textContent ?? ""))!;
+    expect(row.textContent).toContain("只读");
+    expect(row.textContent).not.toContain("允许");
+    fireEvent.click(within(row).getByRole("button", { name: /编辑/ }));
+    const drawer = within(await screen.findByRole("dialog"));
+    expect((drawer.getByLabelText("只读") as HTMLInputElement).checked).toBe(true);
+    expect((drawer.getByLabelText("允许") as HTMLInputElement).checked).toBe(false);
+  });
+
   it("greys the capabilities out when privileged containers are granted", async () => {
     stubFetch({ "GET /api/admin/access": policy, "/api/admin/groups": { items: [] }, "POST /api/admin/access/preview": preview });
     page();

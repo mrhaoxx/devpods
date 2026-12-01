@@ -54,11 +54,11 @@ var peerWaitPoll = 2 * time.Second
 
 func peersCommands() []*command {
 	return []*command{
-		{group: "Queue", name: "peers", brief: "[--json]", args: "[--json]",
+		{group: "Queue", name: "peers", origin: true, rank: anyArgs, brief: "[--json]", args: "[--json]",
 			short: "inside a job of roles or a launched group: the other replicas, their addresses and states",
 			long:  "peers lists the replicas of the set this DevPod is one of — a job's ranks (as `job peers`), or the DevPods launched together under a prefix: role, index, address, state.",
 			run:   func(e *Env, a *parsed) int { return runPeers(e, a, find("peers"), "") }},
-		{group: "Queue", name: "wait", brief: "[--running] [ROLE[/I]]… [--port N] [--timeout D]", args: "[--running] [ROLE[/I]]… [--port N] [--timeout D]",
+		{group: "Queue", name: "wait", origin: true, rank: anyArgs, brief: "[--running] [ROLE[/I]]… [--port N] [--timeout D]", args: "[--running] [ROLE[/I]]… [--port N] [--timeout D]",
 			short: "inside a job of roles or a launched group: wait for other replicas to have started (or ended)",
 			long:  waitLong, vals: []string{"timeout", "port", "job"}, bools: []string{"running", "addrs"},
 			run: func(e *Env, a *parsed) int { return runWait(e, a, find("wait"), a.val["job"]) }},
@@ -302,9 +302,10 @@ func runWait(e *Env, a *parsed, c *command, job string) int {
 	}
 }
 
-// jobPeerAction: job stop|restart ROLE[/I] — from inside a job only a
-// rank of its master role may (a job without one: none of its roles is
-// stopped or restarted).
+// jobPeerAction: job stop|restart ROLE[/I] — from any replica of the job
+// (they are equal: the master is only the role whose end ends the job),
+// or with --job. What may not be stopped — the master's own replicas, a
+// job without a master — the console says.
 func jobPeerAction(e *Env, a *parsed, c *command, action string) int {
 	job := a.val["job"]
 	if job == "" && e.Origin != nil {
@@ -312,9 +313,6 @@ func jobPeerAction(e *Env, a *parsed, c *command, action string) int {
 	}
 	if job == "" || len(a.pos) != 1 {
 		return usage(e, c, fmt.Sprintf("job %s ROLE/I — inside a rank of the job, or with --job ID", action))
-	}
-	if e.Origin != nil && e.Origin.Job != "" && !e.Origin.Master {
-		return fail(e, fmt.Errorf("only the job's master role stops and restarts the others (this is %s)", e.Origin.Role))
 	}
 	list, _, err := setOf(e, job)
 	if err != nil {

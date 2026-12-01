@@ -64,7 +64,7 @@ function rowsOf(job: Job): Row[] {
       })),
     }));
   const n = Math.max(ranksOf(job), ranks.length);
-  const ask = sizeText(job) + (job.gpus > 0 ? ` · 每台 ${job.cpus} 核` : "");
+  const ask = sizeText(job) + (job.gpus > 0 ? ` + ${job.cpus} 核` : "");
   return [{ name: "任务", master: false, ask, slots: Array.from({ length: n }, (_, i) => ({ key: String(i), label: String(i), rank: ranks.find((r) => r.rank === i) })) }];
 }
 

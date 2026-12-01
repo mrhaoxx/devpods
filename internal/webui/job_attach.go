@@ -65,6 +65,11 @@ func (s *Server) HandleDPAttach(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusNoContent)
 		return
 	}
+	// a job's rank is held to its own job (gatewaycli/rank_gate.go)
+	if dp.Spec.Job != nil && r.URL.Query().Get("job") != dp.Spec.Job.Name {
+		http.Error(w, "a job's rank attaches to its own job only", http.StatusForbidden)
+		return
+	}
 	j, err := s.jobByID(r.Context(), r.URL.Query().Get("job"))
 	if err != nil || j.Spec.Owner != dp.Spec.Owner {
 		http.Error(w, "no such job of this DevPod's owner", http.StatusNotFound)

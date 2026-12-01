@@ -98,6 +98,16 @@ spec:
                   command/args (otherwise the supervisor runs sshd alone and
                   this flag is moot).
                 type: boolean
+              home:
+                description: |-
+                  Home: "none" declines the cluster's shared home — where a cluster
+                  mounts each owner's home into their DevPods and points HOME at it,
+                  this one gets neither (the image's own HOME stands). What it writes
+                  is then the container's own: a snapshot keeps it. Persistence, a
+                  volume the DevPod asks for itself, is not touched by it.
+                enum:
+                - none
+                type: string
               idleTimeoutSeconds:
                 description: IdleTimeoutSeconds enables auto-hibernation. 0 disables.
                 format: int32

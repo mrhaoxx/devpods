@@ -3,6 +3,7 @@
 // or pick several (by box or by a drag) and cancel them together.
 // (Which nodes may be reserved is set on 节点; the rules are the
 // console's settings and are shown here as they are.)
+import { fmtTime } from "../../lib/reservations";
 import { useMemo, useRef, useState } from "react";
 import { Link } from "react-router-dom";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
@@ -46,7 +47,7 @@ const schema = {
   sort: { kind: "string", default: "start" },
 } satisfies Schema;
 
-const at = (iso: string) => new Date(iso).toLocaleString("zh-CN", { month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit" });
+const at = (iso: string) => fmtTime(iso); // to the second
 /** local: an ISO time as a datetime-local value. */
 const local = (iso: string) => {
   const d = new Date(iso);

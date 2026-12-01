@@ -51,8 +51,13 @@ job wait [--running] [ROLE[/I]]… [--timeout D]
                                   none named: all the others; --port N: and
                                   accepting connections there
 job stop ROLE[/I] | job restart ROLE/I
-                                  from the master role: stop a replica (or a
-                                  role) of another role, or start one again
+                                  stop a replica (or a role) that is not the
+                                  master's, or start one again — from any
+                                  replica, or with --job ID
+job exec [-d] ROLE[/I] | --rank N -- command…
+                                  run a command in a replica (inside a rank:
+                                  straight to it; elsewhere with --job ID,
+                                  through the gateway). -d: start it and leave
 
 submit options:
   --from-devpod NAME | --from-config NAME [--var K=V]…
@@ -100,13 +105,13 @@ MASTER_PORT (and DEVPOD_JOB_PORTS) set; the job ends when every rank has.`
 var consoleTZ = time.FixedZone("CST", 8*3600)
 
 func jobCommands() []*command {
-	return []*command{{group: "Queue", name: "job", aliases: []string{"jobs"},
+	return []*command{{group: "Queue", name: "job", aliases: []string{"jobs"}, origin: true, rank: jobInRank,
 		args:  "[submit [opts] -- cmd… | list [--mine] [--ended] | show <id> | cancel <id>… | priority <id> <p> | hold <id>… | release <id>… | resubmit <id> | logs [-f] [--rank N] <id> | ssh <id> [--rank N] | free] [--cluster C]",
 		brief: "[submit|list|show|cancel|logs|ssh …]",
 		short: "the queue: submit jobs, see the queue, cancel, read a job's output",
 		long:  jobLong,
 		vals:  []string{"title", "from-devpod", "from-config", "var", "N", "nodes", "n", "ntasks", "ntasks-per-node", "gpus", "gpus-per-task", "cpus", "t", "time", "priority", "cap-add", "env", "workdir", "script", "rank", "attempt", "export", "p", "partition", "file", "role-command", "job", "timeout", "port"},
-		bools: []string{"preemptible", "allow-cross-cluster", "host-network", "privileged", "dry-run", "mine", "ended", "f", "follow", "d", "detach", "requeue", "no-requeue", "no-workdir-warning", "pty", "running", "addrs"}, run: runJob}}
+		bools: []string{"preemptible", "allow-cross-cluster", "host-network", "privileged", "dry-run", "mine", "ended", "f", "follow", "d", "detach", "requeue", "no-requeue", "no-workdir-warning", "pty", "running", "i", "stdin", "addrs"}, run: runJob}}
 }
 
 type jobView struct {
@@ -198,6 +203,8 @@ func runJob(e *Env, a *parsed) int {
 		return runWait(e, a, c, a.val["job"])
 	case "stop", "restart":
 		return jobPeerAction(e, a, c, verb)
+	case "exec":
+		return jobExec(e, a, c)
 	}
 	return usage(e, c, fmt.Sprintf("unknown job %q: submit, list, show, cancel, priority, hold, release, resubmit, logs, ssh or free", verb))
 }

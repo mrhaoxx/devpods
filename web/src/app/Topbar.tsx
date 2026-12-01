@@ -1,5 +1,6 @@
 import { useLocation } from "react-router-dom";
 import { logout, type Me } from "../data/api";
+import { sessionChanged } from "./socket";
 import { useTheme, type ThemePref } from "./theme";
 import { ClusterFilter } from "../features/clusters/ClusterFilter";
 
@@ -68,6 +69,7 @@ export function Topbar({ me, onMenu }: { me: Me; onMenu: () => void }) {
         type="button"
         onClick={async () => {
           await logout().catch(() => {});
+          sessionChanged(); // the other tabs' sockets are not left as who they were
           window.location.href = "/login";
         }}
         className="rounded px-1.5 text-xs text-muted hover:text-ink"

@@ -319,3 +319,23 @@ func TestJobClusterOf(t *testing.T) {
 		t.Fatalf("ranks: %q %q %q", rankCluster(j, 0), rankCluster(j, 1), rankCluster(j, 7))
 	}
 }
+
+// Each role is on the network its own template says (not the first
+// role's): which ranks are reached at their machine's address.
+func TestRankHostNetIsTheRolesOwn(t *testing.T) {
+	job := testJob()
+	hostTmpl := *job.Spec.Template.DeepCopy()
+	hostTmpl.Spec.HostNetwork = true
+	job.Spec.Roles = []devpodv1alpha1.JobRole{
+		{Name: "ps", Replicas: 1, Master: true, Template: job.Spec.Template},
+		{Name: "worker", Replicas: 2, Template: hostTmpl},
+	}
+	job.Spec.Nodes, job.Spec.Tasks = 0, 3
+	if rankHostNet(job, 0) || !rankHostNet(job, 1) || !rankHostNet(job, 2) {
+		t.Fatal("which ranks are on the host's network")
+	}
+	job.Spec.Roles = nil
+	if rankHostNet(job, 0) {
+		t.Fatal("a job without roles: its own template says")
+	}
+}

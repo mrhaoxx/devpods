@@ -9,6 +9,8 @@ import { MemoryRouter } from "react-router-dom";
 import type { Me } from "../data/api";
 import { LiveHub } from "../data/live/LiveHub";
 import { LiveHubProvider } from "../data/live/hooks";
+import { SocketProvider } from "../data/ws/hooks";
+import type { Socket } from "../data/ws/socket";
 
 export const stubMe = (over: Partial<Me> = {}): Me => ({
   user: "alice",
@@ -26,7 +28,8 @@ export const stubMe = (over: Partial<Me> = {}): Me => ({
  *  without one, live data is disabled. */
 /** clusters: what GET /api/clusters is taken to have answered (default:
  *  none — a console of one cluster); null leaves it to be fetched. */
-export type RenderOptions = { route?: string; me?: Me | null; client?: QueryClient; hub?: LiveHub; liveEnabled?: boolean; clusters?: unknown[] | null };
+/** socket: the console's socket (test/fakeWS.ts); without one there is none, and pages poll. */
+export type RenderOptions = { route?: string; me?: Me | null; client?: QueryClient; hub?: LiveHub; liveEnabled?: boolean; clusters?: unknown[] | null; socket?: Socket };
 
 export function renderWithProviders(ui: ReactElement, opts: RenderOptions = {}) {
   const client =
@@ -37,9 +40,11 @@ export function renderWithProviders(ui: ReactElement, opts: RenderOptions = {}) 
   const result = render(
     <QueryClientProvider client={client}>
       <LiveHubProvider hub={opts.hub ?? new LiveHub({ open: () => () => {} })} enabled={opts.liveEnabled ?? !!opts.hub}>
-        <MemoryRouter initialEntries={[opts.route ?? "/"]} future={{ v7_startTransition: true, v7_relativeSplatPath: true }}>
-          {ui}
-        </MemoryRouter>
+        <SocketProvider socket={opts.socket ?? null}>
+          <MemoryRouter initialEntries={[opts.route ?? "/"]} future={{ v7_startTransition: true, v7_relativeSplatPath: true }}>
+            {ui}
+          </MemoryRouter>
+        </SocketProvider>
       </LiveHubProvider>
     </QueryClientProvider>,
   );

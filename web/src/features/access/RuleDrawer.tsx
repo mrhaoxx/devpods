@@ -36,7 +36,9 @@ export function RuleDrawer({
   const save = () => {
     const privileges = cleanPrivileges({ ...priv, capabilities: splitList(capsText) });
     const kept = paths.filter((h) => h.path.trim() !== "");
-    const eff: AccessEffect = e.allow
+    const eff: AccessEffect = e.allow && e.readOnly
+      ? { allow: true, readOnly: true } // to see, no more: nothing else beside it means anything
+      : e.allow
       ? { allow: true, ...(privileges ? { privileges } : {}), ...(kept.length ? { hostPaths: kept } : {}), ...(e.needsReservation ? { needsReservation: true } : {}) }
       : { allow: false };
     onSave({ match: isDefault ? "" : c.text.trim(), effect: eff });
@@ -56,7 +58,7 @@ export function RuleDrawer({
       }
     >
       <div className="space-y-3 text-xs">
-        {!isDefault && <ConditionField c={c} groups={groups} hint="留空 = 全部" warnUnreservable={e.allow && !!e.needsReservation} />}
+        {!isDefault && <ConditionField c={c} groups={groups} hint="留空 = 全部" warnUnreservable={e.allow && !e.readOnly && !!e.needsReservation} />}
         <fieldset className="space-y-2">
           <legend className="mb-1 font-medium text-ink">效果</legend>
           <div className="flex gap-4">
@@ -65,11 +67,16 @@ export function RuleDrawer({
               拒绝
             </label>
             <label className="inline-flex items-center gap-1.5">
-              <input type="radio" name="allow" checked={e.allow} onChange={() => setEffect({ allow: true })} />
+              <input type="radio" name="allow" checked={e.allow && !e.readOnly} onChange={() => setEffect({ allow: true, readOnly: false })} />
               允许
             </label>
+            <label className="inline-flex items-center gap-1.5" title="能看到这台机器，不能用">
+              <input type="radio" name="allow" checked={e.allow && !!e.readOnly} onChange={() => setEffect({ allow: true, readOnly: true })} />
+              只读
+            </label>
           </div>
-          {e.allow && (
+          {e.allow && e.readOnly && <p className="pl-1 text-[11px] text-muted">能看到这台机器、上面的占用和预约；不能在上面运行 DevPod 或任务，也不能预约。</p>}
+          {e.allow && !e.readOnly && (
             <div className="space-y-2 pl-1">
               <div className="flex flex-wrap gap-x-4 gap-y-1">
                 {PRIVILEGE_FLAGS.map(([k, label]) => (

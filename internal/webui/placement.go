@@ -79,6 +79,9 @@ func (j *judge) refusal(n *corev1.Node, needs *access.Needs, forRun bool) *serve
 	if !d.Allow {
 		return &serverErr{http.StatusForbidden, "ACL_DENIED", fmt.Sprintf("%s may not use node %s", j.owner, n.Name), map[string]any{"node": n.Name, "rule": d.Rule}}
 	}
+	if d.ReadOnly {
+		return &serverErr{http.StatusForbidden, "READ_ONLY", fmt.Sprintf("node %s is read-only to %s: they may see it, not use it", n.Name, j.owner), map[string]any{"node": n.Name, "rule": d.Rule}}
+	}
 	if forRun && d.NeedsReservation && !j.reserved[n.Name] {
 		return &serverErr{http.StatusConflict, "RESERVATION_REQUIRED", fmt.Sprintf("node %s may be used only under a reservation of %s's: reserve it first", n.Name, j.owner), map[string]any{"node": n.Name, "rule": d.Rule}}
 	}
@@ -105,6 +108,17 @@ func (s *Server) nodeErr(ctx context.Context, owner, node string, forRun bool) *
 	return j.refusal(&n, nil, forRun)
 }
 
+// operatorPin: dp is an admin's own, pinned to its machine by hand (not by
+// the queue), and no job's rank — the operator's: the machine is theirs to
+// put a container on, whatever is reserved there (the user, 2026-12-01: a
+// debugging or a maintenance container). It starts at once (admitStart),
+// is not held to reservations (placeDevPod) and no reservation clears it
+// (placed.Fixed).
+func operatorPin(dp *devpodv1alpha1.DevPod, ownerIsAdmin bool) bool {
+	_, _, auto := autoPin(dp)
+	return ownerIsAdmin && dp.Spec.Job == nil && pinnedNode(dp) != "" && !auto
+}
+
 // placeDevPod is for a DevPod about to run with its Pod (re)created:
 // pinned, it must fit its machine; not pinned, it is unrestricted (no
 // allow-list) or gets the machines it fits as its allow-list, and needs
@@ -117,7 +131,8 @@ func (s *Server) nodeErr(ctx context.Context, owner, node string, forRun bool) *
 // leave it (reservation_capacity.go): pinned, it is refused without; not
 // pinned, a machine whose reservations now leave none is left out of its
 // allow-list — an admin's or an unrestricted owner's too, which then get
-// an allow-list they otherwise would not.
+// an allow-list they otherwise would not. An admin's pinned DevPod alone
+// is not held to reservations.
 func (s *Server) placeDevPod(ctx context.Context, dp *devpodv1alpha1.DevPod) *serverErr {
 	if dp.Spec.Pod == nil {
 		return nil
@@ -137,8 +152,11 @@ func (s *Server) placeDevPod(ctx context.Context, dp *devpodv1alpha1.DevPod) *se
 		if e := j.refusal(&n, &needs, true); e != nil {
 			return e
 		}
-		// what is reserved there is held to, an admin's DevPod too: it is
-		// room, not access
+		if operatorPin(dp, j.admin) {
+			return nil
+		}
+		// what is reserved there is held to by everyone else: it is room,
+		// not access
 		rm, err := s.roomsIn(ctx, []corev1.Node{n})
 		if err != nil {
 			return &serverErr{http.StatusServiceUnavailable, "CLUSTER_UNAVAILABLE", err.Error(), nil}
@@ -220,12 +238,15 @@ func noRoomAnywhere(dp *devpodv1alpha1.DevPod) *serverErr {
 }
 
 // accessOf: what a node is to the caller in the node choices — "ok",
-// "reservation" (needs one they do not hold now) or "denied".
+// "reservation" (needs one they do not hold now), "view" (read-only to
+// them: seen, not used) or "denied".
 func (j *judge) accessOf(n *corev1.Node) (string, access.Decision) {
 	d := j.on(n)
 	switch {
 	case !d.Allow:
 		return "denied", d
+	case d.ReadOnly && !j.admin:
+		return "view", d
 	case d.NeedsReservation && !j.admin && !j.reserved[n.Name]:
 		return "reservation", d
 	}

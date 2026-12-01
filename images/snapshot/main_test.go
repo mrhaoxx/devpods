@@ -408,6 +408,11 @@ type fakeDocker struct {
 	hasAuthHeader  bool
 	commitCT       string
 	commitBody     int64
+	// the image the container was made of (GET /images/sha256:base/json),
+	// and what the commit was told to change
+	baseImage  string
+	changes    []string
+	commitJSON string
 	// pushStream is what POST /images/…/push answers, line by line;
 	// pushBlock, if set, is closed-over by a handler that waits on it
 	// after the first line (to cancel mid-push).
@@ -489,9 +494,18 @@ func (f *fakeDocker) serve(w http.ResponseWriter, r *http.Request) {
 		_, _ = io.WriteString(w, `{"message":"No such image"}`)
 	}
 	switch {
+	case r.Method == "GET" && p == "/containers/c1/json":
+		// the container, as it runs: the supervisor's command over the image's
+		_, _ = io.WriteString(w, `{"Image":"sha256:base","Config":{"Entrypoint":["/opt/devpod/devpod-supervisor"],"Cmd":["sleep","infinity"],"WorkingDir":"/tmp"}}`)
+	case r.Method == "GET" && p == "/images/sha256:base/json":
+		_, _ = io.WriteString(w, f.baseImage)
 	case r.Method == "POST" && p == "/commit":
 		name := q.Get("repo") + ":" + q.Get("tag")
 		f.log("commit %s -> %s pause=%s", q.Get("container"), name, q.Get("pause"))
+		sent, _ := io.ReadAll(r.Body)
+		f.mu.Lock()
+		f.changes, f.commitJSON = q["changes"], string(sent)
+		f.mu.Unlock()
 		f.mu.Lock()
 		f.commitCT, f.commitBody = r.Header.Get("Content-Type"), r.ContentLength
 		f.mu.Unlock()
@@ -839,5 +853,40 @@ func TestRegistryAuth_LikeTheDockerCLI(t *testing.T) {
 	}
 	if _, err := loadRegistryAuth(write(`{"auths":{"harbor.x.io":{"auth":"!!!"}}}`), "harbor.x.io/p/img:1"); err == nil {
 		t.Fatal("a malformed auth value was accepted")
+	}
+}
+
+// The image is given the command of the image the container was made of —
+// its entrypoint, command and working directory — not the container's
+// own: that is the supervisor's, which is not in the image, and an image
+// made of a DevPod would not start anywhere else. It is sent as the
+// commit's config (a change cannot take an entrypoint away: an empty one
+// is taken for none said, and the container's kept).
+func TestDocker_CommitKeepsTheBaseImagesCommand(t *testing.T) {
+	for name, c := range map[string]struct {
+		base, want string
+	}{
+		"a command, no entrypoint": {`{"Id":"sha256:base","Config":{"Entrypoint":null,"Cmd":["/bin/bash"],"WorkingDir":""}}`,
+			`{"Entrypoint":[],"Cmd":["/bin/bash"],"WorkingDir":"/"}`},
+		"an entrypoint with a quote, a directory": {`{"Id":"sha256:base","Config":{"Entrypoint":["/entry.sh","a \"b\""],"Cmd":null,"WorkingDir":"/workspace"}}`,
+			`{"Entrypoint":["/entry.sh","a \"b\""],"Cmd":[],"WorkingDir":"/workspace"}`},
+	} {
+		f := newFakeDocker(t)
+		f.pushStream = okStream
+		f.baseImage = c.base
+		if code, _, _, out := runDocker(t, context.Background(), f); code != 0 {
+			t.Fatalf("%s: code %d\n%s", name, code, out)
+		}
+		if strings.TrimSpace(f.commitJSON) != c.want || f.commitCT != "application/json" || len(f.changes) != 0 {
+			t.Errorf("%s: the commit carried %q (%q), changes %q — want %s", name, f.commitJSON, f.commitCT, f.changes, c.want)
+		}
+	}
+	// the image cannot be read: committed as before (no body), and said
+	f := newFakeDocker(t)
+	f.pushStream = okStream
+	f.baseImage = ""
+	code, _, _, out := runDocker(t, context.Background(), f)
+	if code != 0 || f.commitJSON != "" || f.commitCT != "" || !strings.Contains(out, "镜像沿用容器的启动命令") {
+		t.Fatalf("no base image to read: code %d, body %q\n%s", code, f.commitJSON, out)
 	}
 }

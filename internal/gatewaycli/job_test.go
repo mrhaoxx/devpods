@@ -696,8 +696,8 @@ func TestJobPeersWaitStopRestart(t *testing.T) {
 		}
 		return state("running", "ended", &exit)
 	}
-	worker := &Origin{Cluster: "st", DevPod: "alice-abc12-worker-0", Job: "abc12", Role: "worker", Master: true}
-	ps := &Origin{Cluster: "st", DevPod: "alice-abc12-ps-0", Job: "abc12", Role: "ps"}
+	worker := &Origin{Cluster: "st", DevPod: "alice-abc12-worker-0", Job: "abc12"}
+	ps := &Origin{Cluster: "st", DevPod: "alice-abc12-ps-0", Job: "abc12"}
 
 	code, out, errs := f.runWaitFrom("job peers", worker)
 	if code != 0 || !strings.Contains(out, "alice-abc12-ps-0") || !strings.Contains(out, "worker*") {
@@ -725,7 +725,7 @@ func TestJobPeersWaitStopRestart(t *testing.T) {
 	if code, _, errs := f.runWaitFrom("job wait --running nope", worker); code == 0 || !strings.Contains(errs, "no replica nope") {
 		t.Fatalf("no such role: %d %q", code, errs)
 	}
-	// the master role stops and restarts the others; the others do not
+	// a replica of another role is stopped, and started again
 	f.routes["POST /api/jobs/abc12/peers/ps/0/restart"] = map[string]any{"want": "restart"}
 	f.routes["POST /api/jobs/abc12/peers/ps/0/stop"] = map[string]any{"want": "stop"}
 	if code, out, errs := f.runWaitFrom("job restart ps/0", worker); code != 0 || !strings.Contains(out, "ps/0: restart asked") {
@@ -734,10 +734,8 @@ func TestJobPeersWaitStopRestart(t *testing.T) {
 	if code, out, _ := f.runWaitFrom("job stop ps", worker); code != 0 || !strings.Contains(out, "ps/0: stop asked") {
 		t.Fatalf("stop a role: %d %q", code, out)
 	}
-	n := len(f.calls)
-	if code, _, errs := f.runWaitFrom("job stop worker/1", ps); code == 0 || !strings.Contains(errs, "master role") || len(f.calls) != n {
-		t.Fatalf("the ps stops a worker: %d %q", code, errs)
-	}
+	// (any replica asks: TestAnyReplicaStopsAnother — what may not be
+	// stopped, the master's own, is the console's to say)
 	if code, _, errs := f.runWaitFrom("job restart ps", worker); code == 0 || !strings.Contains(errs, "ROLE/N") {
 		t.Fatalf("restart of a whole role: %d %q", code, errs)
 	}

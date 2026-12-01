@@ -4,6 +4,8 @@
 
 package agent
 
+import "github.com/mrhaoxx/devpod/internal/telemetry/config"
+
 // Shell command hooks (spec §5.1). They use shell builtins only, so no
 // process is forked per command, and append one record per command to
 // <hook dir>/<shell pid>:
@@ -16,7 +18,7 @@ package agent
 // it when hooks are enabled — or DEVPOD_HOOK_DIR is set.
 
 // HookDirs are the hook directories in preference order.
-var HookDirs = []string{"/run/devpod/hooks", "/tmp/.devpod/hooks"}
+var HookDirs = []string{config.RunDir + "/hooks", "/tmp/.devpod/hooks"}
 
 // ProfileHookLoader is appended to /etc/profile.d/devpod.sh. That file
 // is parsed by dash too, so it stays POSIX and sources the per-shell

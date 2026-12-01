@@ -568,6 +568,8 @@ export type NodeChoice = {
   cluster?: string;
   name: string;
   ready: boolean;
+  /** its labels: what a DevPod's or a job's nodeSelector is matched against (a console of before says none) */
+  labels?: Record<string, string>;
   cpu: { allocatable: number; allocated: number };
   mem: { allocatable: number; allocated: number };
   gpuModel?: string;
@@ -579,7 +581,8 @@ export type NodeChoice = {
   /** the access rules let me use it only under a reservation */
   reservationRequired?: boolean;
   /** what it is to me: usable, needs a reservation I do not hold now, or barred */
-  access: "ok" | "reservation" | "denied";
+  /** "view": read-only to the caller — seen, not used (no DevPod, no reservation of theirs there) */
+  access: "ok" | "reservation" | "view" | "denied";
   pending: number;
   /** my reservation of it that covers now */
   mine: { user: string; until: string } | null;
@@ -615,6 +618,11 @@ export type JobHold = { cluster?: string; id: string; title?: string; owner: str
 export type ReservationRules = { granularitySeconds: number; maxDurationSeconds: number; maxAdvanceSeconds: number; clearNoticeSeconds: number; timezone: string; now: string };
 export const getReservationRules = () => req<ReservationRules>("GET", "/api/reservations/rules");
 export const listReservations = (from: string, to: string) => req<{ items: Reservation[]; jobs?: JobHold[]; partial?: Record<string, boolean> }>("GET", `/api/reservations?from=${encodeURIComponent(from)}&to=${encodeURIComponent(to)}`);
+/** NextReservation: one of the caller's own reservations as GET /api/reservations/next says it — the one in force with the DevPods of
+ *  theirs its end hibernates (atEnd), the next with what its start will clear (clears: whose, which only when it is theirs or
+ *  they are an admin, and when). */
+export type NextReservation = Reservation & { atEnd?: string[]; clears?: { devpod: string; owner: string; at: string }[] };
+export const reservationsNext = () => req<{ current?: NextReservation; next?: NextReservation }>("GET", "/api/reservations/next");
 /** listMyReservations: a page of mine, of any time, the latest start first; `next` asks for the page after. */
 export const listMyReservations = (cursor?: string, limit = 50) =>
   req<{ items: Reservation[]; next?: string }>("GET", `/api/reservations?mine=1&limit=${limit}${cursor ? `&cursor=${encodeURIComponent(cursor)}` : ""}`);
@@ -895,7 +903,8 @@ export type QueueFree = { cluster?: string; gpu: number; cpu: number; maxGPU: nu
 export const jobsFree = () => req<{ items: QueueFree[] }>("GET", "/api/jobs/free");
 /** 集群状态: what holds a machine (a reservation: will, from–until), and the machines one may use. */
 export type MachineHolder = { what: "job" | "devpod" | "reservation"; id?: string; owner: string; mine?: boolean; gpus: number; cpus: number; from?: string; until?: string };
-export type ClusterMachine = { cluster?: string; name: string; model?: string; gpu: number; gpuTotal: number; cpu: number; cpuTotal: number; holders: MachineHolder[] };
+/** readOnly: the viewer may see the machine, not use it (the access rules). */
+export type ClusterMachine = { cluster?: string; name: string; model?: string; gpu: number; gpuTotal: number; cpu: number; cpuTotal: number; holders: MachineHolder[]; readOnly?: boolean };
 export type ClusterState = { cluster?: string; error?: string; away?: string; machines: ClusterMachine[] };
 export const clusterState = () => req<{ items: ClusterState[] }>("GET", "/api/cluster");
 /** A waiting job's picture (GET /api/jobs/{id}/wait): what holds a machine — "held" when the viewer may not see whose. */

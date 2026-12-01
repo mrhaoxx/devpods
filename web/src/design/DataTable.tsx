@@ -6,6 +6,7 @@
 // On a list page (fill) the table takes the rest of the page and scrolls
 // itself: its header stays in view, and only the rows in sight (and a few
 // around) are drawn — a thousand DevPods or nodes scroll as lightly as ten.
+import { BulkBar } from "./BulkBar";
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import * as ContextMenu from "@radix-ui/react-context-menu";
 import * as Menu from "@radix-ui/react-dropdown-menu";
@@ -361,14 +362,6 @@ export function DataTable<T>(p: DataTableProps<T>) {
   };
   // Esc lets go of the rows — unless it is closing a dialog or a menu
   const any = selected.length > 0;
-  useEffect(() => {
-    if (!any) return;
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape" && !e.defaultPrevented && !document.querySelector('[role="dialog"],[role="menu"],[role="alertdialog"]')) setSelection({});
-    };
-    document.addEventListener("keydown", onKey);
-    return () => document.removeEventListener("keydown", onKey);
-  }, [any]);
   const rows = table.getRowModel().rows;
   const colCount = shown.length + (p.selectable ? 1 : 0) + 1 + (menuHost ? 0 : 1);
   // a press dragged across rows picks (or, begun on a picked row, lets go
@@ -695,21 +688,9 @@ export function DataTable<T>(p: DataTableProps<T>) {
           </Body>
         </table>
       </div>
-      {selected.length > 0 && (
-        <div className="pointer-events-none fixed inset-x-0 bottom-4 z-40 flex justify-center px-3">
-          <div
-            role="toolbar"
-            aria-label="批量操作"
-            className="pointer-events-auto flex max-w-full flex-wrap items-center gap-2 rounded-lg border border-line bg-surface px-3 py-1.5 text-xs shadow-lg"
-          >
-            <span className="font-medium text-accent">已选 {selected.length}</span>
-            {p.bulkBar?.(selected, clear)}
-            <button type="button" onClick={clear} title="Esc" className="ml-2 text-muted hover:text-ink">
-              取消选择
-            </button>
-          </div>
-        </div>
-      )}
+      <BulkBar count={selected.length} onClear={clear}>
+        {p.bulkBar?.(selected, clear)}
+      </BulkBar>
     </div>
   );
 }

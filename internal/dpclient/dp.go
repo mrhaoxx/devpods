@@ -54,6 +54,9 @@ type dpRequest struct {
 	Argv  []string          `json:"argv"`
 	Cwd   string            `json:"cwd"`
 	Files map[string]string `json:"files,omitempty"`
+	// Stdin: dp's standard input for a command that takes it (exec -i), as
+	// it was — bytes that need not be text (base64 in JSON)
+	Stdin []byte `json:"stdin,omitempty"`
 	// Env: the shell's environment, for a job's submit (sbatch's
 	// --export=ALL), less the session's own
 	Env map[string]string `json:"env,omitempty"`
@@ -109,6 +112,10 @@ func Run(name string, args []string) int {
 	_, inDevPod := os.Stat(dpTokenPath)
 	if useToken(pat, url, inDevPod == nil) {
 		return runWithToken(name, args, url, pat, os.Stdin, os.Stdout, os.Stderr)
+	}
+	// a rank's job exec: straight to the peer, from here (exec.go)
+	if localJobExec(name, args, envMap(os.Environ())) {
+		return jobExecHere(args[2:])
 	}
 	b, err := os.ReadFile(config.ConfigPath)
 	tok, terr := os.ReadFile(dpTokenPath)
@@ -232,6 +239,11 @@ func dpBase(ingestURL string) string {
 	return strings.TrimSuffix(ingestURL, "/ingest/v1/batch")
 }
 
+// isExec: argv is exec, or job exec.
+func isExec(argv []string) bool {
+	return (len(argv) > 0 && argv[0] == "exec") || (len(argv) > 1 && (argv[0] == "job" || argv[0] == "jobs") && argv[1] == "exec")
+}
+
 // dpArgs: the command line the console runs for name and args, the files
 // it names (sbatch's script; job submit's --script and -f), read relative
 // to cwd — and stdin: one of them is "-", standard input (withStdin).
@@ -273,6 +285,18 @@ func dpArgs(name string, args []string, cwd string, read func(string) ([]byte, e
 				file = v
 			} else if (argv[i] == "-f" || argv[i] == "--file") && i+1 < len(argv) {
 				file = argv[i+1]
+			}
+		}
+	}
+	// exec -i: what is on standard input is the command's (sent whole, as
+	// the file "-")
+	if isExec(argv) {
+		for _, a := range argv[1:] {
+			if a == "--" {
+				break
+			}
+			if a == "-i" || a == "--stdin" {
+				stdin = true
 			}
 		}
 	}
@@ -362,7 +386,14 @@ func withStdin(wants bool, files map[string]string, stdin io.Reader) (map[string
 // exit code (1 when the console refused or went away).
 func dpCall(base, uid, token string, argv []string, cwd string, files, env map[string]string, dio dpIO) int {
 	errw := dio.err
-	body, _ := json.Marshal(dpRequest{Argv: argv, Cwd: cwd, Files: files, Env: env})
+	call := dpRequest{Argv: argv, Cwd: cwd, Files: files, Env: env}
+	if isExec(argv) {
+		// its input, read as the file "-": sent as bytes
+		if in, ok := files["-"]; ok {
+			call.Stdin, call.Files = []byte(in), nil
+		}
+	}
+	body, _ := json.Marshal(call)
 	path := "/dp/v1/cli"
 	if uid == "" {
 		path = "/api/cli"
@@ -418,10 +449,13 @@ func dpCall(base, uid, token string, argv []string, cwd string, files, env map[s
 		line, err := rd.ReadBytes('\n')
 		if len(bytes.TrimSpace(line)) > 0 {
 			var f struct {
-				O *string   `json:"o"`
-				E *string   `json:"e"`
-				X *int      `json:"x"`
-				A *attachTo `json:"a"`
+				O *string `json:"o"`
+				E *string `json:"e"`
+				// bytes that are no text, as they were (base64 in the frame)
+				Ob []byte    `json:"ob"`
+				Eb []byte    `json:"eb"`
+				X  *int      `json:"x"`
+				A  *attachTo `json:"a"`
 			}
 			if json.Unmarshal(line, &f) == nil {
 				switch {
@@ -429,6 +463,10 @@ func dpCall(base, uid, token string, argv []string, cwd string, files, env map[s
 					att.say("o", *f.O)
 				case f.E != nil:
 					att.say("e", *f.E)
+				case f.Ob != nil:
+					att.say("o", string(f.Ob))
+				case f.Eb != nil:
+					att.say("e", string(f.Eb))
 				case f.A != nil:
 					att.start(*f.A)
 				case f.X != nil:

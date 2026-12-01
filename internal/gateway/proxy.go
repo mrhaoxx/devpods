@@ -301,9 +301,14 @@ func proxyChannel(local ssh.NewChannel, remote ssh.Conn, stats *ProxyStats, hook
 		<-stddown
 		_ = rch.Close()
 	}()
+	// the remote side's error output has all been passed on (stderrDone)
+	// before the local channel is closed: what a command says on stderr
+	// as it ends is not cut off
+	stderrDone := make(chan struct{})
 	go func() {
 		forwardReqs(rreqs, lch, r2l, nil)
 		<-stdup
+		<-stderrDone
 		_ = lch.Close()
 	}()
 
@@ -340,13 +345,20 @@ func proxyChannel(local ssh.NewChannel, remote ssh.Conn, stats *ProxyStats, hook
 	}
 
 	// Stderr is unidirectional: remote → local.
-	go pump(rch.Stderr(), lerr, rw, r2l, true, nil)
+	go func() {
+		defer close(stderrDone)
+		pump(rch.Stderr(), lerr, rw, r2l, true, nil)
+	}()
 
 	var wg sync.WaitGroup
 	wg.Add(2)
 	go func() {
 		defer wg.Done()
 		pump(rch, lw, rw, r2l, false, toLocal)
+		// the end of the remote side's output is the end of its error
+		// output too: that is passed on first — an EOF sent to the client
+		// ends both streams there, and what came after would be dropped
+		<-stderrDone
 		_ = lch.CloseWrite()
 		close(stdup)
 	}()
@@ -358,4 +370,7 @@ func proxyChannel(local ssh.NewChannel, remote ssh.Conn, stats *ProxyStats, hook
 		close(stddown)
 	}()
 	wg.Wait()
+	// (the remote channel has ended by now, and with it its error output:
+	// this does not wait on a side that is still there)
+	<-stderrDone
 }

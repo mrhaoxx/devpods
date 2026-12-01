@@ -34,7 +34,7 @@ test("queue: submitting from the form adds a job", async ({ page }) => {
   await expect(page).toHaveURL(/\/queue\/-\/new\d+$/);
   await expect(page.getByText("torchrun train.py")).toBeVisible();
   await page.getByRole("link", { name: "← 队列" }).click();
-  await expect(page.getByRole("table", { name: "队列" })).toContainText("2 台 × 4 卡");
+  await expect(page.getByRole("table", { name: "队列" })).toContainText("2 台 · 每台 4 卡");
 });
 
 test.describe("on a phone", () => {

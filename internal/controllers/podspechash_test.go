@@ -62,3 +62,22 @@ func TestPodSpecHashSkipsOnlyTheInjectedOne(t *testing.T) {
 		t.Error("with no injected bootstrap, the first initContainer is the user's and must count")
 	}
 }
+
+// The run directory the controller mounts for the supervisor is not drift
+// either: a DevPod made before it runs on as it is — a controller upgrade
+// must not remake every Pod of the fleet for a mount of ours — and gets it
+// when its Pod is next made for another reason.
+func TestPodSpecHashIgnoresRunDir(t *testing.T) {
+	before := podWith("supervisor:v1", "hpc:1", "devbox:4")
+	after := podWith("supervisor:v1", "hpc:1", "devbox:4")
+	after.Spec.Volumes = append(after.Spec.Volumes, corev1.Volume{Name: render.VolumeSupervisorRun, VolumeSource: corev1.VolumeSource{EmptyDir: &corev1.EmptyDirVolumeSource{Medium: corev1.StorageMediumMemory}}})
+	after.Spec.Containers[0].VolumeMounts = append(after.Spec.Containers[0].VolumeMounts, corev1.VolumeMount{Name: render.VolumeSupervisorRun, MountPath: render.RunDir})
+	if podSpecHash(before) != podSpecHash(after) {
+		t.Fatal("the run directory's mount counts as drift: every DevPod would be remade on upgrade")
+	}
+	// a volume of the user's own still does
+	after.Spec.Volumes = append(after.Spec.Volumes, corev1.Volume{Name: "data", VolumeSource: corev1.VolumeSource{EmptyDir: &corev1.EmptyDirVolumeSource{}}})
+	if podSpecHash(before) == podSpecHash(after) {
+		t.Fatal("a volume the user added does not count as drift")
+	}
+}

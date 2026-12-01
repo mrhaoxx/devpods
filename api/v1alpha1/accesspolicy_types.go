@@ -64,7 +64,8 @@ type AccessSubject struct {
 	Groups []string `json:"groups,omitempty"`
 }
 
-// AccessEffect: deny (Allow false), or allow with what comes with it.
+// AccessEffect: deny (Allow false), or allow with what comes with it —
+// or, ReadOnly, allow to see and no more.
 type AccessEffect struct {
 	Allow bool `json:"allow"`
 	// Privileged (the old form): all of Privileges. Ignored when
@@ -86,6 +87,13 @@ type AccessEffect struct {
 	//
 	// +optional
 	NeedsReservation bool `json:"needsReservation,omitempty"`
+	// ReadOnly (with Allow): the machine is theirs to see — that it is
+	// there, what it has, who holds it, its reservations — and not to use:
+	// no DevPod, no job, no reservation of theirs goes there. The
+	// privileges, host paths and NeedsReservation beside it say nothing.
+	//
+	// +optional
+	ReadOnly bool `json:"readOnly,omitempty"`
 }
 
 // AccessPrivileges: each of what makes a container more than an

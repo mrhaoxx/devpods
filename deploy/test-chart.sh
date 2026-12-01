@@ -390,14 +390,20 @@ docHas hubtel NetworkPolicy devpod-webui-ingest "kubernetes.io/metadata.name: gw
 render onetel "${WEBUI[@]}" "${AUDIT[@]}" "${ROUTE[@]}" --set webui.baseURL=https://devpod.example.org --set telemetry.enabled=true
 lacks onetel "value: /ingest/v1/batch"
 lacks onetel "kubernetes.io/metadata.name: gw-ns"
-# (console with its own cluster's agent) the DevPods post to the receiver; with
-# agent.telemetryOverLink to the agent, as any other cluster's do (DevPods on
-# the host network, which the receiver's policy does not admit, reach it too).
-# The receiver stays: every agent's telemetry comes to it.
+# (console with its own cluster's agent) the DevPods post to the agent, which
+# takes it to the console over its link, as any other cluster's do: dp and
+# telemetry go by the agent wherever there is one — a job's machine may reach
+# nothing else (the host's network, which the receiver's policy does not
+# admit; a network held in). agent.telemetryOverLink=false has them post to
+# the receiver themselves. The receiver stays: every agent's telemetry comes
+# to it.
 HUBAGENT=(--set webui.clusters.enabled=true --set telemetry.enabled=true --set agent.enabled=true --set agent.cluster=st --set agent.console=http://devpod-webui.devpod-system.svc --set agent.joinToken=dpj_x)
 render hubown "${WEBUI[@]}" "${AUDIT[@]}" "${HUBAGENT[@]}"
-docHas hubown Deployment devpod-controller "- --ingest-url=http://devpod-webui-ingest.devpod-system.svc:8081/ingest/v1/batch"
-lacks hubown "--telemetry-listen"
+docHas hubown Deployment devpod-controller "- --ingest-url=http://devpod-agent-ingest.devpod-system.svc:8081/ingest/v1/batch"
+docHas hubown Deployment devpod-agent "- --telemetry-listen=:8081"
+render hubdirect "${WEBUI[@]}" "${AUDIT[@]}" "${HUBAGENT[@]}" --set agent.telemetryOverLink=false
+docHas hubdirect Deployment devpod-controller "- --ingest-url=http://devpod-webui-ingest.devpod-system.svc:8081/ingest/v1/batch"
+lacks hubdirect "--telemetry-listen"
 render hublink "${WEBUI[@]}" "${AUDIT[@]}" "${HUBAGENT[@]}" --set agent.telemetryOverLink=true
 docHas hublink Deployment devpod-controller "- --ingest-url=http://devpod-agent-ingest.devpod-system.svc:8081/ingest/v1/batch"
 docHas hublink Deployment devpod-agent "- --telemetry-listen=:8081"

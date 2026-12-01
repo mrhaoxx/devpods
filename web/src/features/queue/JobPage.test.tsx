@@ -39,10 +39,10 @@ describe("JobPage", () => {
     expect(screen.getByLabelText("命令").textContent).toContain("torchrun t.py");
     expect(screen.getByRole("group", { name: "时间线" }).textContent).toContain("失败");
     // not today: its day said too
-    expect(screen.getByRole("group", { name: "时间线" }).textContent).toContain("11-27 08:00 提交");
+    expect(screen.getByRole("group", { name: "时间线" }).textContent).toContain("11-27 08:00:00 提交");
     const squares = within(screen.getByRole("list", { name: "角色" }));
     // its size whole, each machine's cores too
-    expect(squares.getByTitle("2 台 × 8 卡 · 每台 96 核")).toBeTruthy();
+    expect(squares.getByTitle("2 台 · 每台 8 卡 + 96 核")).toBeTruthy();
     expect(squares.getByRole("img", { name: "1 · g2 · 失败 · 退出码 3" })).toBeTruthy();
     // every replica said, each on its line, whatever the output shows
     const each = () => within(screen.getByRole("list", { name: "各台" })).getAllByRole("listitem").map((li) => li.textContent);
@@ -100,7 +100,7 @@ describe("JobPage", () => {
       "/api/jobs/abc12/logs": () => new Response("", { status: 200, headers: { "Content-Type": "text/plain" } }),
     });
     page();
-    expect(await screen.findByText(/被停即结束/)).toBeTruthy();
+    expect((await screen.findByRole("region", { name: "概要" })).textContent).toContain("被停时直接结束");
   });
 
   it("a job started more than once: each start's output, the last first", async () => {
@@ -111,7 +111,7 @@ describe("JobPage", () => {
     page();
     expect((await screen.findAllByText(/attempt last/)).length).toBe(2); // both ranks'
     // started again: what came before its last start is not all waiting
-    expect(screen.getByRole("group", { name: "时间线" }).textContent).toContain("此前 1h");
+    expect(screen.getByRole("group", { name: "时间线" }).textContent).toContain("此前 1:00:00");
     fireEvent.click(screen.getByRole("radio", { name: "0" }));
     fireEvent.change(screen.getByLabelText("看第几次"), { target: { value: "1" } });
     expect(await screen.findByText(/attempt 1/)).toBeTruthy();
@@ -140,7 +140,7 @@ describe("JobPage", () => {
     expect(screen.queryByText("torchrun t.py")).toBeNull();
     expect(screen.queryByRole("button", { name: "取消任务" })).toBeNull();
     expect(screen.getByText("输出只有任务的主人和管理员能看")).toBeTruthy();
-    expect(screen.getByText(/^用户 carol/)).toBeTruthy();
+    expect(screen.getByRole("region", { name: "概要" }).textContent).toContain("用户carol");
     expect(screen.queryByLabelText("命令")).toBeNull();
   });
 
@@ -240,7 +240,7 @@ describe("JobPage", () => {
     });
     page();
     const life = await screen.findByRole("group", { name: "时间线" });
-    expect(life.textContent).toContain("等待 2m");
+    expect(life.textContent).toContain("等待 2:00");
     expect(life.textContent).toContain("取消");
     expect(within(screen.getByRole("list", { name: "角色" })).getByLabelText("big/0 · 未开始")).toBeTruthy();
     expect(screen.queryByRole("region", { name: "输出" })).toBeNull();
@@ -316,10 +316,10 @@ describe("JobPage", () => {
     expect(d.queryByRole("radio", { name: "记录" })).toBeNull();
   });
 
-  it("a part shorter than a minute is said so, not 0m", async () => {
+  it("a part of seconds is said exactly, to the second", async () => {
     stubFetch({ "/api/jobs/abc12": { ...ended, phase: "Cancelled", startedAt: undefined, finishedAt: "2026-11-27T00:00:30Z", ranks: undefined, detail: undefined } });
     page();
-    expect((await screen.findByRole("group", { name: "时间线" })).textContent).toContain("等待 <1m");
+    expect((await screen.findByRole("group", { name: "时间线" })).textContent).toContain("等待 0:30");
   });
 
   it("a script is shown as it was written, not as one command continued", async () => {

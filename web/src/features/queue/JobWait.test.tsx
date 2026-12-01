@@ -51,7 +51,7 @@ describe("JobWait", () => {
     expect(lines).toHaveLength(1);
     const bars = within(lines[0]).getAllByRole("listitem").map((li) => li.getAttribute("aria-label"));
     expect(bars).toEqual(["st5", "st6", "st7", "st8", "+4"]);
-    expect(within(lines[0]).getByRole("img", { name: /^预计开始 \d\d:\d\d$/ })).toBeTruthy();
+    expect(within(lines[0]).getByRole("img", { name: /^预计开始 \d\d:\d\d:\d\d$/ })).toBeTruthy();
   });
 
   it("parts of the job share a machine: one that does not fit still waits for the machine another part would take", async () => {

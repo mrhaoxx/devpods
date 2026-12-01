@@ -88,13 +88,31 @@ func loggingBackend(t *testing.T, allowed ssh.PublicKey, log *backendLog) string
 					if err != nil {
 						return
 					}
+					sayErr := make(chan struct{}) // closed: the command ends the channel itself
 					go func() {
 						for r := range in {
 							log.add(false, r.Type)
+							// a command that says a lot on its error output as it ends
+							if r.Type == "exec" && bytes.HasSuffix(r.Payload, []byte("say-err")) {
+								close(sayErr)
+								_ = r.Reply(true, nil)
+								_, _ = ch.Write([]byte("out"))
+								_, _ = ch.Stderr().Write(bytes.Repeat([]byte("e"), 200<<10))
+								_, _ = ch.SendRequest("exit-status", false, ssh.Marshal(struct{ S uint32 }{3}))
+								_ = ch.Close()
+								continue
+							}
 							_ = r.Reply(true, nil)
 						}
 					}()
-					go func() { _, _ = io.Copy(ch, ch); _ = ch.Close() }()
+					go func() {
+						_, _ = io.Copy(ch, ch)
+						select {
+						case <-sayErr:
+						case <-time.After(20 * time.Millisecond):
+							_ = ch.Close()
+						}
+					}()
 				}
 			}()
 		}
@@ -351,5 +369,28 @@ func TestProxy_WaitsForChannelsOnAbruptDisconnect(t *testing.T) {
 	}
 	if o, c := h.opened.Load(), h.closed.Load(); c != o {
 		t.Fatalf("Proxy returned with %d of %d channels closed", c, o)
+	}
+}
+
+// What a command writes on its error output as it ends reaches the
+// client whole: the channel is not closed under it (a short command's
+// last words were lost otherwise).
+func TestProxy_StderrWholeAtTheEnd(t *testing.T) {
+	client, _, _ := startProxy(t, &fakeHooks{})
+	for i := 0; i < 20; i++ {
+		sess, err := client.NewSession()
+		if err != nil {
+			t.Fatal(err)
+		}
+		var out, errw bytes.Buffer
+		sess.Stdout, sess.Stderr = &out, &errw
+		err = sess.Run("say-err")
+		var exit *ssh.ExitError
+		if !errors.As(err, &exit) || exit.ExitStatus() != 3 {
+			t.Fatalf("run %d: %v, want exit 3", i, err)
+		}
+		if out.String() != "out" || errw.Len() != 200<<10 {
+			t.Fatalf("run %d: out %q, %d bytes of error output — want all %d", i, out.String(), errw.Len(), 200<<10)
+		}
 	}
 }

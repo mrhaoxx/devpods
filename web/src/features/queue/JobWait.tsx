@@ -2,6 +2,7 @@
 // as squares; for the job the planner is placing, ✓ or ✗, where it would
 // go, and when the machines it waits for have room. Little text.
 import { useQuery } from "@tanstack/react-query";
+import { useTopic } from "../../data/ws/hooks";
 import { jobWait, type Job, type WaitHolder, type WaitMachine, type WaitPart, type WaitView } from "../../data/api";
 import { fmtClock } from "../../lib/reservations";
 import { askText } from "./jobs";
@@ -104,7 +105,9 @@ function Parts({ parts, view, job }: { parts: WaitPart[]; view: WaitView; job: J
 }
 
 export function JobWait({ job }: { job: Job }) {
-  const q = useQuery({ queryKey: ["job-wait", job.id], queryFn: () => jobWait(job.id), refetchInterval: 10_000, retry: false });
+  // its picture is its topic's, pushed as it changes; the socket away, asked for every 10 s
+  const { fed } = useTopic({ topic: "job.wait", params: { id: job.id }, queryKey: ["job-wait", job.id] });
+  const q = useQuery({ queryKey: ["job-wait", job.id], queryFn: () => jobWait(job.id), refetchInterval: fed ? false : 10_000, retry: false });
   const v = q.data;
   // a failed look (409: it no longer waits) shows nothing — not the last picture
   if (!v || q.isError) return null;

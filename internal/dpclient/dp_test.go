@@ -313,3 +313,22 @@ func TestUseToken(t *testing.T) {
 		}
 	}
 }
+
+// exec -i (before --) sends what is on standard input with the command;
+// without it, or with -i after --, standard input is not read.
+func TestDPArgsExecStdin(t *testing.T) {
+	for line, want := range map[string]bool{
+		"exec -i dev -- cat":                   true,
+		"exec --stdin dev -- cat":              true,
+		"job exec -i --job abc build -- cat":   true,
+		"exec dev -- cat":                      false,
+		"exec dev -- grep -i x":                false,
+		"job exec --job abc build -- sh -c -i": false,
+		"job submit -- exec -i":                false,
+	} {
+		_, _, stdin, err := dpArgs("dp", strings.Fields(line), "/", func(string) ([]byte, error) { return nil, nil })
+		if err != nil || stdin != want {
+			t.Errorf("%q: stdin %v (%v), want %v", line, stdin, err, want)
+		}
+	}
+}

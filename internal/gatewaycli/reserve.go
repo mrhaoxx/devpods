@@ -16,9 +16,10 @@ import (
 )
 
 // Node reservations: one user's share of a node for a period (the
-// console's 节点预约) — some of its GPUs and cores, or all of it —
-// guaranteed: a node's reservations never add up to more than it has. It
-// is also the permit the access rules ask of some users. Reservations
+// console's 节点预约) — some of its GPUs and cores, or all of it. It is
+// leave to use that much, not a promise of it: a node's reservations may
+// overlap past what it has, and among their holders who starts first has
+// the cards. It is also the permit the access rules ask of some users. Reservations
 // are a cluster's, like its nodes.
 
 const reserveLong = `reserve [list]             reservations from now on (--days N ahead, default 14)
@@ -35,12 +36,13 @@ Times: 2026-11-14T09:00 or 09:00 (today) in the console's time zone (reserve
 rules), an RFC 3339 time, now, or +2h / +30m from now. --for 4h instead of
 --end. Periods are in whole steps of the rules' granularity. --purpose says
 what it is for (optional, one line, at most 200 characters; "" clears it).
-A reservation is refused when the node has not that much free in that time;
-the refusal says how much is, and from when what you asked would be.`
+Reservations of one node may overlap, past what it has too: a reservation
+is leave to use that much, and among those who hold the same cards who
+starts first has them (reserve list marks the ones that overlap).`
 
 func reserveCommands() []*command {
 	return []*command{
-		{name: "reserve", aliases: []string{"reservations"},
+		{name: "reserve", aliases: []string{"reservations"}, origin: true,
 			args:  "[list [--days N] | rules | add <node> --start T (--end T | --for D) [--gpus N] [--cpus N] [--purpose P] | change <id> [--start T] [--end T] [--gpus N] [--cpus N | --whole] [--purpose P] | cancel <id>] [--cluster C]",
 			brief: "[list|rules|add|change|cancel …]",
 			short: "node reservations: list, the rules, reserve a node, change or cancel one",

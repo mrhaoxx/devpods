@@ -133,3 +133,20 @@ func TestClusterAway(t *testing.T) {
 		t.Fatalf("a carries on: %v", got["a"])
 	}
 }
+
+// A change heard is not answered from a picture older than it: the kept
+// one is as old as the change count it was made at.
+func TestClusterViewNotOlderThanAChange(t *testing.T) {
+	p, _ := queueRig(t, "cn", "cn-alice")
+	startedJob(t, p, "cn-alice", 4, false)
+	srv := httptest.NewServer(p.s.Routes())
+	t.Cleanup(srv.Close)
+	if h := getCluster(t, srv, p.as("cn-bob"), http.StatusOK)[p.n1].Holders; len(h) != 1 {
+		t.Fatalf("first look %+v", h)
+	}
+	startedJob(t, p, "cn-alice", 4, false)
+	p.s.NotifyChangeForTest()
+	if h := getCluster(t, srv, p.as("cn-bob"), http.StatusOK)[p.n1].Holders; len(h) != 2 {
+		t.Fatalf("after a change was said, at once: %+v", h)
+	}
+}

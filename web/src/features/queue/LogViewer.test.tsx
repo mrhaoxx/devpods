@@ -1,6 +1,8 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { act, fireEvent, screen, waitFor } from "@testing-library/react";
 import { LogViewer } from "./LogViewer";
+import { useTopic } from "../../data/ws/hooks";
+import { fakeSocket, lastWS } from "../../test/fakeWS";
 import { renderWithProviders, stubFetch } from "../../test/render";
 import type { Job } from "../../data/api";
 
@@ -30,6 +32,12 @@ class FakeES {
     if (kind === "line") this.onmessage?.({ data });
     else for (const fn of this.on[kind] ?? []) fn({ data });
   }
+}
+
+// as on a job's page: the page's own topic is what has the socket open
+function OnJobPage({ children }: { children: React.ReactNode }) {
+  useTopic({ topic: "job", params: { id: "abc12" }, queryKey: ["job", "abc12"] });
+  return <>{children}</>;
 }
 
 const job = (extra: Partial<Job> = {}): Job => ({
@@ -129,6 +137,66 @@ describe("LogViewer", () => {
     const rows = Array.from(log().querySelectorAll("[data-line]")).map((r) => r.textContent);
     expect(rows).toEqual(["0│ out of 0", "1│ out of 1"]);
     expect(screen.queryByRole("link", { name: "下载" })).toBeNull();
+  });
+
+  it("with the socket, a running job's output comes over it: no stream of its own", async () => {
+    stubFetch({});
+    const socket = fakeSocket();
+    const running = job({ phase: "Running", ranks: [{ rank: 0, node: "g1", phase: "Running" }, { rank: 1, node: "g2", phase: "Running" }] });
+    renderWithProviders(<OnJobPage><LogViewer job={running} rank="all" attempt={1} /></OnJobPage>, { socket });
+    act(() => lastWS().open());
+    expect(FakeES.all).toHaveLength(0);
+    const sub = lastWS().subs().find((m) => m.topic === "job.output")!;
+    expect(sub.params).toEqual({ id: "abc12", ranks: "all", tailLines: 5000 });
+    const rows = () => Array.from(log().querySelectorAll("[data-line]")).map((r) => r.textContent);
+    act(() => {
+      lastWS().say({ id: sub.id, event: "line.0", text: "zero" });
+      lastWS().say({ id: sub.id, event: "cr.1", text: " 10%" });
+      lastWS().say({ id: sub.id, event: "part.1", text: " 90%" });
+    });
+    await waitFor(() => expect(rows()).toEqual(["0│ zero", "1│  90%"]));
+    // it fell behind (lines were dropped for it): said in the output, which goes on — it is not asked for again
+    // (a job that prints faster than the page reads would only fall behind again, each time opening its logs anew)
+    act(() => lastWS().say({ id: sub.id, behind: true }));
+    act(() => lastWS().say({ id: sub.id, event: "line.0", text: "after" }));
+    await waitFor(() => expect(rows().some((r) => /没有显示/.test(r ?? ""))).toBe(true));
+    expect(rows()[rows().length - 1]).toBe("0│ after");
+    expect(lastWS().subs().filter((m) => m.topic === "job.output")).toHaveLength(1);
+    const again = sub.id;
+    // the stream ends (a rank's log did): asked for again a moment later
+    act(() => lastWS().say({ id: again, error: { status: 0, code: "ENDED", message: "the stream ended" } }));
+    await waitFor(() => expect(lastWS().subs().filter((m) => m.topic === "job.output")).toHaveLength(2), { timeout: 3000 });
+  });
+
+  it("a socket that is away is not waited for: the output comes by its own stream, and over the socket again once it is back", async () => {
+    stubFetch({});
+    const socket = fakeSocket();
+    const running = job({ phase: "Running", ranks: [{ rank: 0, node: "g1", phase: "Running" }] });
+    renderWithProviders(<OnJobPage><LogViewer job={running} rank={0} attempt={1} /></OnJobPage>, { socket });
+    act(() => lastWS().open());
+    expect(FakeES.all).toHaveLength(0);
+    act(() => lastWS().drop());
+    await waitFor(() => expect(FakeES.all.length).toBe(1));
+    expect(FakeES.all[0].url).toBe("/api/jobs/abc12/logs?rank=0&follow=1&cr=1&tailLines=5000");
+    await waitFor(() => expect(lastWS().readyState).toBe(0), { timeout: 3000 }); // it tries again
+    act(() => lastWS().open());
+    await waitFor(() => expect(FakeES.all[0].closed).toBe(true));
+    expect(lastWS().subs().some((m) => m.topic === "job.output")).toBe(true);
+  });
+
+  it("with the socket, one rank is asked for by its number, and from its start without tailLines", async () => {
+    stubFetch({});
+    const socket = fakeSocket();
+    const running = job({ phase: "Running", ranks: [{ rank: 0, node: "g1", phase: "Running" }] });
+    renderWithProviders(<OnJobPage><LogViewer job={running} rank={0} attempt={1} /></OnJobPage>, { socket });
+    act(() => lastWS().open());
+    const sub = lastWS().subs().find((m) => m.topic === "job.output")!;
+    expect(sub.params).toEqual({ id: "abc12", ranks: 0, tailLines: 5000 });
+    act(() => lastWS().say({ id: sub.id, event: "line", text: "epoch 1" }));
+    await waitFor(() => expect(Array.from(log().querySelectorAll("[data-line]")).map((r) => r.textContent)).toEqual(["epoch 1"]));
+    fireEvent.click(await screen.findByRole("button", { name: /从头加载/ }));
+    await waitFor(() => expect(lastWS().subs().filter((m) => m.topic === "job.output")).toHaveLength(2));
+    expect(lastWS().subs().filter((m) => m.topic === "job.output")[1].params).toEqual({ id: "abc12", ranks: 0 });
   });
 
   it("search marks what is loaded and counts it; a log only partly loaded can be searched whole on the server", async () => {

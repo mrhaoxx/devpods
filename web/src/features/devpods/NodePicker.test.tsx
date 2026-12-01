@@ -20,7 +20,7 @@ describe("NodePicker", () => {
     expect(nodeWarning(n({}))).toBeNull();
     expect(nodeLabel(n({ selectable: false, access: "denied" }))).toMatch(/ · 无权限$/);
     expect(nodeLabel(n({ selectable: false, access: "reservation", reservationRequired: true }))).toMatch(/ · 需预约$/);
-    expect(nodeLabel(n({ gpuModel: "A100", gpuTotal: 8, reservationRequired: true, mine: { user: "me", until: "2026-11-12T09:00:00Z" } }))).toMatch(/^g206 · A100 ×8 · .*你的预约至 11-12 17:00$/);
+    expect(nodeLabel(n({ gpuModel: "A100", gpuTotal: 8, reservationRequired: true, mine: { user: "me", until: "2026-11-12T09:00:00Z" } }))).toMatch(/^g206 · A100 ×8 · .*你的预约至 11-12 17:00:00$/);
   });
 
   it("offers the scheduler's choice and disables the machines the user may not pick", async () => {

@@ -11,6 +11,7 @@ import (
 	"crypto/rand"
 	"encoding/pem"
 	"errors"
+	"io"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -37,6 +38,15 @@ type fakeSSHGateway struct {
 	logins  []string
 	pty     [2]uint32
 	resized [][2]uint32
+	// commands asked for with no terminal, and signals sent to them
+	execs   []string
+	signals []string
+}
+
+func (g *fakeSSHGateway) asked() (execs, signals []string) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	return append([]string(nil), g.execs...), append([]string(nil), g.signals...)
 }
 
 func (g *fakeSSHGateway) snapshot() ([]string, [2]uint32, [][2]uint32) {
@@ -93,8 +103,12 @@ func (g *fakeSSHGateway) serve(nc net.Conn, cfg *ssh.ServerConfig) {
 		if err != nil {
 			return
 		}
+		forever, signalled := make(chan bool, 1), make(chan struct{}, 1)
 		go func() {
 			for req := range creqs {
+				if req.Type == "exec" {
+					forever <- strings.Contains(string(req.Payload), "forever")
+				}
 				switch req.Type {
 				case "pty-req":
 					var p struct {
@@ -106,6 +120,19 @@ func (g *fakeSSHGateway) serve(nc net.Conn, cfg *ssh.ServerConfig) {
 					g.mu.Lock()
 					g.pty = [2]uint32{p.Cols, p.Rows}
 					g.mu.Unlock()
+				case "exec":
+					var p struct{ Command string }
+					_ = ssh.Unmarshal(req.Payload, &p)
+					g.mu.Lock()
+					g.execs = append(g.execs, p.Command)
+					g.mu.Unlock()
+				case "signal":
+					var p struct{ Signal string }
+					_ = ssh.Unmarshal(req.Payload, &p)
+					g.mu.Lock()
+					g.signals = append(g.signals, p.Signal)
+					g.mu.Unlock()
+					signalled <- struct{}{}
 				case "window-change":
 					var p struct{ Cols, Rows, W, H uint32 }
 					_ = ssh.Unmarshal(req.Payload, &p)
@@ -124,6 +151,15 @@ func (g *fakeSSHGateway) serve(nc net.Conn, cfg *ssh.ServerConfig) {
 			for {
 				n, err := ch.Read(buf)
 				if err != nil {
+					// a command that never ends by itself: until it is signalled
+					select {
+					case hold := <-forever:
+						if hold {
+							<-signalled
+							_, _ = ch.SendRequest("exit-status", false, ssh.Marshal(struct{ Status uint32 }{143}))
+						}
+					case <-time.After(time.Second): // a shell, not a command
+					}
 					return
 				}
 				if strings.TrimSpace(string(buf[:n])) == "exit" {
@@ -339,4 +375,57 @@ func TestWebshell(t *testing.T) {
 			time.Sleep(50 * time.Millisecond)
 		}
 	})
+}
+
+// A command with no terminal through the gateway: its output, its exit
+// code; and when the caller goes away the command is told to end (a
+// signal — closing the connection alone leaves it running).
+func TestWebshellRun(t *testing.T) {
+	_, priv, _ := ed25519.GenerateKey(rand.Reader)
+	signer, _ := ssh.NewSignerFromKey(priv)
+	pemBlock, _ := ssh.MarshalPrivateKey(priv, "")
+	g := startFakeSSHGateway(t, signer.PublicKey())
+	w, err := webui.NewWebshell(pem.EncodeToMemory(pemBlock), g.addr, "", 4, 2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var out, errw bytes.Buffer
+	code, err := w.RunForTest(context.Background(), "alice", "alice-dev", "the line", strings.NewReader("exit\n"), &out, &errw)
+	if err != nil || code != 3 || out.String() != "bye" {
+		t.Fatalf("run: exit %d out %q, %v", code, out.String(), err)
+	}
+	if execs, _ := g.asked(); len(execs) != 1 || execs[0] != "the line" {
+		t.Fatalf("asked %q", execs)
+	}
+	// the caller goes away while it runs
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan error, 1)
+	go func() {
+		_, err := w.RunForTest(ctx, "alice", "alice-dev", "sleep forever", nil, io.Discard, io.Discard)
+		done <- err
+	}()
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		if execs, _ := g.asked(); len(execs) == 2 {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("the second command never started")
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	cancel()
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
+		t.Fatal("run did not return when its caller went away")
+	}
+	for time.Now().Before(deadline) {
+		if _, signals := g.asked(); len(signals) == 1 && signals[0] == "TERM" {
+			return
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	_, signals := g.asked()
+	t.Fatalf("the command was not told to end: signals %q", signals)
 }

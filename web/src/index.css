@@ -50,6 +50,11 @@
 @custom-variant dark (&:where([data-theme=dark], [data-theme=dark] *));
 
 @layer base {
+  /* figures all of one width, everywhere: a time that runs, a count that
+     changes, must not push what stands beside it about */
+  html {
+    font-variant-numeric: tabular-nums;
+  }
   /* colours named only at run time (an ANSI code, a name's hash): not @theme
      variables, which the build keeps only when the source names them */
   :root {
@@ -324,4 +329,104 @@ body.col-resizing,
 body.col-resizing * {
   cursor: col-resize !important;
   user-select: none !important;
+}
+
+/* ─── Live pages (design 2026-12-01) ──────────────────────────────────
+   What moves on the queue's pages: the live mark's ping, a running
+   job's dot, a changed row's tint, a card changing hands, a machine
+   that just changed. All of it only where motion is welcome: with
+   prefers-reduced-motion the values still change, and nothing moves. */
+.cell-fade,
+.limit-fill {
+  transition: none;
+}
+@media (prefers-reduced-motion: no-preference) {
+  .live-dot {
+    position: relative;
+  }
+  .live-dot::after {
+    content: "";
+    position: absolute;
+    inset: -3px;
+    border-radius: 9999px;
+    border: 1.5px solid currentColor;
+    opacity: 0;
+    animation: live-ping 2s ease-out infinite;
+  }
+  .run-dot {
+    animation: run-pulse 1.8s ease-out infinite;
+  }
+  .run-dot-warm {
+    animation: run-pulse-warm 0.9s ease-out infinite;
+  }
+  .row-tint {
+    animation: row-tint 1.6s ease-out;
+  }
+  .cell-fade {
+    transition: background-color 0.7s ease;
+  }
+  .limit-fill {
+    transition: width 1s linear;
+  }
+  .tile-ring {
+    animation: tile-ring 1.8s ease-out;
+  }
+  .line-in {
+    animation: line-in 0.35s ease-out;
+  }
+}
+@keyframes live-ping {
+  0% {
+    transform: scale(0.6);
+    opacity: 0.7;
+  }
+  100% {
+    transform: scale(1.8);
+    opacity: 0;
+  }
+}
+@keyframes run-pulse {
+  0% {
+    box-shadow: 0 0 0 0 color-mix(in srgb, var(--color-run) 45%, transparent);
+  }
+  70%,
+  100% {
+    box-shadow: 0 0 0 7px transparent;
+  }
+}
+@keyframes run-pulse-warm {
+  0% {
+    box-shadow: 0 0 0 0 color-mix(in srgb, var(--color-warm) 45%, transparent);
+  }
+  70%,
+  100% {
+    box-shadow: 0 0 0 7px transparent;
+  }
+}
+@keyframes row-tint {
+  0% {
+    background-color: var(--color-accent-soft);
+  }
+  100% {
+    background-color: transparent;
+  }
+}
+@keyframes tile-ring {
+  0%,
+  60% {
+    border-color: var(--color-accent);
+    box-shadow: 0 0 0 3px var(--color-accent-soft);
+  }
+  100% {
+    box-shadow: 0 0 0 3px transparent;
+  }
+}
+@keyframes line-in {
+  from {
+    opacity: 0;
+    transform: translateY(4px);
+  }
+  to {
+    opacity: 1;
+  }
 }

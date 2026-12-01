@@ -28,7 +28,7 @@ export function ClusterFilter() {
 
 const hhmm = (iso?: string) => {
   const d = new Date(iso ?? "");
-  return Number.isNaN(d.getTime()) ? "" : d.toLocaleString("zh-CN", { month: "numeric", day: "numeric", hour: "2-digit", minute: "2-digit", hour12: false });
+  return Number.isNaN(d.getTime()) ? "" : d.toLocaleString("zh-CN", { month: "numeric", day: "numeric", hour: "2-digit", minute: "2-digit", second: "2-digit", hour12: false }); // to the second
 };
 
 export function OfflineBar() {

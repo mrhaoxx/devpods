@@ -15,6 +15,7 @@ import (
 	corev1 "k8s.io/api/core/v1"
 
 	devpodv1alpha1 "github.com/mrhaoxx/devpod/api/v1alpha1"
+	"github.com/mrhaoxx/devpod/internal/access"
 )
 
 // waitView is GET /api/jobs/{id}/wait's answer: a waiting job's picture
@@ -39,6 +40,9 @@ type cachedView struct {
 	nodes map[string]*corev1.Node
 	err   error
 	at    time.Time
+	// gen: the change count it was made at (changeBus): a change said
+	// since makes it old, whatever its age
+	gen uint64
 }
 
 // lazyJobs: every job, listed once — on the first view not kept — and only then.
@@ -46,7 +50,7 @@ func (s *Server) lazyJobs(ctx context.Context) func() map[string]*devpodv1alpha1
 	var all map[string]*devpodv1alpha1.Job
 	return func() map[string]*devpodv1alpha1.Job {
 		if all == nil {
-			all = s.jobsByID(ctx)
+			all = s.jobsByIDFrom(ctx, s.Client) // a picture: from the cache
 		}
 		return all
 	}
@@ -58,8 +62,9 @@ func (s *Server) lazyJobs(ctx context.Context) func() map[string]*devpodv1alpha1
 // (its running jobs, of jobs(); no one waiting), kept waitViewTTL. Built on
 // a context that outlives the request: the view's access checks run later.
 func (s *Server) waitViewOf(ctx context.Context, cluster string, now time.Time, jobs func() map[string]*devpodv1alpha1.Job) cachedView {
+	gen := s.bus().Generation()
 	if c, ok := s.waitViews.Load(cluster); ok {
-		if cv := c.(cachedView); now.Sub(cv.at) < waitViewTTL && !now.Before(cv.at) {
+		if cv := c.(cachedView); cv.gen == gen && now.Sub(cv.at) < waitViewTTL && !now.Before(cv.at) {
 			return cv
 		}
 	}
@@ -70,7 +75,7 @@ func (s *Server) waitViewOf(ctx context.Context, cluster string, now time.Time, 
 	cctx = context.WithoutCancel(cctx)
 	v, nodes, err := s.queueViewFor(cctx, s.kc(cctx), activeIn(jobs(), cluster), nil, now)
 	v.QuotaOK = nil // a picture judges no quota: not kept (it holds the cluster's DevPods)
-	cv := cachedView{v: v, nodes: nodes, err: err, at: now}
+	cv := cachedView{v: v, nodes: nodes, err: err, at: now, gen: gen}
 	s.waitViews.Store(cluster, cv)
 	return cv
 }
@@ -181,6 +186,19 @@ func (s *Server) handleJobWait(w http.ResponseWriter, r *http.Request) {
 // everywhere; anyone else on a machine of a cluster they are shown and may
 // use (the reservations page's rule). The rules read once per cluster.
 func (s *Server) sightOf(ctx context.Context, sess Session) func(cluster string, n *corev1.Node) bool {
+	return s.judgedBy(ctx, sess, func(d access.Decision) bool { return d.Allow })
+}
+
+// useOf: whether a machine is sess's to use, by the rules — seen, and not
+// read-only to them (what is free there is free to them).
+func (s *Server) useOf(ctx context.Context, sess Session) func(cluster string, n *corev1.Node) bool {
+	return s.judgedBy(ctx, sess, func(d access.Decision) bool { return d.Allow && !d.ReadOnly })
+}
+
+// judgedBy: ok of the rules' decision for sess on a machine — an admin's
+// always; anyone else's in a cluster they are shown. The rules read once
+// per cluster.
+func (s *Server) judgedBy(ctx context.Context, sess Session, ok func(access.Decision) bool) func(cluster string, n *corev1.Node) bool {
 	if sess.Admin {
 		return func(string, *corev1.Node) bool { return true }
 	}
@@ -196,7 +214,7 @@ func (s *Server) sightOf(ctx context.Context, sess Session) func(cluster string,
 	})
 	return func(cluster string, n *corev1.Node) bool {
 		jd := judgeOf(cluster)
-		return jd != nil && jd.on(n).Allow
+		return jd != nil && ok(jd.on(n))
 	}
 }
 

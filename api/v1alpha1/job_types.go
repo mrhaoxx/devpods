@@ -78,6 +78,13 @@ type JobSpec struct {
 	//
 	// +optional
 	Shell string `json:"shell,omitempty"`
+	// Home: "none" — the ranks decline the cluster's shared home, as what
+	// they are made from does (a DevPod's spec.home). A job of roles:
+	// each role's own.
+	//
+	// +optional
+	// +kubebuilder:validation:Enum=none
+	Home string `json:"home,omitempty"`
 	// Command: what each rank runs, in a login bash (bash -lc); Args
 	// follow it ($1 …).
 	//
@@ -192,6 +199,12 @@ type JobRole struct {
 	Master bool `json:"master,omitempty"`
 	// Template: what each replica runs in.
 	Template PodWorkloadSpec `json:"template"`
+	// Home: "none" — its replicas decline the cluster's shared home (a
+	// DevPod's spec.home).
+	//
+	// +optional
+	// +kubebuilder:validation:Enum=none
+	Home string `json:"home,omitempty"`
 	// Command: run in the login bash, as a job's is — in place of the
 	// template's own command and args (kept as written when this is empty).
 	//

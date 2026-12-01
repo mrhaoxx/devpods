@@ -240,7 +240,7 @@ func (s *Server) buildRolesJob(ctx context.Context, sess Session, req JobRequest
 			apiErr.Message = fmt.Sprintf("role %q: %s", r.Name, apiErr.Message)
 			return nil, apiErr
 		}
-		out[i] = devpodv1alpha1.JobRole{Name: r.Name, Replicas: int32(r.Replicas), Master: r.Master, Template: tmpl, Command: cmd,
+		out[i] = devpodv1alpha1.JobRole{Name: r.Name, Replicas: int32(r.Replicas), Master: r.Master, Template: tmpl, Home: dp.Spec.Home, Command: cmd,
 			GPUs: gpus, CPUs: *resource.NewMilliQuantity(milli, resource.DecimalSI)}
 		if i == 0 || r.Master {
 			shell = dp.Spec.Shell

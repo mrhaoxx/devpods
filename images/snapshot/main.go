@@ -169,6 +169,10 @@ func run(ctx context.Context, o options, b backend, e *emitter) int {
 	if ctx.Err() != nil {
 		return fail("commit", ctx.Err())
 	}
+	// what the commit could not do, said
+	if n, ok := b.(interface{ Note() string }); ok && n.Note() != "" {
+		e.Log(n.Note())
+	}
 	size, err := b.Size(ctx)
 	if err != nil {
 		e.Log(fmt.Sprintf("image size unknown: %v", err))

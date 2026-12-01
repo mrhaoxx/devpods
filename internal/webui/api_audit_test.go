@@ -52,6 +52,7 @@ type fakeAuditStore struct {
 	calls     int                         // event writes made
 	jobs      []store.JobRow              // ended jobs kept
 	jobF      store.JobFilter             // the last search of them
+	searches  int                         // how many searches of them there were
 	jobErr    error                       // searching and counting them fails so
 	jobErrs   int                         // the next so many job writes fail
 	eventF    store.EventFilter
@@ -125,6 +126,7 @@ func (f *fakeAuditStore) SearchJobs(_ context.Context, jf store.JobFilter) ([]st
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.jobF = jf
+	f.searches++
 	if f.jobErr != nil {
 		return nil, "", f.jobErr
 	}

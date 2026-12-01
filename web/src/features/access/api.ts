@@ -6,7 +6,8 @@ import { req } from "../../data/api";
 export type HostPathGrant = { path: string; writable?: boolean };
 /** what beyond an ordinary container a rule lets be asked for, each on its own */
 export type AccessPrivileges = { privileged?: boolean; capabilities?: string[]; hostPID?: boolean; hostIPC?: boolean; hostNetwork?: boolean };
-export type AccessEffect = { allow: boolean; privileges?: AccessPrivileges; hostPaths?: HostPathGrant[]; needsReservation?: boolean };
+/** readOnly (with allow): the machine is theirs to see — what it has, who holds it, its reservations — and not to use. */
+export type AccessEffect = { allow: boolean; privileges?: AccessPrivileges; hostPaths?: HostPathGrant[]; needsReservation?: boolean; readOnly?: boolean };
 /** a rule: a condition on the cluster, machine, user and group ("": everything) and what those it holds for get */
 export type AccessRule = { match: string; effect: AccessEffect };
 /** a rule that denies everyone everything: it cannot be read, or names a group that is not there */
@@ -71,7 +72,9 @@ export const cleanPrivileges = (p?: AccessPrivileges): AccessPrivileges | undefi
 export const effectText = (e: AccessEffect) =>
   !e.allow
     ? "拒绝"
-    : [
+    : e.readOnly
+      ? "只读"
+      : [
         "允许",
         ...privilegesText(e.privileges),
         e.needsReservation ? "需预约" : null,

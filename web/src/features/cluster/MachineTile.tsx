@@ -2,7 +2,7 @@
 // coloured by whose it is (its cores as a bar when it has none); its
 // timeline shows on hover and stays pinned after a click.
 import * as Popover from "@radix-ui/react-popover";
-import { memo, useRef } from "react";
+import { memo, useEffect, useRef, useState } from "react";
 import type { ClusterMachine } from "../../data/api";
 import { cellsOf, partColour, partsOf, type Part } from "./cells";
 import { MachineTimeline } from "./MachineTimeline";
@@ -10,7 +10,8 @@ import { MachineTimeline } from "./MachineTimeline";
 const HATCH = "bg-[repeating-linear-gradient(45deg,var(--color-idle)_0_1.5px,transparent_1.5px_3px)]";
 const look = (p: Part) => (p.kind === "busy" ? HATCH : p.kind === "free" ? "border border-line-strong" : "");
 
-export const tileLabel = (m: ClusterMachine) => (m.gpuTotal > 0 ? `${m.name} · 空 ${m.gpu}/${m.gpuTotal} 卡` : `${m.name} · 空 ${+m.cpu.toFixed(1)}/${+m.cpuTotal.toFixed(1)} 核`);
+export const tileLabel = (m: ClusterMachine) =>
+  `${m.name}${m.readOnly ? " · 只看" : ""} · ` + (m.gpuTotal > 0 ? `空 ${m.gpu}/${m.gpuTotal} 卡` : `空 ${+m.cpu.toFixed(1)}/${+m.cpuTotal.toFixed(1)} 核`);
 
 // one tile among hundreds: drawn again only when its own props change (its machine, open or pinned)
 export const MachineTile = memo(function MachineTile({
@@ -38,6 +39,22 @@ export const MachineTile = memo(function MachineTile({
 }) {
   const cells = cellsOf(m);
   const anchor = useRef<HTMLButtonElement>(null);
+  // whose its cards (its cores) are: changed since the look before, the
+  // tile is outlined for a moment — not on the first look
+  const hands = partsOf(m)
+    .map((p) => `${p.kind}:${p.owner ?? ""}:${p.amount}`)
+    .join("|");
+  const was = useRef(hands);
+  const [ring, setRing] = useState(false);
+  useEffect(() => {
+    if (was.current === hands) return;
+    was.current = hands;
+    setRing(true);
+    const t = setTimeout(() => setRing(false), 1800);
+    return () => clearTimeout(t);
+  }, [hands]);
+  const free = m.gpuTotal > 0 ? m.gpu : +m.cpu.toFixed(1);
+  const coresUsed = m.cpuTotal > 0 ? Math.round(((m.cpuTotal - m.cpu) / m.cpuTotal) * 100) : 0;
   return (
     <Popover.Root open={open} onOpenChange={(o) => !o && onClose(id)}>
       <Popover.Anchor asChild>
@@ -52,17 +69,25 @@ export const MachineTile = memo(function MachineTile({
           onFocus={() => onHover(id, true)}
           onBlur={() => onHover(id, false)}
           onClick={() => onPin(id)}
-          className={`w-[52px] rounded-[5px] border bg-surface px-1 pt-0.5 pb-1 text-left hover:border-accent ${pinned ? "border-accent" : "border-line"}`}
+          className={`w-[92px] rounded-[7px] border bg-surface px-1.5 pt-1 pb-1.5 text-left hover:border-accent ${pinned ? "border-accent" : "border-line"} ${ring ? "tile-ring" : ""} ${m.readOnly ? "opacity-60" : ""}`}
         >
-          <span className="mono block truncate text-[10px] text-faint" title={m.name}>
-            {label}
+          <span className="mono flex items-baseline justify-between gap-1 text-[11px]">
+            <span className="min-w-0 truncate font-semibold" title={m.name}>
+              {label}
+            </span>
+            <span className="shrink-0 text-faint">{m.readOnly ? "只看" : `空 ${free}`}</span>
           </span>
           {cells.length > 0 ? (
-            <span className="grid grid-cols-[repeat(4,8px)] gap-[2px]">
-              {cells.map((c, i) => (
-                <span key={i} className={`size-2 rounded-[1.5px] ${look(c)}`} style={{ background: partColour(c) }} />
-              ))}
-            </span>
+            <>
+              <span className="mt-1 grid grid-cols-4 gap-[3px]">
+                {cells.map((c, i) => (
+                  <span key={i} className={`cell-fade aspect-square rounded-[3px] ${look(c)}`} style={{ background: partColour(c) }} />
+                ))}
+              </span>
+              <span aria-label="核" data-used={coresUsed} className="mt-1.5 block h-[3px] overflow-hidden rounded-sm bg-sunk">
+                <span className="limit-fill block h-full bg-idle" style={{ width: `${coresUsed}%` }} />
+              </span>
+            </>
           ) : (
             <span className="mt-1 flex h-1.5 overflow-hidden rounded-sm bg-sunk">
               {partsOf(m)

@@ -7,12 +7,15 @@ package controllers
 import (
 	"bytes"
 	"context"
+	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
@@ -29,6 +32,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
 	devpodv1alpha1 "github.com/mrhaoxx/devpod/api/v1alpha1"
+	"github.com/mrhaoxx/devpod/internal/jobkey"
 	"github.com/mrhaoxx/devpod/internal/render"
 )
 
@@ -64,6 +68,10 @@ type DevPodReconciler struct {
 	// Telemetry hands each DevPod its ingest token and telemetry.json
 	// through the host-key Secret; nil = telemetry off.
 	Telemetry *render.TelemetrySettings
+
+	// the cluster's seed for its jobs' keys, once read (jobKeySeed)
+	seedMu sync.Mutex
+	seed   []byte
 
 	// GatewayInternalPub is the local gateway's internal public key in
 	// OpenSSH authorized_keys-line form. A DevPod trusts it and the keys
@@ -555,7 +563,11 @@ func (r *DevPodReconciler) ensureHostKeySecret(ctx context.Context, dp *devpodv1
 	if !apierrors.IsNotFound(err) {
 		return fmt.Errorf("get host key secret: %w", err)
 	}
-	trusted, err := r.trustedKeys(ctx, dp.Namespace)
+	jobPriv, jobLine, err := r.rankJobKey(ctx, dp)
+	if err != nil {
+		return err
+	}
+	trusted, err := r.trustedBy(ctx, dp, jobLine)
 	if err != nil {
 		return err
 	}
@@ -572,6 +584,16 @@ func (r *DevPodReconciler) ensureHostKeySecret(ctx context.Context, dp *devpodv1
 			sec.Data[k] = v
 		}
 	}
+	// a job's rank: its job's key, and the host key that key gives it
+	// (jobkey.RankHostKey: its peers know it, and check it)
+	if jobPriv != nil {
+		hostPriv, hostPub, err := jobkey.RankHostKey(jobPriv, dp.Name)
+		if err != nil {
+			return err
+		}
+		sec.Data[jobkey.SecretKey] = jobPriv
+		sec.Data["ssh_host_ed25519_key"], sec.Data["ssh_host_ed25519_key.pub"] = hostPriv, hostPub
+	}
 	if err := controllerutil.SetControllerReference(dp, sec, r.Scheme); err != nil {
 		return fmt.Errorf("set ownerref on secret: %w", err)
 	}
@@ -579,6 +601,76 @@ func (r *DevPodReconciler) ensureHostKeySecret(ctx context.Context, dp *devpodv1
 		return fmt.Errorf("create host key secret: %w", err)
 	}
 	return nil
+}
+
+// trustedBy: who dp lets in, as authorized_keys lines — the gateways
+// (trustedKeys) and, a job's rank, its job's key (jobLine: its peers reach
+// it straight — jobkey.Key; nil for a DevPod that is no rank).
+func (r *DevPodReconciler) trustedBy(ctx context.Context, dp *devpodv1alpha1.DevPod, jobLine []byte) ([]byte, error) {
+	trusted, err := r.trustedKeys(ctx, dp.Namespace)
+	if err != nil || len(jobLine) == 0 {
+		return trusted, err
+	}
+	if len(trusted) > 0 && trusted[len(trusted)-1] != '\n' {
+		trusted = append(trusted, '\n')
+	}
+	return append(trusted, jobLine...), nil
+}
+
+// rankJobKey: the key of the job dp is a rank of, from this cluster's
+// seed — its private half (the rank holds it) and its public line (the
+// rank trusts it); nil for a DevPod that is no rank.
+func (r *DevPodReconciler) rankJobKey(ctx context.Context, dp *devpodv1alpha1.DevPod) (priv, line []byte, err error) {
+	if dp.Spec.Job == nil {
+		return nil, nil, nil
+	}
+	seed, err := r.jobKeySeed(ctx)
+	if err != nil {
+		return nil, nil, err
+	}
+	return jobkey.Key(seed, dp.Spec.Job.Name)
+}
+
+// jobKeySeed: this cluster's seed for its jobs' keys — a Secret of the
+// DevPods' namespace, made the first time it is asked for and kept in
+// memory after. It is this cluster's alone: a job's key cannot be worked
+// out from anything another cluster holds.
+func (r *DevPodReconciler) jobKeySeed(ctx context.Context) ([]byte, error) {
+	r.seedMu.Lock()
+	defer r.seedMu.Unlock()
+	if len(r.seed) > 0 {
+		return r.seed, nil
+	}
+	key := types.NamespacedName{Name: jobkey.SeedSecret, Namespace: r.GwConfig.Spec.DevPodNamespace}
+	read := r.APIReader
+	if read == nil {
+		read = r.Client
+	}
+	for range 3 {
+		var sec corev1.Secret
+		err := read.Get(ctx, key, &sec)
+		if err == nil {
+			if len(sec.Data["seed"]) < 32 {
+				return nil, fmt.Errorf("Secret %s has no seed of 32 bytes", key)
+			}
+			r.seed = sec.Data["seed"]
+			return r.seed, nil
+		}
+		if !apierrors.IsNotFound(err) {
+			return nil, fmt.Errorf("get the job key seed: %w", err)
+		}
+		seed := make([]byte, 32)
+		if _, err := rand.Read(seed); err != nil {
+			return nil, err
+		}
+		sec = corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: key.Name, Namespace: key.Namespace, Labels: map[string]string{render.LabelManaged: "devpod-controller"}},
+			Type: corev1.SecretTypeOpaque, Data: map[string][]byte{"seed": seed}}
+		if err := r.Create(ctx, &sec); err != nil && !apierrors.IsAlreadyExists(err) {
+			return nil, fmt.Errorf("create the job key seed: %w", err)
+		}
+		// read back: another replica may have made it first
+	}
+	return nil, errors.New("the job key seed could not be made")
 }
 
 // trustedKeys: the gateways a DevPod lets in, as authorized_keys lines —
@@ -620,11 +712,19 @@ func (r *DevPodReconciler) trustedKeys(ctx context.Context, ns string) ([]byte, 
 // controller's settings (spec §10.3: reconciled, not only written at
 // creation). The DevPod's own host key is never touched.
 func (r *DevPodReconciler) syncSecretKeys(ctx context.Context, dp *devpodv1alpha1.DevPod, sec *corev1.Secret) error {
-	trusted, err := r.trustedKeys(ctx, dp.Namespace)
+	jobPriv, jobLine, err := r.rankJobKey(ctx, dp)
+	if err != nil {
+		return err
+	}
+	trusted, err := r.trustedBy(ctx, dp, jobLine)
 	if err != nil {
 		return err
 	}
 	want := map[string][]byte{"authorized_keys": trusted}
+	// (a rank's host key, set when its Secret was made, is not touched)
+	if jobPriv != nil {
+		want[jobkey.SecretKey] = jobPriv
+	}
 	if r.Telemetry != nil {
 		tel, err := render.TelemetrySecretData(dp, r.Telemetry)
 		if err != nil {
@@ -805,6 +905,14 @@ func podSpecHash(pod *corev1.Pod) string {
 	if len(spec.InitContainers) > 0 &&
 		spec.InitContainers[0].Name == render.SupervisorBootstrapContainerName {
 		spec.InitContainers = spec.InitContainers[1:]
+	}
+	// nor the run directory the controller mounts for the supervisor: a
+	// DevPod made before it runs on as it is (a mount of ours is no reason
+	// to remake every Pod of the fleet) and gets it when it is next made
+	spec.Volumes = slices.DeleteFunc(spec.Volumes, func(v corev1.Volume) bool { return v.Name == render.VolumeSupervisorRun })
+	for i := range spec.Containers {
+		c := &spec.Containers[i]
+		c.VolumeMounts = slices.DeleteFunc(c.VolumeMounts, func(m corev1.VolumeMount) bool { return m.Name == render.VolumeSupervisorRun })
 	}
 	b, _ := json.Marshal(spec)
 	sum := sha256.Sum256(b)

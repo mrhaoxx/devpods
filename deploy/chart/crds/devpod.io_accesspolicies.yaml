@@ -102,6 +102,13 @@ spec:
                           with them).'
                         type: boolean
                     type: object
+                  readOnly:
+                    description: |-
+                      ReadOnly (with Allow): the machine is theirs to see — that it is
+                      there, what it has, who holds it, its reservations — and not to use:
+                      no DevPod, no job, no reservation of theirs goes there. The
+                      privileges, host paths and NeedsReservation beside it say nothing.
+                    type: boolean
                 required:
                 - allow
                 type: object
@@ -118,8 +125,9 @@ spec:
                         = any cluster.'
                       type: string
                     effect:
-                      description: 'AccessEffect: deny (Allow false), or allow with
-                        what comes with it.'
+                      description: |-
+                        AccessEffect: deny (Allow false), or allow with what comes with it —
+                        or, ReadOnly, allow to see and no more.
                       properties:
                         allow:
                           type: boolean
@@ -173,6 +181,13 @@ spec:
                                 capability with them).'
                               type: boolean
                           type: object
+                        readOnly:
+                          description: |-
+                            ReadOnly (with Allow): the machine is theirs to see — that it is
+                            there, what it has, who holds it, its reservations — and not to use:
+                            no DevPod, no job, no reservation of theirs goes there. The
+                            privileges, host paths and NeedsReservation beside it say nothing.
+                          type: boolean
                       required:
                       - allow
                       type: object

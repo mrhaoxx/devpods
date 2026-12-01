@@ -47,7 +47,7 @@ func (s *Server) handleTokenCLI(w http.ResponseWriter, r *http.Request) {
 	fw, stop := newFrameWriter(w)
 	defer stop()
 	code := cli.Exec(r.Context(), gatewaycli.Meta{User: sess.User, Remote: r.RemoteAddr, AuthKind: "token"}, req.Argv, nil, req.Files, fw.stream("o"), fw.stream("e"))
-	fw.frame(map[string]any{"x": code})
+	fw.end(code)
 }
 
 // dpSystems: the systems the dp program is built for.

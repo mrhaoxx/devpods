@@ -9,7 +9,6 @@ import (
 	"crypto/rand"
 	"encoding/json"
 	"fmt"
-	"log/slog"
 	"math"
 	"net/http"
 	"sort"
@@ -32,9 +31,9 @@ import (
 
 // Node reservations (access control design §12; shares: design
 // 2026-11-26): a reservation is one user's share of one reservable
-// machine for a while — some of its cards and cores, or all of it — and
-// a machine's reservations never add up to more than it has
-// (reservation_capacity.go). It is also the permit the access rules ask
+// machine for a while — some of its cards and cores, or all of it. It is
+// leave to use that much, not a promise: a machine's reservations may
+// overlap past what it has (reservation_capacity.go). It is also the permit the access rules ask
 // of some users on some machines. When one starts, whoever is in its way
 // is cleared after a notice; when one ends, its holder's DevPods there
 // that only it let run are hibernated (reservation_enforce.go).
@@ -229,106 +228,6 @@ func shareOf(n *corev1.Node, gpu *int, cpu *float64) (*int32, *resource.Quantity
 	}
 	g := int32(share.GPU)
 	return &g, resource.NewMilliQuantity(share.CPU, resource.DecimalSI), nil
-}
-
-// roomFor: nil when nr fits beside n's other reservations. A change (old:
-// the reservation as it was) is checked only for the time it adds — over
-// all it has left when its share grows: one made before shares may
-// overlap others and still be shortened, renamed or moved within itself.
-func (s *Server) roomFor(ctx context.Context, n *corev1.Node, nr, old *devpodv1alpha1.NodeReservation) *serverErr {
-	all, err := s.nodeReservations(ctx)
-	if err != nil {
-		return &serverErr{http.StatusInternalServerError, "INTERNAL", err.Error(), nil}
-	}
-	cluster := s.resCluster(ctx)
-	var others []*devpodv1alpha1.NodeReservation
-	for i := range all {
-		if o := &all[i]; o.Spec.Cluster == cluster && o.Spec.Node == n.Name && o.Name != nr.Name {
-			others = append(others, o)
-		}
-	}
-	// running jobs that may not be stopped hold their share there too
-	others = append(others, s.jobHolds(ctx, cluster, n.Name, s.Reservations.now())...)
-	c := capacityOf(n)
-	ask, whole := reservedOf(nr, c), isWhole(nr)
-	start, end := nr.Spec.Start.Time, nr.Spec.End.Time
-	type span struct{ from, to time.Time }
-	// what is past does not matter (checkRoom looks from now on): a
-	// reservation of the current slot fits beside one that ended, or was
-	// cancelled, earlier in it
-	now := s.Reservations.now()
-	spans := []span{{start, end}}
-	if old != nil {
-		from := later(start, now)
-		os, oe := old.Spec.Start.Time, old.Spec.End.Time
-		if !ask.fits(reservedOf(old, c)) || (whole && !isWhole(old)) {
-			spans = []span{{from, end}}
-		} else {
-			spans = nil
-			if from.Before(os) {
-				spans = append(spans, span{from, earlier(os, end)})
-			}
-			if end.After(oe) {
-				spans = append(spans, span{later(oe, from), end})
-			}
-		}
-	}
-	ru := s.Reservations
-	horizon := ru.MaxAdvance
-	if horizon <= 0 {
-		horizon = 14 * 24 * time.Hour
-	}
-	for _, sp := range spans {
-		if !sp.from.Before(sp.to) {
-			continue
-		}
-		r := checkRoom(others, c, ask, whole, sp.from, sp.to, now, ru.Granularity, horizon)
-		if r == nil {
-			continue
-		}
-		detail := map[string]any{"free": r.Free.view()}
-		msg := fmt.Sprintf("node %s has at most %s free to reserve in that time", n.Name, r.Free)
-		if old == nil && !r.Earliest.IsZero() {
-			detail["earliest"] = r.Earliest.UTC()
-			msg += fmt.Sprintf("; what you ask is free from %s", r.Earliest.In(reservationTZ).Format("2006-01-02 15:04"))
-		}
-		return &serverErr{http.StatusConflict, "NO_ROOM", msg, detail}
-	}
-	return nil
-}
-
-// keptAfterCreate: nil when nr, just made, keeps its place beside the
-// node's reservations as they now are; else the refusal it gives way with.
-func (s *Server) keptAfterCreate(ctx context.Context, n *corev1.Node, nr *devpodv1alpha1.NodeReservation) *serverErr {
-	all, err := s.nodeReservations(ctx)
-	if err != nil {
-		return nil // unread: kept (the check before it was made passed)
-	}
-	cluster := s.resCluster(ctx)
-	var rs []*devpodv1alpha1.NodeReservation
-	var self *devpodv1alpha1.NodeReservation
-	for i := range all {
-		if o := &all[i]; o.Spec.Cluster == cluster && o.Spec.Node == n.Name {
-			rs = append(rs, o)
-			if o.Name == nr.Name {
-				self = o
-			}
-		}
-	}
-	if self == nil || admitted(rs, capacityOf(n), self, s.Reservations.now()) {
-		return nil
-	}
-	if e := s.roomFor(ctx, n, nr, nil); e != nil {
-		return e
-	}
-	return &serverErr{http.StatusConflict, "NO_ROOM", fmt.Sprintf("node %s was reserved by someone else at the same moment", n.Name), map[string]any{"free": amount{}.view()}}
-}
-
-func earlier(a, b time.Time) time.Time {
-	if a.Before(b) {
-		return a
-	}
-	return b
 }
 
 func viewOfReservation(nr *devpodv1alpha1.NodeReservation, me string, now time.Time) reservationView {
@@ -692,7 +591,7 @@ func (s *Server) handleCreateReservation(w http.ResponseWriter, r *http.Request)
 		s.writeServerErr(w, apiErr)
 		return
 	}
-	d, _, err := s.decide(r.Context(), user, cluster, access.Node{Name: n.Name, Labels: n.Labels})
+	d, userAdmin, err := s.decide(r.Context(), user, cluster, access.Node{Name: n.Name, Labels: n.Labels})
 	switch {
 	case err != nil:
 		s.writeErr(w, http.StatusInternalServerError, "INTERNAL", err.Error(), nil)
@@ -704,6 +603,10 @@ func (s *Server) handleCreateReservation(w http.ResponseWriter, r *http.Request)
 	case !d.Allow:
 		s.writeErr(w, http.StatusForbidden, "ACL_DENIED", fmt.Sprintf("%s may not use node %s", user, n.Name), nil)
 		return
+	case d.ReadOnly && !userAdmin:
+		// to see, not to use: no reservation of theirs goes there (whoever makes it)
+		s.writeErr(w, http.StatusForbidden, "READ_ONLY", fmt.Sprintf("node %s is read-only to %s: they may see it, not reserve it", n.Name, user), nil)
+		return
 	}
 	nr := &devpodv1alpha1.NodeReservation{
 		ObjectMeta: metav1.ObjectMeta{Name: fmt.Sprintf("%s-%s-%s", n.Name, user, randSuffix(6)), Annotations: map[string]string{devpodv1alpha1.ClearsAnnotation: "true"}},
@@ -711,21 +614,13 @@ func (s *Server) handleCreateReservation(w http.ResponseWriter, r *http.Request)
 	}
 	nr.Spec.GPU, nr.Spec.CPU = gpu, cpu
 	syncShare(nr)
-	if apiErr := s.roomFor(r.Context(), n, nr, nil); apiErr != nil {
-		s.writeServerErr(w, apiErr)
-		return
-	}
+	// reservations may overlap past what the machine has (the user,
+	// 2026-12-01): one is leave to use it up to its share, not a promise
+	// of the share — nothing is refused for the room others hold. Among
+	// those who hold the same cards, who starts first has them
+	// (insideOwnReservation); the list says which are overbooked.
 	if err := s.createReservation(r.Context(), nr); err != nil {
 		s.writeErr(w, http.StatusBadRequest, "BAD_REQUEST", rejected("reserve", err), nil)
-		return
-	}
-	// another made at the same time (on another replica) may have taken
-	// the room: of the two, the later gives way
-	if apiErr := s.keptAfterCreate(r.Context(), n, nr); apiErr != nil {
-		if err := s.deleteReservation(r.Context(), nr.Name); err != nil {
-			slog.Warn("reservation_give_way", "reservation", nr.Name, "err", err)
-		}
-		s.writeServerErr(w, apiErr)
 		return
 	}
 	s.reservationHistory(r.Context(), nr, "created")
@@ -819,6 +714,24 @@ func (s *Server) handlePatchReservation(w http.ResponseWriter, r *http.Request) 
 			s.writeErr(w, http.StatusConflict, "NODE_UNAVAILABLE", fmt.Sprintf("node %s cannot be read: %v", nr.Spec.Node, err), nil)
 			return
 		}
+		// a change that takes more of the machine — later, elsewhere in
+		// time, another amount — is judged by the rules as a new reservation
+		// is: its holder must (still) be one who may use it. Ending it
+		// sooner always may.
+		if resizes || !start.Equal(nr.Spec.Start.Time) || end.After(nr.Spec.End.Time) {
+			d, holderAdmin, err := s.decide(r.Context(), nr.Spec.User, nr.Spec.Cluster, access.Node{Name: n.Name, Labels: n.Labels})
+			switch {
+			case err != nil:
+				s.writeErr(w, http.StatusInternalServerError, "INTERNAL", err.Error(), nil)
+				return
+			case !holderAdmin && !d.Allow:
+				s.writeErr(w, http.StatusForbidden, "ACL_DENIED", fmt.Sprintf("%s may not use node %s any more: the reservation can only be ended sooner", nr.Spec.User, n.Name), nil)
+				return
+			case !holderAdmin && d.ReadOnly:
+				s.writeErr(w, http.StatusForbidden, "READ_ONLY", fmt.Sprintf("node %s is read-only to %s now: the reservation can only be ended sooner", n.Name, nr.Spec.User), nil)
+				return
+			}
+		}
 		gpu, cpu = nr.Spec.GPU, nr.Spec.CPU
 		if resizes && !whole {
 			// cores alone keep the cards it holds (all of them, for a whole one)
@@ -854,10 +767,6 @@ func (s *Server) handlePatchReservation(w http.ResponseWriter, r *http.Request) 
 	if moves || resizes {
 		want.Spec.Start, want.Spec.End = metav1.NewTime(start), metav1.NewTime(end)
 		want.Spec.GPU, want.Spec.CPU = gpu, cpu
-		if apiErr := s.roomFor(r.Context(), &n, want, nr); apiErr != nil {
-			s.writeServerErr(w, apiErr)
-			return
-		}
 	}
 	changed, err := s.changeReservation(r.Context(), nr.Name, func(spec *devpodv1alpha1.NodeReservationSpec) bool {
 		if moves || resizes {
@@ -871,20 +780,6 @@ func (s *Server) handlePatchReservation(w http.ResponseWriter, r *http.Request) 
 	if err != nil {
 		s.writeErr(w, http.StatusInternalServerError, "INTERNAL", err.Error(), nil)
 		return
-	}
-	// a change made at the same time (on another replica) may have taken
-	// the room: checked again, and if it no longer fits, put back
-	if moves || resizes {
-		if apiErr := s.roomFor(r.Context(), &n, changed, nr); apiErr != nil {
-			if _, err := s.changeReservation(r.Context(), nr.Name, func(spec *devpodv1alpha1.NodeReservationSpec) bool {
-				spec.Start, spec.End, spec.GPU, spec.CPU, spec.Purpose = nr.Spec.Start, nr.Spec.End, nr.Spec.GPU, nr.Spec.CPU, nr.Spec.Purpose
-				return true
-			}); err != nil {
-				slog.Warn("reservation_put_back", "reservation", nr.Name, "err", err)
-			}
-			s.writeServerErr(w, apiErr)
-			return
-		}
 	}
 	out := viewOfReservation(changed, sess.User, now)
 	out.CanManage = true // they just changed it
@@ -1046,17 +941,22 @@ type nodeHold struct {
 // nodeChoice is one node in GET /api/nodes.
 type nodeChoice struct {
 	// Cluster: the cluster it is in, in a console of several.
-	Cluster    string  `json:"cluster,omitempty"`
-	Name       string  `json:"name"`
-	Ready      bool    `json:"ready"`
-	CPU        resView `json:"cpu"`
-	Mem        resView `json:"mem"`
-	GPUModel   string  `json:"gpuModel,omitempty"`
-	GPUTotal   int     `json:"gpuTotal"`
-	GPUUsed    int     `json:"gpuUsed"`
-	Reservable bool    `json:"reservable"`
+	Cluster string `json:"cluster,omitempty"`
+	Name    string `json:"name"`
+	Ready   bool   `json:"ready"`
+	// Labels: the machine's labels — what a DevPod's or a job's own
+	// placement (nodeSelector, node affinity) is matched against, by
+	// Kubernetes and by the queue alike.
+	Labels     map[string]string `json:"labels"`
+	CPU        resView           `json:"cpu"`
+	Mem        resView           `json:"mem"`
+	GPUModel   string            `json:"gpuModel,omitempty"`
+	GPUTotal   int               `json:"gpuTotal"`
+	GPUUsed    int               `json:"gpuUsed"`
+	Reservable bool              `json:"reservable"`
 	// Access: what it is to the caller — "ok", "reservation" (the rules
-	// ask for one they do not hold now) or "denied".
+	// ask for one they do not hold now), "view" (read-only to them) or
+	// "denied".
 	Access string `json:"access"`
 	// ReservationRequired: the caller may use it only under a reservation.
 	ReservationRequired bool      `json:"reservationRequired"`
@@ -1147,6 +1047,9 @@ func (s *Server) nodeChoicesIn(ctx context.Context, sess Session) ([]nodeChoice,
 		c := nodeChoice{Name: v.Name, Ready: v.Ready, GPUModel: v.GPU.Model, GPUTotal: v.GPU.Total, GPUUsed: v.GPU.Used,
 			CPU: resView{Allocatable: v.CPU.Allocatable, Allocated: v.CPU.Allocated}, Mem: resView{Allocatable: v.Mem.Allocatable, Allocated: v.Mem.Allocated},
 			Reservable: v.Labels[devpodv1alpha1.ReservableNodeLabel] == "true", Pending: pendingOn(all, cluster, v.Name, now), Selectable: true}
+		if c.Labels = v.Labels; c.Labels == nil {
+			c.Labels = map[string]string{}
+		}
 		for i := range all {
 			nr := &all[i]
 			if nr.Spec.Cluster == cluster && nr.Spec.Node == v.Name && nr.Spec.User == sess.User && !now.Before(nr.Spec.Start.Time) && now.Before(overAt(nr)) {
@@ -1163,6 +1066,8 @@ func (s *Server) nodeChoicesIn(ctx context.Context, sess Session) ([]nodeChoice,
 				continue // a machine the rules keep them off is not shown to them (unless its reservations are theirs to run)
 			}
 			c.Selectable, c.Reason = false, "no access"
+		case "view":
+			c.Selectable, c.Reason = false, "read-only"
 		case "reservation":
 			c.Selectable, c.Reason = false, "reservation required"
 		}

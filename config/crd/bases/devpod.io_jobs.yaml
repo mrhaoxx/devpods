@@ -247,6 +247,14 @@ spec:
                   out of the queue's order and holds no machine; released, it waits in
                   its place again (by its submission). Only a waiting job is held.
                 type: boolean
+              home:
+                description: |-
+                  Home: "none" — the ranks decline the cluster's shared home, as what
+                  they are made from does (a DevPod's spec.home). A job of roles:
+                  each role's own.
+                enum:
+                - none
+                type: string
               nodes:
                 description: |-
                   Nodes: how many machines — TasksPerNode ranks on each (one when
@@ -308,6 +316,13 @@ spec:
                       description: 'GPUs and CPUs: what each replica asks.'
                       format: int32
                       type: integer
+                    home:
+                      description: |-
+                        Home: "none" — its replicas decline the cluster's shared home (a
+                        DevPod's spec.home).
+                      enum:
+                      - none
+                      type: string
                     master:
                       description: |-
                         Master: the role whose end is the job's — when all its replicas

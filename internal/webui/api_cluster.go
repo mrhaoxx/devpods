@@ -42,6 +42,8 @@ type clusterMachine struct {
 	CPU      float64         `json:"cpu"`
 	CPUTotal float64         `json:"cpuTotal"`
 	Holders  []machineHolder `json:"holders"`
+	// ReadOnly: the viewer may see it, not use it (the access rules).
+	ReadOnly bool `json:"readOnly,omitempty"`
 }
 
 // clusterState: a cluster's machines (error: it could not be read; away:
@@ -110,6 +112,7 @@ func (s *Server) handleCluster(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	sight := s.sightOf(r.Context(), sess)
+	uses := s.useOf(r.Context(), sess)
 	items := []clusterState{}
 	s.eachQueueCluster(r, sess, func(label, cluster string, cv cachedView, away *time.Time) {
 		if away != nil {
@@ -130,7 +133,13 @@ func (s *Server) handleCluster(w http.ResponseWriter, r *http.Request) {
 			}
 			return sight(cluster, n)
 		}
-		items = append(items, clusterState{Cluster: label, Machines: v.machinesOf(label, sess.User, sees)})
+		st := clusterState{Cluster: label, Machines: v.machinesOf(label, sess.User, sees)}
+		for i := range st.Machines {
+			if n := nodes[st.Machines[i].Name]; n != nil && !uses(cluster, n) {
+				st.Machines[i].ReadOnly = true
+			}
+		}
+		items = append(items, st)
 	})
 	s.writeJSON(w, http.StatusOK, map[string]any{"items": items})
 }

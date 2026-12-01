@@ -466,7 +466,9 @@ func TestStartWithinReservation(t *testing.T) {
 	}
 }
 
-// Everyone else — an admin too — uses what no reservation holds.
+// Everyone else uses what no reservation holds. An admin who pins a DevPod
+// to a machine is not held to that: theirs to put there, reserved or not
+// (the operator's own — a debugging or a maintenance container).
 func TestStartOutsideReservations(t *testing.T) {
 	p := newPlaceRig(t, "so")
 	alice := p.as("so-alice")
@@ -477,11 +479,20 @@ func TestStartOutsideReservations(t *testing.T) {
 	if code := p.createGPU("so-bob", "g1", 1, p.n1, http.StatusConflict); code != "NO_ROOM" {
 		t.Fatalf("bob on a machine reserved whole: %q", code)
 	}
+	p.s.Admins = map[string]bool{"so-root": true}
 	root := forge(p.sm, "so-root", true)
 	rec := doJSON(t, p.s.HandleCreateDevPodForTest(), "POST", "/api/devpods", nil, root, fmt.Sprintf(`{"name":"g1","image":"ubuntu:24.04","cpu":"2","memory":"4Gi","gpu":"1","node":%q}`, p.n1))
-	if rec.Code != http.StatusConflict || !strings.Contains(rec.Body.String(), "NO_ROOM") {
-		t.Fatalf("an admin on a machine reserved whole: %d %s", rec.Code, rec.Body)
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("an admin pinning to a machine reserved whole: %d %s", rec.Code, rec.Body)
 	}
+	if dp := waitDevPod(t, "so-root-g1"); !dp.Spec.Running || pinnedOf(&dp) != p.n1 {
+		t.Fatalf("the admin's DevPod: running %v on %q", dp.Spec.Running, pinnedOf(&dp))
+	}
+	// (the admin's stops again: it held a card of the machine)
+	if rec := doJSON(t, p.s.HandlePatchDevPodForTest(), "PATCH", "/api/devpods/so-root-g1", map[string]string{"name": "so-root-g1"}, root, `{"running":false}`); rec.Code != http.StatusOK {
+		t.Fatalf("stop the admin's: %d %s", rec.Code, rec.Body)
+	}
+	waitFor(t, func() bool { dp := p.get("so-root-g1"); return !dp.Spec.Running })
 	// alice gives back the whole machine and keeps half of it
 	if rec := doJSON(t, p.s.HandleDeleteReservationForTest(), "DELETE", "/api/reservations/"+whole.ID, map[string]string{"id": whole.ID}, alice, ""); rec.Code != http.StatusNoContent {
 		t.Fatalf("release: %d %s", rec.Code, rec.Body)
@@ -597,4 +608,51 @@ func pinnedOf(dp *devpodv1alpha1.DevPod) string {
 		return ""
 	}
 	return dp.Spec.Pod.Spec.NodeSelector["kubernetes.io/hostname"]
+}
+
+// GET /api/nodes says each machine's labels — what a DevPod's or a job's
+// nodeSelector is matched against — of the machines shown to the caller,
+// and of no other.
+func TestNodeChoicesLabels(t *testing.T) {
+	p := newPlaceRig(t, "ncl")
+	setRules(t, onNode(p.n1, denied))
+	list := func(c *http.Cookie) map[string]map[string]string {
+		t.Helper()
+		rec := doJSON(t, p.s.HandleNodesForTest(), "GET", "/api/nodes", nil, c, "")
+		var out struct {
+			Items []struct {
+				Name   string            `json:"name"`
+				Labels map[string]string `json:"labels"`
+			}
+		}
+		if rec.Code != http.StatusOK || json.Unmarshal(rec.Body.Bytes(), &out) != nil {
+			t.Fatalf("nodes: %d %s", rec.Code, rec.Body)
+		}
+		got := map[string]map[string]string{}
+		for _, n := range out.Items {
+			got[n.Name] = n.Labels
+		}
+		return got
+	}
+	root := list(forge(p.sm, "ncl-root", true))
+	if root[p.n1][devpodv1alpha1.ReservableNodeLabel] != "true" {
+		t.Fatalf("%s's labels as an admin sees them: %v", p.n1, root[p.n1])
+	}
+	if root[p.n2] == nil {
+		t.Fatalf("%s says no labels at all: %v", p.n2, root)
+	}
+	bob := list(p.as("ncl-bob"))
+	if _, shown := bob[p.n1]; shown {
+		t.Fatalf("a machine bob is kept off is shown with its labels: %v", bob[p.n1])
+	}
+	if bob[p.n2] == nil {
+		t.Fatalf("bob is not told %s's labels", p.n2)
+	}
+}
+
+// createGPUCode is createGPU that says the status instead of asserting it.
+func (p *placeRig) createGPUCode(user, name string, gpus int, node string) int {
+	p.t.Helper()
+	body := fmt.Sprintf(`{"name":%q,"image":"ubuntu:24.04","cpu":"2","memory":"4Gi","gpu":"%d","node":%q}`, name, gpus, node)
+	return doJSON(p.t, p.s.HandleCreateDevPodForTest(), "POST", "/api/devpods", nil, p.as(user), body).Code
 }

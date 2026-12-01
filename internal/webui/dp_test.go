@@ -11,6 +11,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -279,5 +280,91 @@ func TestHandleDPAttachFrame(t *testing.T) {
 	}
 	if frames := call(false); frames[len(frames)-1]["x"] != float64(gatewaycli.ExitUsage) {
 		t.Fatalf("--pty with no attach: %v", frames)
+	}
+}
+
+// A job's rank's dp is held to its job: it does not see the queue or
+// submit, as a DevPod that is no rank does; its own job's it asks.
+func TestHandleDPFromARank(t *testing.T) {
+	s, uids := dpRig(t)
+	ctx := context.Background()
+	rank := &devpodv1alpha1.DevPod{ObjectMeta: metav1.ObjectMeta{Name: "dpa-k3f9a-0", Namespace: "devpods"},
+		Spec: devpodv1alpha1.DevPodSpec{Owner: "dpa", Job: &devpodv1alpha1.DevPodJob{Name: "k3f9a", Rank: 0},
+			Pod: &devpodv1alpha1.PodWorkloadSpec{Spec: corev1.PodSpec{Containers: []corev1.Container{{Name: "dev", Image: "x"}}}}}}
+	if err := k8sClient.Create(ctx, rank); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = k8sClient.Delete(ctx, rank) })
+	uid := string(rank.UID)
+	waitFor(t, func() bool { _, _, ok := s.DevPodByUID(ctx, uid); return ok })
+	tok := wire.DPToken(s.IngestKey, uid)
+	const refusal = "dp in a job's rank does only its own job's business"
+	for _, argv := range [][]string{{"job", "list"}, {"job", "submit", "--", "x"}, {"squeue"}, {"srun", "x"}, {"reservations"}, {"job", "show", "other"}, {"list"}} {
+		_, frames := dpCall(t, s, uid, tok, "", argv...)
+		if exitOf(frames) == 0 || !strings.Contains(said(frames, "e"), refusal) || said(frames, "o") != "" {
+			t.Errorf("%v from a rank: %v — want refused", argv, frames)
+		}
+	}
+	for _, argv := range [][]string{{"whoami"}, {"job", "show", "k3f9a"}, {"job", "peers"}} {
+		if _, frames := dpCall(t, s, uid, tok, "", argv...); strings.Contains(said(frames, "e"), refusal) {
+			t.Errorf("%v is the job's own business, refused: %v", argv, frames)
+		}
+	}
+	// nor does it attach to a job that is not its own
+	r := httptest.NewRequest(http.MethodGet, "/dp/v1/attach?job=other&rank=0", nil)
+	r.Header.Set("Authorization", "Bearer "+tok)
+	r.Header.Set("X-DevPod-UID", uid)
+	w := httptest.NewRecorder()
+	s.HandleDPAttach(w, r)
+	if w.Code != http.StatusForbidden || !strings.Contains(w.Body.String(), "its own job") {
+		t.Errorf("a rank attaching to another job: %d %q", w.Code, w.Body.String())
+	}
+	// a DevPod that is no rank: the queue's commands, as before
+	if _, frames := dpCall(t, s, uids["dpa"], wire.DPToken(s.IngestKey, uids["dpa"]), "", "job", "list"); strings.Contains(said(frames, "e"), refusal) {
+		t.Fatalf("a plain DevPod is held as a rank: %v", frames)
+	}
+}
+
+// In the console's own cluster (it has no agent) the console's listener
+// for its DevPods says where a rank's peer is; a call that came over
+// another cluster's link is not answered here — that cluster's agent is
+// the one to ask.
+func TestHandleDPPeer(t *testing.T) {
+	s, _ := dpRig(t)
+	ctx := context.Background()
+	mk := func(name string, rank int32) *devpodv1alpha1.DevPod {
+		dp := &devpodv1alpha1.DevPod{ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: "devpods", Labels: map[string]string{"devpod.io/job": "p3er1"}},
+			Spec: devpodv1alpha1.DevPodSpec{Owner: "dpa", Job: &devpodv1alpha1.DevPodJob{Name: "p3er1", Rank: rank},
+				Pod: &devpodv1alpha1.PodWorkloadSpec{Spec: corev1.PodSpec{Containers: []corev1.Container{{Name: "dev", Image: "x"}}}}}}
+		if err := k8sClient.Create(ctx, dp); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = k8sClient.Delete(ctx, dp) })
+		dp.Status.Phase, dp.Status.Endpoint = devpodv1alpha1.DevPodRunning, "10.9.0."+strconv.Itoa(int(rank)+1)+":2222"
+		if err := k8sClient.Status().Update(ctx, dp); err != nil {
+			t.Fatal(err)
+		}
+		return dp
+	}
+	ci, build := mk("dpa-p3er1-ci-0", 0), mk("dpa-p3er1-build-0", 1)
+	ask := func(link string) (int, string) {
+		r := httptest.NewRequest(http.MethodGet, "/dp/v1/peer?rank=1", nil)
+		r.Header.Set("X-DevPod-UID", string(ci.UID))
+		if link != "" {
+			r = r.WithContext(clusters.WithLinkCluster(r.Context(), link))
+		}
+		w := httptest.NewRecorder()
+		s.HandleDPPeer(w, r)
+		return w.Code, w.Body.String()
+	}
+	waitFor(t, func() bool {
+		code, body := ask("")
+		return code == http.StatusOK && strings.Contains(body, "10.9.0.2:2222")
+	})
+	if code, body := ask(""); !strings.Contains(body, build.Name) {
+		t.Fatalf("the peer: %d %s", code, body)
+	}
+	if code, _ := ask("st2"); code != http.StatusNotFound {
+		t.Fatalf("over another cluster's link: %d, want 404", code)
 	}
 }

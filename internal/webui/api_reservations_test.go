@@ -175,9 +175,10 @@ func listReservations(t *testing.T, s *webui.Server, c *http.Cookie) []rsvView {
 	return out.Items
 }
 
-// A reservation holds its share: whole machines are exclusive, shares
-// add up to no more than the machine, and a refusal says what is free and
-// when what was asked would be.
+// A reservation is leave to use a machine up to its share, not a promise
+// of the share: reservations may overlap past what the machine has (the
+// user, 2026-12-01). None is refused for the room others hold; those that
+// do not fit beside the others are said to be overbooked.
 func TestReservationRoom(t *testing.T) {
 	s, sm, _, node := rsvRig(t, "ov")
 	setRules(t, onNode(node, needsReservation))
@@ -186,16 +187,8 @@ func TestReservationRoom(t *testing.T) {
 	if code, v := reserveAs(t, s, alice, node, ten, ten.Add(time.Hour)); code != http.StatusCreated || v.GPU != nil || v.CPU != nil {
 		t.Fatalf("alice whole: %d %+v", code, v)
 	}
-	code, v := reserveAs(t, s, bob, node, ten.Add(30*time.Minute), ten.Add(90*time.Minute))
-	if code != http.StatusConflict || v.Code != "NO_ROOM" || v.Detail.Free.GPU != 0 || v.Detail.Free.CPU != 0 || !v.Detail.Earliest.Equal(ten.Add(time.Hour)) {
+	if code, v := reserveAs(t, s, bob, node, ten.Add(30*time.Minute), ten.Add(90*time.Minute)); code != http.StatusCreated {
 		t.Fatalf("bob whole over alice's: %d %+v", code, v)
-	}
-	if code, v := reserveWith(t, s, bob, node, ten.Add(30*time.Minute), ten.Add(90*time.Minute), map[string]any{"gpu": 4}); code != http.StatusConflict {
-		t.Fatalf("bob 4 cards over alice's whole: %d %+v", code, v)
-	}
-	// asked from the current slot: free from a slot start, not from now on
-	if code, v := reserveAs(t, s, bob, node, ten, ten.Add(time.Hour)); code != http.StatusConflict || !v.Detail.Earliest.Equal(ten.Add(time.Hour)) {
-		t.Fatalf("bob from the current slot: %d %+v", code, v)
 	}
 	noon := ten.Add(2 * time.Hour)
 	if code, v := reserveWith(t, s, alice, node, noon, noon.Add(time.Hour), map[string]any{"gpu": 4}); code != http.StatusCreated || v.GPU == nil || *v.GPU != 4 || v.CPU == nil || *v.CPU != 96 {
@@ -204,30 +197,30 @@ func TestReservationRoom(t *testing.T) {
 	if code, v := reserveWith(t, s, bob, node, noon, noon.Add(time.Hour), map[string]any{"gpu": 4}); code != http.StatusCreated {
 		t.Fatalf("bob the other 4: %d %+v", code, v)
 	}
-	code, v = reserveWith(t, s, carol, node, noon, noon.Add(time.Hour), map[string]any{"gpu": 1})
-	if code != http.StatusConflict || v.Code != "NO_ROOM" || v.Detail.Free.GPU != 0 || v.Detail.Free.CPU != 0 {
-		t.Fatalf("carol on a full machine: %d %+v", code, v)
-	}
-	if items := listReservations(t, s, alice); len(items) != 3 {
-		t.Fatalf("listed %d", len(items))
-	}
-	// released at 10:10, the rest of the slot is free: bob may have 10:00-11:00
-	var mine string
+	// the two halves fit together; a third beside them does not, and is made all the same
 	for _, v := range listReservations(t, s, alice) {
-		if v.Mine && v.Start.Equal(ten) {
-			mine = v.ID
+		if v.Start.Equal(noon) && v.Overbooked {
+			t.Errorf("two halves that fit are said to be overbooked: %+v", v)
+		}
+		if !v.Start.Equal(noon) && !v.Overbooked {
+			t.Errorf("two whole ones over each other, not said to be overbooked: %+v", v)
 		}
 	}
-	if rec := doJSON(t, s.HandleDeleteReservationForTest(), "DELETE", "/api/reservations/"+mine, map[string]string{"id": mine}, alice, ""); rec.Code != http.StatusNoContent {
-		t.Fatalf("release: %d %s", rec.Code, rec.Body)
+	if code, v := reserveWith(t, s, carol, node, noon, noon.Add(time.Hour), map[string]any{"gpu": 1}); code != http.StatusCreated {
+		t.Fatalf("carol, one card of a machine all held: %d %+v", code, v)
 	}
-	if code, v := reserveAs(t, s, bob, node, ten, ten.Add(time.Hour)); code != http.StatusCreated {
-		t.Fatalf("bob after alice released: %d %+v", code, v)
-	}
-	for _, v := range listReservations(t, s, bob) {
-		if v.Overbooked {
-			t.Errorf("overbooked only in the past: %+v", v)
+	over := 0
+	for _, v := range listReservations(t, s, alice) {
+		if v.Start.Equal(noon) && v.Overbooked {
+			over++
 		}
+	}
+	if over != 3 {
+		t.Fatalf("%d of the three at noon said to be overbooked, want all (none fits beside the other two)", over)
+	}
+	// one reservation still asks no more than the machine has
+	if code, v := reserveWith(t, s, carol, node, noon.Add(2*time.Hour), noon.Add(3*time.Hour), map[string]any{"gpu": 9}); code == http.StatusCreated {
+		t.Fatalf("nine cards of a machine of eight: %d %+v", code, v)
 	}
 }
 
@@ -269,8 +262,9 @@ func TestReservationAmountsInvalid(t *testing.T) {
 	}
 }
 
-// Reservations made before shares (whole, overlapping) are shown as
-// overbooked; a change is checked only for what it adds.
+// Reservations that overlap past what the machine has are shown as
+// overbooked; a change — longer, earlier, larger — is not refused for the
+// room others hold.
 func TestReservationChangeRoom(t *testing.T) {
 	s, sm, _, node := rsvRig(t, "cr")
 	ctx := context.Background()
@@ -307,13 +301,13 @@ func TestReservationChangeRoom(t *testing.T) {
 		body string
 		want int
 	}{
-		// alice's, under way and over bob's: a purpose, an earlier end — yes; a later end, over bob's — no
+		// alice's, under way and over bob's: a purpose, an earlier end, a later end over bob's
 		{alice, strp("cr-a"), `{"purpose":"x"}`, http.StatusOK},
 		{alice, strp("cr-a"), `{"end":` + at(30*time.Minute) + `}`, http.StatusOK},
-		{alice, strp("cr-a"), `{"end":` + at(90*time.Minute) + `}`, http.StatusConflict},
-		// carol's, 13:00-14:00: a later end into free time — yes; an earlier start over bob's — no
+		{alice, strp("cr-a"), `{"end":` + at(90*time.Minute) + `}`, http.StatusOK},
+		// carol's, 13:00-14:00: a later end into free time, an earlier start over bob's
 		{carol, strp("cr-c"), `{"end":` + at(5*time.Hour) + `}`, http.StatusOK},
-		{carol, strp("cr-c"), `{"start":` + at(time.Hour) + `}`, http.StatusConflict},
+		{carol, strp("cr-c"), `{"start":` + at(time.Hour) + `}`, http.StatusOK},
 	} {
 		if code, v := patch(c.who, *c.id, c.body); code != c.want {
 			t.Errorf("%s %s: %d %+v", *c.id, c.body, code, v)
@@ -333,9 +327,9 @@ func TestReservationChangeRoom(t *testing.T) {
 		want int
 	}{
 		{dave, d.ID, `{"gpu":2,"cpu":48}`, http.StatusOK},
-		{dave, d.ID, `{"whole":true}`, http.StatusConflict},
 		{erin, e.ID, `{"gpu":6,"cpu":144}`, http.StatusOK},
-		{erin, e.ID, `{"gpu":7,"cpu":144}`, http.StatusConflict},
+		// past what the two together leave: made all the same
+		{dave, d.ID, `{"whole":true}`, http.StatusOK},
 	} {
 		if code, v := patch(c.who, c.id, c.body); code != c.want {
 			t.Errorf("%s %s: %d %+v", c.id, c.body, code, v)
