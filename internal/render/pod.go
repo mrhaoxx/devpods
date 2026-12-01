@@ -14,6 +14,7 @@ import (
 	"k8s.io/utils/ptr"
 
 	devpodv1alpha1 "github.com/mrhaoxx/devpod/api/v1alpha1"
+	"github.com/mrhaoxx/devpod/internal/clusterenv"
 )
 
 // ErrWorkloadKindMissing is returned when DevPod.spec has neither pod
@@ -39,6 +40,9 @@ func Pod(dp *devpodv1alpha1.DevPod, cfg *devpodv1alpha1.GatewayConfig) (*corev1.
 	}
 
 	user := dp.Spec.Pod.Spec.DeepCopy()
+	// $(NAME) in what it mounts: its cluster's variable, as the console
+	// said them when it placed the DevPod
+	clusterenv.ExpandMounts(user, clusterenv.Vars(dp.Annotations))
 
 	// Shared volumes: binaries emptyDir + per-DevPod host-key Secret.
 	user.Volumes = append(user.Volumes,

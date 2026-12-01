@@ -71,7 +71,10 @@ type JobRequest struct {
 	// Attach: its submitter attaches to its ranks (stdin, or tty: rank 0
 	// on a terminal); they wait for the attach to start (job_attach.go)
 	Attach string `json:"attach"`
-	DryRun bool   `json:"dryRun"`
+	// ClusterEnv: "none" declines the cluster's environment for the ranks
+	// (else as what the job is made from says)
+	ClusterEnv string `json:"clusterEnv"`
+	DryRun     bool   `json:"dryRun"`
 	// YAML: a job of roles — DevPod manifests, one document a role
 	// (metadata.name: its name; devpod.io/replicas, devpod.io/master), in
 	// place of from; the sizes are the YAML's.
@@ -316,11 +319,11 @@ func validTitle(t string) (string, error) {
 // — and the DevPod shell that goes with it. Machine pins and the
 // console's allow-list go (the scheduler places ranks); a source with
 // its own disk is refused (ranks run on the shared home).
-func (s *Server) resolveTemplate(ctx context.Context, sess Session, from devpodv1alpha1.JobSource) (tmpl devpodv1alpha1.PodWorkloadSpec, shell, home string, apiErr *serverErr) {
+func (s *Server) resolveTemplate(ctx context.Context, sess Session, from devpodv1alpha1.JobSource) (tmpl devpodv1alpha1.PodWorkloadSpec, shell, home, clusterEnv string, apiErr *serverErr) {
 	var src *devpodv1alpha1.DevPod
 	switch {
 	case from.DevPod != "" && from.Config != "":
-		return devpodv1alpha1.PodWorkloadSpec{}, "", "", badRequest("a job comes from a DevPod or from a config, not both")
+		return devpodv1alpha1.PodWorkloadSpec{}, "", "", "", badRequest("a job comes from a DevPod or from a config, not both")
 	case from.DevPod != "":
 		var dp devpodv1alpha1.DevPod
 		err := s.kc(ctx).Client.Get(ctx, types.NamespacedName{Namespace: s.NS, Name: from.DevPod}, &dp)
@@ -328,16 +331,16 @@ func (s *Server) resolveTemplate(ctx context.Context, sess Session, from devpodv
 			err = s.kc(ctx).Client.Get(ctx, types.NamespacedName{Namespace: s.NS, Name: sess.User + "-" + from.DevPod}, &dp)
 		}
 		if err != nil {
-			return devpodv1alpha1.PodWorkloadSpec{}, "", "", &serverErr{http.StatusNotFound, "NOT_FOUND", fmt.Sprintf("no DevPod %q", from.DevPod), nil}
+			return devpodv1alpha1.PodWorkloadSpec{}, "", "", "", &serverErr{http.StatusNotFound, "NOT_FOUND", fmt.Sprintf("no DevPod %q", from.DevPod), nil}
 		}
 		if dp.Spec.Owner != sess.User && !sess.Admin {
-			return devpodv1alpha1.PodWorkloadSpec{}, "", "", &serverErr{http.StatusForbidden, "FORBIDDEN", "a job is made from a DevPod of your own", nil}
+			return devpodv1alpha1.PodWorkloadSpec{}, "", "", "", &serverErr{http.StatusForbidden, "FORBIDDEN", "a job is made from a DevPod of your own", nil}
 		}
 		src = &dp
 	case from.Config != "":
 		c, apiErr := s.visibleConfig(ctx, sess, from.Config)
 		if apiErr != nil {
-			return devpodv1alpha1.PodWorkloadSpec{}, "", "", apiErr
+			return devpodv1alpha1.PodWorkloadSpec{}, "", "", "", apiErr
 		}
 		vars := map[string]string{}
 		for k, v := range from.Vars {
@@ -350,33 +353,36 @@ func (s *Server) resolveTemplate(ctx context.Context, sess Session, from devpodv
 		}
 		text, err := configvars.Render(c.Spec.Content, vars)
 		if err != nil {
-			return devpodv1alpha1.PodWorkloadSpec{}, "", "", &serverErr{http.StatusBadRequest, "BAD_VARIABLES", err.Error(), nil}
+			return devpodv1alpha1.PodWorkloadSpec{}, "", "", "", &serverErr{http.StatusBadRequest, "BAD_VARIABLES", err.Error(), nil}
 		}
 		dp, apiErr := s.buildDevPod(sess, CreateRequest{YAML: text})
 		if apiErr != nil {
-			return devpodv1alpha1.PodWorkloadSpec{}, "", "", apiErr
+			return devpodv1alpha1.PodWorkloadSpec{}, "", "", "", apiErr
 		}
 		src = dp
 	default:
-		return devpodv1alpha1.PodWorkloadSpec{}, "", "", badRequest("say where the ranks come from: a DevPod (from.devpod) or a config (from.config)")
+		return devpodv1alpha1.PodWorkloadSpec{}, "", "", "", badRequest("say where the ranks come from: a DevPod (from.devpod) or a config (from.config)")
 	}
 	if src.Spec.Pod == nil {
-		return devpodv1alpha1.PodWorkloadSpec{}, "", "", badRequest("a job's ranks are Pods: %s is a VM", src.Name)
+		return devpodv1alpha1.PodWorkloadSpec{}, "", "", "", badRequest("a job's ranks are Pods: %s is a VM", src.Name)
 	}
 	// the ranks are the console's writing of what the submitter wrote:
 	// the same guards as a DevPod of theirs (no Secrets, no service
 	// account, no admin's annotations)
 	if apiErr := s.checkWriting(sess, src); apiErr != nil {
-		return devpodv1alpha1.PodWorkloadSpec{}, "", "", apiErr
+		return devpodv1alpha1.PodWorkloadSpec{}, "", "", "", apiErr
 	}
 	if src.Spec.Persistence != nil {
-		return devpodv1alpha1.PodWorkloadSpec{}, "", "", badRequest("a job runs on the shared home: %s has a disk of its own (spec.persistence)", src.Name)
+		return devpodv1alpha1.PodWorkloadSpec{}, "", "", "", badRequest("a job runs on the shared home: %s has a disk of its own (spec.persistence)", src.Name)
 	}
 	tmp := src.DeepCopy()
 	access.SetAllowed(tmp, nil) // the console's allow-list
 	delete(tmp.Spec.Pod.Spec.NodeSelector, hostnameLabel)
 	tmp.Spec.Pod.Spec.NodeName = ""
-	return *tmp.Spec.Pod, src.Spec.Shell, src.Spec.Home, nil
+	// what the console put into it of its own cluster is not the job's:
+	// its ranks get the environment of the cluster they run in
+	dropClusterEnv(&tmp.Spec.Pod.Spec, putOf(src))
+	return *tmp.Spec.Pod, src.Spec.Shell, src.Spec.Home, src.Spec.ClusterEnv, nil
 }
 
 // applyPrivileges asks of the host what p says, over the template's.
@@ -615,14 +621,26 @@ func (s *Server) buildJob(ctx context.Context, sess Session, req JobRequest) (*d
 		}
 	}
 	var tmpl devpodv1alpha1.PodWorkloadSpec
-	var shell, home string
+	var shell, home, clusterEnv string
 	if req.tmpl != nil {
 		tmpl, shell = *req.tmpl.DeepCopy(), req.shell
 	} else {
 		var apiErr *serverErr
-		if tmpl, shell, home, apiErr = s.resolveTemplate(ctx, sess, req.From); apiErr != nil {
+		if tmpl, shell, home, clusterEnv, apiErr = s.resolveTemplate(ctx, sess, req.From); apiErr != nil {
 			return nil, apiErr
 		}
+	}
+	switch req.ClusterEnv {
+	case "":
+	case devpodv1alpha1.ClusterEnvNone:
+		clusterEnv = req.ClusterEnv
+	default:
+		return nil, badRequest("clusterEnv is \"none\" or absent")
+	}
+	// submitted from a DevPod, its shell's environment comes along: what
+	// that shell has only of its own cluster stays behind
+	if cl, _, ok := strings.Cut(sess.Origin, "/"); ok && len(req.Env) > 0 {
+		req.Env = notOfCluster(req.Env, s.clusterEnvOf(ctx, cl))
 	}
 	applyPrivileges(&tmpl.Spec, req.Privileges)
 	if req.AllowCrossCluster && !tmpl.Spec.HostNetwork {
@@ -701,7 +719,7 @@ func (s *Server) buildJob(ctx context.Context, sess Session, req JobRequest) (*d
 	job := &devpodv1alpha1.Job{
 		Spec: devpodv1alpha1.JobSpec{
 			Cluster: cluster, Partition: req.Partition, AllowCrossCluster: req.AllowCrossCluster,
-			Owner: owner, Title: title, Source: req.From, Template: tmpl, Shell: shell, Home: home, Attach: req.Attach,
+			Owner: owner, Title: title, Source: req.From, Template: tmpl, Shell: shell, Home: home, ClusterEnv: clusterEnv, Attach: req.Attach,
 			Command: command, Args: req.Args, Workdir: req.Workdir, Env: env, Nodes: nodes, Tasks: tasks, TasksPerNode: per, GPUsPerNode: req.GPUs, GPUModel: model,
 			CPUsPerNode: *resource.NewMilliQuantity(cpuMilli, resource.DecimalSI), TimeLimit: metav1.Duration{Duration: limit},
 			Priority: req.Priority, Preemptible: req.Preemptible, Requeue: req.Requeue,
@@ -1569,7 +1587,7 @@ func vendorOf(kind corev1.ResourceName) string {
 // ranks — and each rank's cores there (as asked, or the least share of
 // the cards).
 func (s *Server) fitIn(ctx context.Context, owner string, tmpl *devpodv1alpha1.PodWorkloadSpec, req JobRequest, nodes, tasks, per int32, model string, total *fitTotal) (int64, *serverErr) {
-	machines, usable, err := s.jobMachines(ctx, owner, needsOfRank(tmpl, req.home))
+	machines, usable, err := s.jobMachines(ctx, owner, needsOfRank(tmpl, req.home, s.jobClusterVars(ctx, req.ClusterEnv)))
 	if err != nil {
 		return 0, &serverErr{http.StatusServiceUnavailable, "CLUSTER_UNAVAILABLE", err.Error(), nil}
 	}

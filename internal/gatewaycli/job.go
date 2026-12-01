@@ -93,6 +93,9 @@ submit options:
                     not share (or DP_NO_WORKDIR_WARNING=1 in the DevPod's shell)
   --export ALL|NONE take the shell's environment along (inside a DevPod;
                     ALL, as sbatch's): PATH goes in front of the ranks' own
+  --no-cluster-env  the ranks do without the cluster's environment (what an
+                    admin set for the cluster they run in — where the models
+                    are, which network card; under everything the job says)
   -d, --detach      submit and be done (as sbatch). Without it, as srun:
                     wait, print every rank's output as it comes (marked by
                     rank when several), end with the job's exit code (124
@@ -111,7 +114,7 @@ func jobCommands() []*command {
 		short: "the queue: submit jobs, see the queue, cancel, read a job's output",
 		long:  jobLong,
 		vals:  []string{"title", "from-devpod", "from-config", "var", "N", "nodes", "n", "ntasks", "ntasks-per-node", "gpus", "gpus-per-task", "cpus", "t", "time", "priority", "cap-add", "env", "workdir", "script", "rank", "attempt", "export", "p", "partition", "file", "role-command", "job", "timeout", "port"},
-		bools: []string{"preemptible", "allow-cross-cluster", "host-network", "privileged", "dry-run", "mine", "ended", "f", "follow", "d", "detach", "requeue", "no-requeue", "no-workdir-warning", "pty", "running", "i", "stdin", "addrs"}, run: runJob}}
+		bools: []string{"preemptible", "allow-cross-cluster", "host-network", "privileged", "dry-run", "mine", "ended", "f", "follow", "d", "detach", "requeue", "no-requeue", "no-workdir-warning", "no-cluster-env", "pty", "running", "i", "stdin", "addrs"}, run: runJob}}
 }
 
 type jobView struct {
@@ -280,6 +283,7 @@ type submitOpts struct {
 	limit                                          time.Duration
 	preemptible, hostNetwork, privileged, dryRun   bool
 	noWorkdirWarning                               bool
+	noClusterEnv                                   bool // decline the cluster's environment
 	pty                                            bool // srun --pty: rank 0 on a terminal, attached
 	tasks, tasksPerNode                            int  // ranks in all (nodes 0: packed), on each machine
 	gpuModel                                       string
@@ -433,6 +437,7 @@ func submitOptsOf(a *parsed) (submitOpts, error) {
 		o.partition = v
 	}
 	o.noWorkdirWarning, o.pty = a.has["no-workdir-warning"], a.has["pty"]
+	o.noClusterEnv = a.has["no-cluster-env"]
 	switch {
 	case a.has["requeue"] && a.has["no-requeue"]:
 		return o, errors.New("--requeue and --no-requeue say opposite things")
@@ -528,6 +533,9 @@ func submitBody(e *Env, o submitOpts) (string, map[string]any, error) {
 	}
 	if o.preemptible {
 		body["preemptible"] = true
+	}
+	if o.noClusterEnv {
+		body["clusterEnv"] = "none"
 	}
 	priv := map[string]any{}
 	if o.hostNetwork {

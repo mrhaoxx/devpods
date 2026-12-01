@@ -240,8 +240,14 @@ webui:
   # are managed externally (e.g. LDAP is the source of truth).
   pubkeySelfService: true
   # Gateway address rendered into `ssh [-p port] user+pod@host` command
-  # lines, host or host:port. Empty → a <gateway> placeholder is shown.
+  # lines, host or host:port. Empty → the registered gateways' addresses are
+  # used; with none, the page says there is none.
   sshAdvertise: ""
+  # In a console of one cluster: the cluster's environment — variables given
+  # to every DevPod and job rank that does not decline them (spec.clusterEnv:
+  # none), e.g. where the models are. Not for secrets. A console of several
+  # clusters keeps each cluster's on its 集群 page instead.
+  clusterEnv: {}
   # Appended to the SSH login as <owner>+<pod>+<suffix> (e.g. a proxy /
   # routing token). Empty → the plain <owner>+<pod> form.
   sshLoginSuffix: ""

@@ -292,7 +292,7 @@ func (s *Server) remakeRank(ctx context.Context, cc *clusters.ClusterClients, j 
 			addrs[rk.Rank] = ipOf(rk.Node)
 		}
 	}
-	dp := rankDevPodAt(j, r, node, s.NS, masterAddr(j, rankNameOf(j, lead), s.NS, rankHostNet(j, lead), ipOf(leadNode)), addrs)
+	dp := rankDevPodAt(j, r, node, s.NS, masterAddr(j, rankNameOf(j, lead), s.NS, rankHostNet(j, lead), ipOf(leadNode)), addrs, s.clusterEnvOf(rctx, rcc.Name)...)
 	dp.Annotations[attemptAnnotation] = itoa(j.Status.Attempts) // of this start, not a next one
 	if err := rcc.Client.Create(rctx, dp); err != nil {
 		if !apierrors.IsAlreadyExists(err) {
@@ -664,7 +664,11 @@ func (s *Server) queueViewFor(ctx context.Context, cc *clusters.ClusterClients, 
 					tmpl = &e.Role.Template.Spec
 				}
 				d, admin := oa.decide(cluster, access.Node{Name: n.Name, Labels: n.Labels})
-				ok = admin || (d.Allow && d.Admits(needsOfRank(&devpodv1alpha1.PodWorkloadSpec{Spec: *tmpl}, home)) == nil)
+				declines := j.Spec.ClusterEnv
+				if e.Role != nil && declines == "" {
+					declines = e.Role.ClusterEnv
+				}
+				ok = admin || (d.Allow && d.Admits(needsOfRank(&devpodv1alpha1.PodWorkloadSpec{Spec: *tmpl}, home, s.jobClusterVars(s.inCluster(ctx, cluster), declines))) == nil)
 			}
 		case e.DevPod != nil && e.DevPod.Spec.Pod != nil:
 			if spec := &e.DevPod.Spec.Pod.Spec; podFits(spec, n) {

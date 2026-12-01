@@ -791,7 +791,7 @@ func (s *Server) startJobAt(ctx context.Context, j *devpodv1alpha1.Job, places [
 		}
 	}
 	for r, pl := range places {
-		dp := rankDevPodAt(j, int32(r), pl.node, s.NS, master, addrs)
+		dp := rankDevPodAt(j, int32(r), pl.node, s.NS, master, addrs, s.clusterEnvOf(pl.ctx, pl.cluster)...)
 		c := &dp.Spec.Pod.Spec.Containers[0]
 		cores := rankAsk(j, int32(r)).CPU // a job of roles: its role's
 		c.Env = append(c.Env, corev1.EnvVar{Name: "DEVPOD_LOCAL_TASK", Value: strconv.Itoa(local[r])},

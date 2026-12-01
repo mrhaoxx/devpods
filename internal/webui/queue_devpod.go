@@ -22,6 +22,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	"github.com/mrhaoxx/devpod/internal/access"
+	"github.com/mrhaoxx/devpod/internal/clusterenv"
 
 	devpodv1alpha1 "github.com/mrhaoxx/devpod/api/v1alpha1"
 	"github.com/mrhaoxx/devpod/internal/render"
@@ -332,6 +333,9 @@ func (s *Server) watchQueued(ctx context.Context, leads func() bool) {
 // (placeNow; false), or refused.
 func (s *Server) admitStart(ctx context.Context, dp *devpodv1alpha1.DevPod, prio int32) (bool, *serverErr) {
 	ctx = boundCtx(ctx, dp)
+	// its cluster's environment first: what it mounts may be written with
+	// the cluster's variables, and is judged by what they come to
+	setClusterEnv(dp, s.clusterEnvOf(ctx, s.resCluster(ctx)))
 	if dp.Spec.Pod == nil {
 		return false, nil
 	}
@@ -516,6 +520,9 @@ func (s *Server) startQueuedDevPod(ctx context.Context, cc *clusters.ClusterClie
 	// pinned now: an allow-list of a former start (from before the queue
 	// placed DevPods) would keep it off the machine it was given
 	access.SetAllowed(&dp, nil)
+	// about to run with its Pod made anew: its cluster's environment as it
+	// is now (placeDevPod's part, for a start out of the line)
+	setClusterEnv(&dp, s.clusterEnvOf(ctx, cc.Name))
 	dp.Spec.Running = true
 	clearQueued(&dp)
 	delete(dp.Annotations, devpodv1alpha1.QueueAvoidAnnotation)
@@ -677,7 +684,7 @@ var consoleMarks = []string{
 	devpodv1alpha1.QueuedAtAnnotation, devpodv1alpha1.QueuePriorityAnnotation, devpodv1alpha1.QueueStateAnnotation,
 	devpodv1alpha1.AutoPinAnnotation, devpodv1alpha1.QueueAvoidAnnotation, devpodv1alpha1.ExpectClearAnnotation,
 	devpodv1alpha1.HibernatedByAnnotation, devpodv1alpha1.ClearAtAnnotation, devpodv1alpha1.ClearForAnnotation,
-	access.AnnAllowed, devpodv1alpha1.BoundTokenAnnotation,
+	access.AnnAllowed, devpodv1alpha1.BoundTokenAnnotation, devpodv1alpha1.ClusterEnvAnnotation, clusterenv.VarsAnnotation,
 }
 
 // dropConsoleMarks takes off a new DevPod what only the console writes

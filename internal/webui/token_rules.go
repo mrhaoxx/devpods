@@ -14,11 +14,13 @@ import (
 	"strings"
 	"sync"
 
+	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 
 	devpodv1alpha1 "github.com/mrhaoxx/devpod/api/v1alpha1"
 	"github.com/mrhaoxx/devpod/internal/access"
+	"github.com/mrhaoxx/devpod/internal/clusterenv"
 )
 
 // A token may carry rules of its own (APIToken.Rules), in the access
@@ -155,16 +157,23 @@ func partSet(names []string) map[string]bool {
 func needsOf(dp *devpodv1alpha1.DevPod) access.Needs {
 	var n access.Needs
 	if dp.Spec.Pod != nil {
-		n = access.NeedsOf(&dp.Spec.Pod.Spec)
+		// what it mounts, with its cluster's variables filled in as its
+		// controller will fill them
+		spec := dp.Spec.Pod.Spec.DeepCopy()
+		clusterenv.ExpandMounts(spec, clusterenv.Vars(dp.Annotations))
+		n = access.NeedsOf(spec)
 	}
 	n.Home = dp.Spec.Home != devpodv1alpha1.HomeNone
 	return n
 }
 
 // needsOfRank: the same of a job's rank made from tmpl, with the job's
-// (or its role's) say on the home.
-func needsOfRank(tmpl *devpodv1alpha1.PodWorkloadSpec, home string) access.Needs {
-	n := access.NeedsOf(&tmpl.Spec)
+// (or its role's) say on the home, in the cluster whose variables are
+// clusterVars (nil: the job declines them).
+func needsOfRank(tmpl *devpodv1alpha1.PodWorkloadSpec, home string, clusterVars []corev1.EnvVar) access.Needs {
+	spec := tmpl.Spec.DeepCopy()
+	clusterenv.ExpandMounts(spec, clusterenv.Vars(map[string]string{clusterenv.VarsAnnotation: clusterenv.Annotation(clusterVars)}))
+	n := access.NeedsOf(spec)
 	n.Home = home != devpodv1alpha1.HomeNone
 	return n
 }

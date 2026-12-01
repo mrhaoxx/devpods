@@ -85,6 +85,13 @@ type JobSpec struct {
 	// +optional
 	// +kubebuilder:validation:Enum=none
 	Home string `json:"home,omitempty"`
+
+	// ClusterEnv: "none" declines the cluster's environment for the ranks
+	// (as a DevPod's spec.clusterEnv).
+	//
+	// +optional
+	// +kubebuilder:validation:Enum=none
+	ClusterEnv string `json:"clusterEnv,omitempty"`
 	// Command: what each rank runs, in a login bash (bash -lc); Args
 	// follow it ($1 …).
 	//
@@ -205,6 +212,13 @@ type JobRole struct {
 	// +optional
 	// +kubebuilder:validation:Enum=none
 	Home string `json:"home,omitempty"`
+
+	// ClusterEnv: "none" declines the cluster's environment for the ranks
+	// (as a DevPod's spec.clusterEnv).
+	//
+	// +optional
+	// +kubebuilder:validation:Enum=none
+	ClusterEnv string `json:"clusterEnv,omitempty"`
 	// Command: run in the login bash, as a job's is — in place of the
 	// template's own command and args (kept as written when this is empty).
 	//

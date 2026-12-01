@@ -127,6 +127,9 @@ func (s *Server) handleMe(w http.ResponseWriter, r *http.Request) {
 		"quota":       EffectiveQuota(userPtr, "", s.DefaultQuota),
 		"usage":       usage,
 		"clusters":    perCluster,
+		// in a console of one cluster, its environment (several: each
+		// cluster's is in GET /api/clusters)
+		"clusterEnv": s.ClusterEnv,
 		// the kinds of GPU here, the default first; quotas limit their sum as devpod.io/gpu
 		"gpuTypes": gpures.Types(),
 		"features": map[string]any{

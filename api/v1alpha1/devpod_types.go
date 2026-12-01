@@ -42,6 +42,14 @@ type DevPodJob struct {
 // HomeNone: spec.home's "none".
 const HomeNone = "none"
 
+// ClusterEnvNone: spec.clusterEnv's "none".
+const ClusterEnvNone = "none"
+
+// ClusterEnvAnnotation: the variables of its cluster's environment the
+// console put into the DevPod's containers when it last placed it, as a
+// JSON object name → value — what to take out when they are put in anew.
+const ClusterEnvAnnotation = "devpod.io/cluster-env"
+
 // PersistenceSpec opts a DevPod into a persistent home volume.
 type PersistenceSpec struct {
 	// Size of the home PVC.
@@ -168,6 +176,14 @@ type DevPodSpec struct {
 	// +optional
 	// +kubebuilder:validation:Enum=none
 	Home string `json:"home,omitempty"`
+
+	// ClusterEnv: "none" declines the cluster's environment (Cluster
+	// spec.env), which is otherwise put into every container when the
+	// DevPod is placed. Absent: taken.
+	//
+	// +optional
+	// +kubebuilder:validation:Enum=none
+	ClusterEnv string `json:"clusterEnv,omitempty"`
 
 	// ExitOnUserCommandExit controls the in-container supervisor's
 	// behavior when the user's main command process exits. Default

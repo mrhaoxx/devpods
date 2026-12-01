@@ -62,6 +62,7 @@ func main() {
 
 		pubkeySelfService bool
 		sshAdvertise      string
+		clusterEnv        []string
 		passwordAuth      bool
 		ldapAuth          bool
 		ldapSecretDir     string
@@ -87,6 +88,10 @@ func main() {
 		"allow users to manage SSH pubkeys via the UI; disable when keys are managed externally (LDAP)")
 	flag.StringVar(&sshAdvertise, "ssh-advertise", "",
 		"gateway address shown in SSH command lines, host or host:port (e.g. devpod.example.com:2222)")
+	flag.Func("cluster-env", "NAME=VALUE (repeatable): in a console of one cluster, a variable of the cluster's environment, given to every DevPod and job rank that does not decline it; a console of several keeps each cluster's with its Cluster object", func(v string) error {
+		clusterEnv = append(clusterEnv, v)
+		return nil
+	})
 	flag.StringVar(&sshLoginSuffix, "ssh-login-suffix", "",
 		"appended to the SSH login as <owner>+<pod>+<suffix> (e.g. a proxy/routing token)")
 	flag.BoolVar(&passwordAuth, "password-auth", false,
@@ -202,6 +207,10 @@ func main() {
 	}
 	defer stop()
 
+	clusterEnvVars, err := webui.ParseClusterEnv(clusterEnv)
+	if err != nil {
+		fatal(err)
+	}
 	sshHost, sshPort := sshAdvertise, 22
 	if h, p, err := net.SplitHostPort(sshAdvertise); err == nil {
 		sshHost = h
@@ -235,6 +244,7 @@ func main() {
 
 		PubkeySelfService: pubkeySelfService,
 		SSHHost:           sshHost,
+		ClusterEnv:        clusterEnvVars,
 		SSHPort:           sshPort,
 		SSHLoginSuffix:    sshLoginSuffix,
 

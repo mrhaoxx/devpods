@@ -11,6 +11,7 @@ import (
 	"k8s.io/apimachinery/pkg/api/resource"
 
 	devpodv1alpha1 "github.com/mrhaoxx/devpod/api/v1alpha1"
+	"github.com/mrhaoxx/devpod/internal/clusterenv"
 	"github.com/mrhaoxx/devpod/internal/render"
 )
 
@@ -86,5 +87,37 @@ func TestRunDirIsMounted(t *testing.T) {
 	}
 	if !found || render.RunDir != "/run/devpod" {
 		t.Fatalf("mounts %+v — want %s writable at %s", pod.Spec.Containers[0].VolumeMounts, render.VolumeSupervisorRun, render.RunDir)
+	}
+}
+
+// $(NAME) in what a DevPod mounts is filled in from its cluster's
+// variables, as the console said them on it; the DevPod's own spec keeps
+// what it wrote.
+func TestMountsTakeTheClustersVariables(t *testing.T) {
+	dp := minimalDevPod()
+	dp.Annotations = map[string]string{clusterenv.VarsAnnotation: `{"MODEL_DIR":"/mnt/east/models"}`}
+	spec := &dp.Spec.Pod.Spec
+	spec.Volumes = append(spec.Volumes, corev1.Volume{Name: "models", VolumeSource: corev1.VolumeSource{HostPath: &corev1.HostPathVolumeSource{Path: "$(MODEL_DIR)"}}})
+	spec.Containers[0].VolumeMounts = append(spec.Containers[0].VolumeMounts, corev1.VolumeMount{Name: "models", MountPath: "$(MODEL_DIR)", ReadOnly: true})
+	pod, err := render.Pod(dp, cfg())
+	if err != nil {
+		t.Fatal(err)
+	}
+	var path, at string
+	for _, v := range pod.Spec.Volumes {
+		if v.Name == "models" {
+			path = v.HostPath.Path
+		}
+	}
+	for _, m := range pod.Spec.Containers[0].VolumeMounts {
+		if m.Name == "models" {
+			at = m.MountPath
+		}
+	}
+	if path != "/mnt/east/models" || at != "/mnt/east/models" {
+		t.Errorf("host path %q mounted at %q — want the cluster's /mnt/east/models for both", path, at)
+	}
+	if spec.Volumes[len(spec.Volumes)-1].HostPath.Path != "$(MODEL_DIR)" {
+		t.Error("the DevPod's own spec was changed")
 	}
 }

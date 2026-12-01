@@ -61,6 +61,25 @@ type ClusterSpec struct {
 	//
 	// +optional
 	Partitions []string `json:"partitions,omitempty"`
+
+	// Env: what a DevPod or a job's rank here is told of this cluster by
+	// its environment — where the models are, which network card to use —
+	// unless it declines (spec.clusterEnv: none). Its own variables of the
+	// same names stand. Not for secrets: every user may read it.
+	//
+	// +optional
+	// +kubebuilder:validation:MaxItems=100
+	Env []ClusterEnvVar `json:"env,omitempty"`
+}
+
+// ClusterEnvVar is one variable of a cluster's environment.
+type ClusterEnvVar struct {
+	// +kubebuilder:validation:Pattern=`^[A-Za-z_][A-Za-z0-9_]*$`
+	// +kubebuilder:validation:MaxLength=128
+	Name string `json:"name"`
+	// +kubebuilder:validation:MaxLength=4096
+	// +optional
+	Value string `json:"value,omitempty"`
 }
 
 // ClusterStatus is what the console last heard from the cluster's agent.

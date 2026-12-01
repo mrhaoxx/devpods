@@ -33,6 +33,8 @@ export interface AdminCluster extends Cluster {
   partialReservations?: boolean;
   /** the partitions it is in: named sets of clusters a job may be submitted to */
   partitions?: string[];
+  /** the cluster's environment: given to every DevPod and job rank there that does not decline it */
+  env?: ClusterEnvVar[];
   tokenExpires?: string;
   agentVersion?: string;
   controllerVersion?: string;
@@ -59,7 +61,9 @@ export const listClusters = () =>
 export const listAdminClusters = () => req<{ items: AdminCluster[] }>("GET", "/api/admin/clusters");
 export const createCluster = (name: string, displayName: string) => req<Joining>("POST", "/api/admin/clusters", { name, displayName });
 export const reissueClusterToken = (name: string) => req<Joining>("POST", `/api/admin/clusters/${name}/token`);
-export const patchCluster = (name: string, body: { displayName?: string; paused?: boolean; partialReservations?: boolean; partitions?: string[] }) =>
+/** one variable of a cluster's environment */
+export type ClusterEnvVar = { name: string; value?: string };
+export const patchCluster = (name: string, body: { displayName?: string; paused?: boolean; partialReservations?: boolean; partitions?: string[]; env?: ClusterEnvVar[] }) =>
   req<AdminCluster>("PATCH", `/api/admin/clusters/${name}`, body);
 export const deleteCluster = (name: string) => req<void>("DELETE", `/api/admin/clusters/${name}`);
 

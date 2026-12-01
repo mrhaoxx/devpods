@@ -102,6 +102,27 @@ spec:
                 description: DisplayName shown in the console.
                 maxLength: 80
                 type: string
+              env:
+                description: |-
+                  Env: what a DevPod or a job's rank here is told of this cluster by
+                  its environment — where the models are, which network card to use —
+                  unless it declines (spec.clusterEnv: none). Its own variables of the
+                  same names stand. Not for secrets: every user may read it.
+                items:
+                  description: ClusterEnvVar is one variable of a cluster's environment.
+                  properties:
+                    name:
+                      maxLength: 128
+                      pattern: ^[A-Za-z_][A-Za-z0-9_]*$
+                      type: string
+                    value:
+                      maxLength: 4096
+                      type: string
+                  required:
+                  - name
+                  type: object
+                maxItems: 100
+                type: array
               gateway:
                 description: |-
                   Gateway names the Gateway whose SSH address and port-link domain

@@ -12,6 +12,7 @@ import { ConfirmDialog } from "../../design/ConfirmDialog";
 import { CopyBlock } from "../../design/Copy";
 import { EmptyState } from "../../design/EmptyState";
 import { Field, Input, Notice, Select } from "../../design/Form";
+import { ClusterEnvDrawer } from "./ClusterEnvDrawer";
 import { GatewaysPanel, useAdminGateways } from "./GatewaysPanel";
 import { Rtt, Since, Traffic, ago } from "./links";
 import {
@@ -23,6 +24,7 @@ import {
   setClusterGateway,
   validClusterName,
   type AdminCluster,
+  type ClusterEnvVar,
   type Joining,
 } from "./api";
 
@@ -123,6 +125,13 @@ export function ClustersPage() {
     onError: (e) => setError(errText(e)),
     onSettled: refresh,
   });
+  // the cluster whose environment is being edited
+  const [envOf, setEnvOf] = useState<string | null>(null);
+  const env = useMutation({
+    mutationFn: (v: { cluster: string; env: ClusterEnvVar[] }) => patchCluster(v.cluster, { env: v.env }),
+    onSuccess: () => setEnvOf(null),
+    onSettled: refresh,
+  });
   if (q.isError) return <EmptyState tone="error" title="无法加载集群" hint={errText(q.error)} />;
   const items = q.data?.items ?? [];
   return (
@@ -150,7 +159,7 @@ export function ClustersPage() {
           <table className="w-full text-left text-xs">
             <thead className="border-b border-line text-muted">
               <tr>
-                {["名称", "显示名", "状态", "连接", "延迟", "流量（收 / 发）", "版本", "能力", "网关", "按卡/核预约", "分区", ""].map((h) => (
+                {["名称", "显示名", "状态", "连接", "延迟", "流量（收 / 发）", "版本", "能力", "网关", "按卡/核预约", "分区", "环境变量", ""].map((h) => (
                   <th key={h} className="px-3 py-2 font-medium">
                     {h}
                   </th>
@@ -216,6 +225,17 @@ export function ClustersPage() {
                     <PartitionsInput c={c} onSave={(names) => partitions.mutate({ cluster: c.name, names })} />
                   </td>
                   <td className="px-3 py-2">
+                    <button
+                      type="button"
+                      className="mono text-accent hover:underline"
+                      aria-label={`${c.name} 的环境变量`}
+                      title={(c.env ?? []).map((v) => `${v.name}=${v.value ?? ""}`).join("\n") || "这个集群里的 DevPod 和任务启动时带上的变量"}
+                      onClick={() => setEnvOf(c.name)}
+                    >
+                      {c.env?.length ? `${c.env.length} 个` : "设置"}
+                    </button>
+                  </td>
+                  <td className="px-3 py-2">
                     <span className="flex justify-end gap-1">
                       <Button variant="ghost" onClick={() => setAsk({ kind: c.paused ? "resume" : "pause", cluster: c })}>
                         {c.paused ? "恢复" : "暂停"}
@@ -248,6 +268,16 @@ export function ClustersPage() {
       />
       <JoinDialog joining={joining} onClose={() => setJoining(null)} />
 
+      {envOf && items.some((c) => c.name === envOf) && (
+        <ClusterEnvDrawer
+          key={envOf}
+          c={items.find((c) => c.name === envOf)!}
+          saving={env.isPending}
+          error={env.isError ? errText(env.error) : undefined}
+          onSave={(vars) => env.mutate({ cluster: envOf, env: vars })}
+          onClose={() => (setEnvOf(null), env.reset())}
+        />
+      )}
       <ConfirmDialog
         open={ask?.kind === "pause"}
         onOpenChange={(o) => !o && setAsk(null)}

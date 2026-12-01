@@ -98,6 +98,13 @@ spec:
                   job of a partition, which runs where its start finds room —
                   status.cluster).
                 type: string
+              clusterEnv:
+                description: |-
+                  ClusterEnv: "none" declines the cluster's environment for the ranks
+                  (as a DevPod's spec.clusterEnv).
+                enum:
+                - none
+                type: string
               command:
                 description: |-
                   Command: what each rank runs, in a login bash (bash -lc); Args
@@ -301,6 +308,13 @@ spec:
                 items:
                   description: JobRole is one role of a job of roles.
                   properties:
+                    clusterEnv:
+                      description: |-
+                        ClusterEnv: "none" declines the cluster's environment for the ranks
+                        (as a DevPod's spec.clusterEnv).
+                      enum:
+                      - none
+                      type: string
                     command:
                       description: |-
                         Command: run in the login bash, as a job's is — in place of the

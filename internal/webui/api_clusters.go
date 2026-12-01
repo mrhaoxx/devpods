@@ -43,6 +43,8 @@ type clusterView struct {
 	Capabilities []string   `json:"capabilities,omitempty"`
 	// Gateway whose SSH address and port-link domain serve this cluster.
 	Gateway string `json:"gateway,omitempty"`
+	// Env: the cluster's environment, given to what runs there
+	Env []devpodv1alpha1.ClusterEnvVar `json:"env,omitempty"`
 }
 
 // adminClusterView adds what an admin manages.
@@ -66,7 +68,7 @@ type adminClusterView struct {
 
 func (s *Server) clusterView(c *devpodv1alpha1.Cluster) clusterView {
 	v := clusterView{
-		Name: c.Name, DisplayName: c.Spec.DisplayName, Paused: c.Spec.Paused, Gateway: c.Spec.Gateway,
+		Name: c.Name, DisplayName: c.Spec.DisplayName, Paused: c.Spec.Paused, Gateway: c.Spec.Gateway, Env: c.Spec.Env,
 		Connected: c.Status.Connected && !c.Spec.Paused, Capabilities: c.Status.Capabilities,
 	}
 	if c.Status.LastSeen != nil {
@@ -264,6 +266,8 @@ func (s *Server) handlePatchCluster(w http.ResponseWriter, r *http.Request) {
 		Gateway             *string     `json:"gateway,omitempty"`
 		PartialReservations *bool       `json:"partialReservations,omitempty"`
 		Partitions          *[]string   `json:"partitions,omitempty"`
+		// Env: the cluster's environment, whole (given, it replaces it)
+		Env *[]devpodv1alpha1.ClusterEnvVar `json:"env,omitempty"`
 	}
 	if apiErr := decodeStrict(r, &req); apiErr != nil {
 		s.writeServerErr(w, apiErr)
@@ -283,6 +287,14 @@ func (s *Server) handlePatchCluster(w http.ResponseWriter, r *http.Request) {
 		var err error
 		if partitions, err = s.validPartitions(r.Context(), *req.Partitions); err != nil {
 			s.writeServerErr(w, badRequest("%s", err.Error()))
+			return
+		}
+	}
+	var env []devpodv1alpha1.ClusterEnvVar
+	if req.Env != nil {
+		var apiErr *serverErr
+		if env, apiErr = checkClusterEnv(*req.Env); apiErr != nil {
+			s.writeServerErr(w, apiErr)
 			return
 		}
 	}
@@ -308,6 +320,9 @@ func (s *Server) handlePatchCluster(w http.ResponseWriter, r *http.Request) {
 		}
 		if req.Partitions != nil {
 			c.Spec.Partitions = partitions
+		}
+		if req.Env != nil {
+			c.Spec.Env = env
 		}
 		if req.DefaultQuota != nil {
 			c.Spec.DefaultQuota = quota.DeepCopy() // empty = none of its own

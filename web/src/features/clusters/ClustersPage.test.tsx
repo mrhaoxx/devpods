@@ -148,4 +148,28 @@ describe("集群 page", () => {
     fireEvent.blur(box);
     await waitFor(() => expect(calls.find((c) => c.method === "PATCH")?.body).toBe(JSON.stringify({ partitions: ["gpu", "big"] })));
   });
+
+  it("a cluster's environment is edited as rows of name and value; a pasted block of NAME=value lines fills them", async () => {
+    const calls = stubFetch({
+      "GET /api/admin/clusters": { items: [{ ...mulan, env: [{ name: "MODEL_DIR", value: "/mnt/models" }] }] },
+      "PATCH /api/admin/clusters/mulan": mulan,
+    });
+    renderWithProviders(<ClustersPage />);
+    fireEvent.click(await screen.findByRole("button", { name: "mulan 的环境变量" }));
+    expect((screen.getByLabelText("变量 1 的名字") as HTMLInputElement).value).toBe("MODEL_DIR");
+    fireEvent.click(screen.getByRole("button", { name: "添加变量" }));
+    // a name the environment would not take is said, and cannot be saved
+    fireEvent.change(screen.getByLabelText("变量 2 的名字"), { target: { value: "2 bad" } });
+    expect(screen.getByText(/不以数字开头/)).toBeTruthy();
+    expect((screen.getByRole("button", { name: "保存" }) as HTMLButtonElement).disabled).toBe(true);
+    // pasted lines: one row each
+    fireEvent.paste(screen.getByLabelText("变量 2 的名字"), { clipboardData: { getData: () => "export NIC=mlx5_0\nHF_ENDPOINT=http://hf.local\n" } });
+    expect((screen.getByLabelText("变量 3 的值") as HTMLInputElement).value).toBe("http://hf.local");
+    fireEvent.click(screen.getByRole("button", { name: "保存" }));
+    await waitFor(() =>
+      expect(calls.find((c) => c.method === "PATCH")?.body).toBe(
+        JSON.stringify({ env: [{ name: "MODEL_DIR", value: "/mnt/models" }, { name: "NIC", value: "mlx5_0" }, { name: "HF_ENDPOINT", value: "http://hf.local" }] }),
+      ),
+    );
+  });
 });

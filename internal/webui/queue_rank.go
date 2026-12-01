@@ -15,6 +15,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 	devpodv1alpha1 "github.com/mrhaoxx/devpod/api/v1alpha1"
+	"github.com/mrhaoxx/devpod/internal/clusterenv"
 	"github.com/mrhaoxx/devpod/internal/gpures"
 	"github.com/mrhaoxx/devpod/internal/jobpeer/peers"
 	"github.com/mrhaoxx/devpod/internal/roles"
@@ -202,7 +203,7 @@ func rankDevPod(job *devpodv1alpha1.Job, rank int32, node, ns, master string) *d
 // rankDevPodAt is rankDevPod for a job whose ranks are reached at addrs
 // (by rank; nil or "": a rank's DevPod's name) — what a job of roles
 // tells each replica of the others.
-func rankDevPodAt(job *devpodv1alpha1.Job, rank int32, node, ns, master string, addrs []string) *devpodv1alpha1.DevPod {
+func rankDevPodAt(job *devpodv1alpha1.Job, rank int32, node, ns, master string, addrs []string, clusterEnv ...corev1.EnvVar) *devpodv1alpha1.DevPod {
 	role, roleIndex := job.Spec.RoleOf(rank)
 	pod := job.Spec.Template.DeepCopy()
 	if role != nil {
@@ -277,6 +278,19 @@ func rankDevPodAt(job *devpodv1alpha1.Job, rank int32, node, ns, master string, 
 		c.Stdin, c.StdinOnce, c.TTY = true, true, true
 		env = append(env, corev1.EnvVar{Name: "SUPERVISOR_ATTACH", Value: "tty"})
 	}
+	// its cluster's environment in front, the lowest of all: each variable
+	// nothing above sets (a name stands once in a container's environment)
+	// — unless the job, or its role, declines it
+	takesClusterEnv := job.Spec.ClusterEnv != devpodv1alpha1.ClusterEnvNone && (role == nil || role.ClusterEnv != devpodv1alpha1.ClusterEnvNone)
+	if takesClusterEnv {
+		var of []corev1.EnvVar
+		for _, v := range clusterEnv {
+			if !slices.ContainsFunc(env, func(e corev1.EnvVar) bool { return e.Name == v.Name }) {
+				of = append(of, v)
+			}
+		}
+		env = append(of, env...)
+	}
 	c.Env = env
 	ask := rankAsk(job, rank)
 	setRankResources(c, ask.GPU, *resource.NewMilliQuantity(ask.CPU, resource.DecimalSI))
@@ -294,6 +308,9 @@ func rankDevPodAt(job *devpodv1alpha1.Job, rank int32, node, ns, master string, 
 	if b := boundOf(job); b != "" {
 		annotations[devpodv1alpha1.BoundTokenAnnotation] = b // its job's token binds it too
 	}
+	if v := clusterenv.Annotation(clusterEnv); takesClusterEnv && v != "" {
+		annotations[clusterenv.VarsAnnotation] = v // its controller fills $(NAME) in what it mounts
+	}
 	return &devpodv1alpha1.DevPod{
 		ObjectMeta: metav1.ObjectMeta{Name: rankNameOf(job, rank), Namespace: ns, Labels: labels, Annotations: annotations},
 		Spec: devpodv1alpha1.DevPodSpec{
@@ -301,8 +318,11 @@ func rankDevPodAt(job *devpodv1alpha1.Job, rank int32, node, ns, master string, 
 			Running: true,
 			Shell:   job.Spec.Shell,
 			Home:    home,
-			Job:     &devpodv1alpha1.DevPodJob{Name: job.Name, Rank: rank},
-			Pod:     pod,
+			// said by the job: what its ranks have of the cluster is put in
+			// here, and never again by a placing of the DevPod
+			ClusterEnv: devpodv1alpha1.ClusterEnvNone,
+			Job:        &devpodv1alpha1.DevPodJob{Name: job.Name, Rank: rank},
+			Pod:        pod,
 		},
 	}
 }

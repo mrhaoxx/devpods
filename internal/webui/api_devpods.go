@@ -161,7 +161,10 @@ type Server struct {
 	// SSHHost/SSHPort are advertised to the frontend so it can render
 	// copy-pastable `ssh [-p port] user+pod@host` command lines.
 	SSHHost string
-	SSHPort int
+	// ClusterEnv: in a console of one cluster, the cluster's environment
+	// (a console of several keeps each cluster's with its Cluster object)
+	ClusterEnv []corev1.EnvVar
+	SSHPort    int
 	// SSHLoginSuffix, when set, is appended to the login as
 	// "<owner>+<pod>+<suffix>" (e.g. a proxy/routing token). Empty =
 	// the plain "<owner>+<pod>" form.
@@ -422,6 +425,9 @@ type CreateRequest struct {
 	// Node pins the DevPod to a node (form path; YAML sets the hostname
 	// node selector itself). Refused while someone else holds the node.
 	Node string `json:"node,omitempty"`
+	// ClusterEnv: "none" declines the cluster's environment (form path;
+	// YAML says spec.clusterEnv itself).
+	ClusterEnv string `json:"clusterEnv,omitempty"`
 }
 
 // listScope reads ?scope=mine|all; all is for admins (the console's
@@ -753,6 +759,7 @@ func (s *Server) buildDevPod(sess Session, req CreateRequest) (*devpodv1alpha1.D
 			Owner:         sess.User,
 			Running:       true,
 			Shell:         req.Shell,
+			ClusterEnv:    req.ClusterEnv,
 			Persistence:   req.Persistence,
 			Collaborators: req.Collaborators,
 		},

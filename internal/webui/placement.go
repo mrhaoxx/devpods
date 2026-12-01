@@ -138,6 +138,9 @@ func (s *Server) placeDevPod(ctx context.Context, dp *devpodv1alpha1.DevPod) *se
 		return nil
 	}
 	ctx = boundCtx(ctx, dp)
+	// about to run with its Pod made anew: its cluster's environment as it
+	// is now
+	setClusterEnv(dp, s.clusterEnvOf(ctx, s.resCluster(ctx)))
 	j, err := s.judgeFor(ctx, dp.Spec.Owner)
 	if err != nil {
 		return &serverErr{http.StatusInternalServerError, "INTERNAL", err.Error(), nil}

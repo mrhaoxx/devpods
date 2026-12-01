@@ -249,6 +249,48 @@ A reservation is leave to use a machine up to its share for a time — not a pro
 
 An admin's own DevPod **pinned** to a machine starts at once — not through the queue — whatever is reserved there, and no reservation clears it. Not pinned, it waits in line as anyone's.
 
+## A cluster's environment
+
+Clusters differ a little — where the models are, which network card to
+use. An admin keeps such things with the cluster as variables, and what
+runs there is given them by its environment, so that what is submitted
+need not know where it lands.
+
+- **Kept**: `PATCH /api/admin/clusters/{name}` `{"env": [{"name": "MODEL_DIR",
+  "value": "/mnt/models"}, …]}` (the whole list; the 集群 page edits it). A
+  console of one cluster has no Cluster objects: its own setting,
+  `--cluster-env NAME=VALUE` (chart `webui.clusterEnv`). Every user may
+  read it (`GET /api/clusters` → `env`; `GET /api/me` → `clusterEnv` in a
+  console of one cluster): it is not for secrets.
+- **Given to a DevPod** when it is placed — created running, started,
+  moved — into every container, as the cluster's environment is then: one
+  that keeps running keeps what it has. What the console put in is noted
+  on the DevPod (`devpod.io/cluster-env`) and taken out again before the
+  next placing; a variable its owner has since given another value is
+  theirs and stays.
+- **Given to a job's ranks** when they are made, of the cluster each rank
+  runs in. What the DevPod a job is made from was given of its own
+  cluster is not carried along, nor what the submitting shell has only
+  of it (`--export ALL`).
+- **In what is mounted**: `$(NAME)` in a volume's `hostPath.path`, an NFS
+  volume's `server` and `path`, and a mount's `mountPath` and `subPath`
+  is the cluster's variable — `hostPath: {path: $(MODEL_DIR)}` mounts the
+  models from wherever each cluster keeps them. The DevPod's own spec
+  keeps the `$(NAME)`; the console says the cluster's variables on it
+  when it places it (`devpod.io/cluster-vars`) and the cluster's
+  controller fills them in when it makes the Pod — so this needs that
+  controller to be of this version. The access rules judge the path it
+  comes to; a name the cluster does not have stays as written and is then
+  refused as no absolute path.
+- **Lowest of all**: a variable the DevPod, the job (`--env`), the role or
+  the platform (`RANK`, …) sets itself stands.
+- **An option, on unless declined**: `spec.clusterEnv: none` on a DevPod
+  (a role's document too); for a job `"clusterEnv": "none"` in the request
+  (`job submit --no-cluster-env`), else as what it is made from says.
+  Declining needs the cluster's controller to know the field: an older
+  one, rewriting the DevPod, drops `spec.clusterEnv` and the variables are
+  given after all (as it mounts the home in spite of `spec.home: none`).
+
 ## Access rules: read-only
 
 An access rule's effect (`GET`/`PUT /api/admin/access`) is a deny

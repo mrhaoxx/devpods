@@ -89,6 +89,9 @@ spec:
         {{- if .Values.webui.sshLoginSuffix }}
         - --ssh-login-suffix={{ .Values.webui.sshLoginSuffix }}
         {{- end }}
+        {{- range $name, $value := (.Values.webui.clusterEnv | default dict) }}
+        - {{ printf "--cluster-env=%s=%s" $name (toString $value) | quote }}
+        {{- end }}
         {{- if (.Values.webui.webshell | default dict).enabled }}
         - --webshell-key-file=/etc/devpod/webshell/id_ed25519
         - --webshell-gateway={{ include "devpod.gateway.name" $ }}.{{ .Values.namespaces.system }}.svc:22
