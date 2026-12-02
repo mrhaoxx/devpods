@@ -5,10 +5,14 @@
 package controllers
 
 import (
+	"reflect"
+	"slices"
 	"testing"
 
 	corev1 "k8s.io/api/core/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
+	devpodv1alpha1 "github.com/mrhaoxx/devpod/api/v1alpha1"
 	"github.com/mrhaoxx/devpod/internal/render"
 )
 
@@ -79,5 +83,72 @@ func TestPodSpecHashIgnoresRunDir(t *testing.T) {
 	after.Spec.Volumes = append(after.Spec.Volumes, corev1.Volume{Name: "data", VolumeSource: corev1.VolumeSource{EmptyDir: &corev1.EmptyDirVolumeSource{}}})
 	if podSpecHash(before) == podSpecHash(after) {
 		t.Fatal("a volume the user added does not count as drift")
+	}
+}
+
+// ruledDevPod: alice's running DevPod with rules about other Pods (pod
+// affinity with matchLabelKeys, a topology spread).
+func ruledDevPod() *devpodv1alpha1.DevPod {
+	return &devpodv1alpha1.DevPod{ObjectMeta: metav1.ObjectMeta{Name: "alice-x", Namespace: "devpods"}, Spec: devpodv1alpha1.DevPodSpec{Owner: "alice", Running: true,
+		Pod: &devpodv1alpha1.PodWorkloadSpec{Metadata: devpodv1alpha1.PodMetadata{Labels: map[string]string{"app": "web"}}, Spec: corev1.PodSpec{
+			Containers: []corev1.Container{{Name: "dev", Image: "devbox:4"}},
+			Affinity: &corev1.Affinity{PodAffinity: &corev1.PodAffinity{RequiredDuringSchedulingIgnoredDuringExecution: []corev1.PodAffinityTerm{{
+				LabelSelector: &metav1.LabelSelector{MatchLabels: map[string]string{"role": "db"}}, TopologyKey: "kubernetes.io/hostname", MatchLabelKeys: []string{"app"}}}}},
+			TopologySpreadConstraints: []corev1.TopologySpreadConstraint{{MaxSkew: 1, TopologyKey: "topology.kubernetes.io/zone",
+				WhenUnsatisfiable: corev1.ScheduleAnyway, LabelSelector: &metav1.LabelSelector{MatchLabels: map[string]string{"app": "web"}}}},
+		}}}}
+}
+
+func renderCfg() *devpodv1alpha1.GatewayConfig {
+	return &devpodv1alpha1.GatewayConfig{Spec: devpodv1alpha1.GatewayConfigSpec{DevPodNamespace: "devpods", SupervisorImage: "sv:v1", BackendPort: 2222}}
+}
+
+// A controller that narrows rules about other Pods is no reason to make a
+// running Pod again: the hash is of its rules as written — what a
+// controller before podrules hashed.
+func TestPodSpecHashIgnoresNarrowing(t *testing.T) {
+	dp := ruledDevPod()
+	pod, err := render.Pod(dp, renderCfg())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if reflect.DeepEqual(pod.Spec.Affinity.PodAffinity, dp.Spec.Pod.Spec.Affinity.PodAffinity) {
+		t.Fatal("render did not narrow: the test would show nothing")
+	}
+	before := pod.DeepCopy() // as a controller before podrules made it
+	before.Spec.Affinity.PodAffinity = dp.Spec.Pod.Spec.Affinity.PodAffinity.DeepCopy()
+	before.Spec.TopologySpreadConstraints = slices.Clone(dp.Spec.Pod.Spec.TopologySpreadConstraints)
+	if driftHash(dp, pod) != podSpecHash(before) {
+		t.Fatal("the narrowed Pod hashes otherwise than the one made before: running Pods would be made again")
+	}
+	edited := ruledDevPod()
+	edited.Spec.Pod.Spec.Affinity.PodAffinity.RequiredDuringSchedulingIgnoredDuringExecution[0].TopologyKey = "topology.kubernetes.io/zone"
+	again, _ := render.Pod(edited, renderCfg())
+	if driftHash(edited, again) == driftHash(dp, pod) {
+		t.Fatal("an edit of its rules must still count as drift")
+	}
+}
+
+// On an unchanged hash the Pod is applied with the spec the live one
+// has — a running Pod's spec cannot change. A Pod an older controller made
+// (no run directory, an older supervisor, its rules as written, other
+// pull secrets) is left as it is: no apply refused for it, no remake.
+func TestKeepLiveSpec(t *testing.T) {
+	dp := ruledDevPod()
+	pod, _ := render.Pod(dp, renderCfg())
+	live := pod.DeepCopy() // as an older controller made it
+	live.Spec.Volumes = slices.DeleteFunc(live.Spec.Volumes, func(v corev1.Volume) bool { return v.Name == render.VolumeSupervisorRun })
+	for i := range live.Spec.Containers {
+		c := &live.Spec.Containers[i]
+		c.VolumeMounts = slices.DeleteFunc(c.VolumeMounts, func(m corev1.VolumeMount) bool { return m.Name == render.VolumeSupervisorRun })
+	}
+	live.Spec.InitContainers[0].Image = "sv:v0"
+	live.Spec.Affinity.PodAffinity = dp.Spec.Pod.Spec.Affinity.PodAffinity.DeepCopy()
+	live.Spec.TopologySpreadConstraints = nil
+	live.Spec.ImagePullSecrets = []corev1.LocalObjectReference{{Name: "old"}}
+	live.Spec.NodeName = "n1" // and what was set on it since
+	keepLiveSpec(pod, live)
+	if !reflect.DeepEqual(pod.Spec, live.Spec) {
+		t.Fatalf("applied spec differs from the live one:\n%+v\n%+v", pod.Spec, live.Spec)
 	}
 }

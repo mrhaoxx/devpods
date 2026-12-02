@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 
@@ -187,5 +188,30 @@ func TestClusterEnvInJobs(t *testing.T) {
 	id = submit(t, p, "cj-alice", 1, 1, map[string]any{"clusterEnv": "none"})
 	if _, has := envValue(rank0(id), "MODELS"); has {
 		t.Errorf("declined, the rank has MODELS")
+	}
+}
+
+// A role that declines the cluster's environment is judged as its ranks
+// will be made: its $(NAME) mounts stay as written (not absolute), so the
+// job is refused — not taken for ranks that could never start.
+func TestClusterEnvRoleDeclinedJudgedAsWritten(t *testing.T) {
+	p, _ := queueRig(t, "cr", "cr-alice")
+	p.s.ClusterEnv = []corev1.EnvVar{{Name: "MODEL_DIR", Value: "/mnt/models"}}
+	setRules(t, devpodv1alpha1.AccessRule{Match: "user = cr-alice", Effect: devpodv1alpha1.AccessEffect{Allow: true, HostPaths: []devpodv1alpha1.HostPathGrant{{Path: "/mnt/models"}}}})
+	role := func(name, meta, extraSpec string) string {
+		return "apiVersion: devpod.io/v1alpha1\nkind: DevPod\nmetadata:\n  name: " + name + "\n" + meta + "spec:\n  owner: ${OWNER}\n" + extraSpec +
+			"  pod:\n    spec:\n      volumes:\n      - name: m\n        hostPath: {path: \"$(MODEL_DIR)\"}\n      containers:\n        - name: dev\n          image: my/x:1\n" +
+			"          command: [\"sleep\", \"1\"]\n          volumeMounts:\n          - {name: m, mountPath: /models, readOnly: true}\n          resources:\n            limits: {cpu: \"2\"}\n"
+	}
+	master := "  annotations:\n    devpod.io/master: \"true\"\n"
+	// both take the cluster's environment: taken
+	waitFor(t, func() bool { // the rules reach the cache a moment later
+		v := submitRoles(t, p, p.as("cr-alice"), map[string]any{"yaml": role("a", master, "") + "---\n" + role("b", "", "")}, 0)
+		return v.status == http.StatusCreated
+	})
+	// the second declines it: refused, saying the path is not one
+	v := submitRoles(t, p, p.as("cr-alice"), map[string]any{"yaml": role("a", master, "") + "---\n" + role("b", "", "  clusterEnv: none\n")}, 0)
+	if v.status != http.StatusForbidden || !strings.Contains(v.Message, "$(MODEL_DIR)") {
+		t.Fatalf("a role declining the cluster's environment, mounting $(MODEL_DIR): %d %s %s", v.status, v.Code, v.Message)
 	}
 }

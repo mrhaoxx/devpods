@@ -26,6 +26,9 @@ WEBUI=(--set webui.enabled=true --set webui.passwordAuth=true --set webui.sessio
 
 # (a) defaults: audit is off and nothing audit-related renders.
 render defaults "${WEBUI[@]}"
+# a console of one cluster reads it whole for the scheduler's simulation, read only
+docHas defaults ClusterRole devpod-webui '- {apiGroups: [""], resources: ["pods", "nodes", "namespaces", "persistentvolumeclaims", "persistentvolumes"], verbs: ["get", "list", "watch"]}'
+docHas defaults ClusterRole devpod-webui '- {apiGroups: ["storage.k8s.io"], resources: ["storageclasses", "csinodes", "csidrivers"], verbs: ["get", "list", "watch"]}'
 lacks defaults "devpod-audit-"
 lacks defaults "--audit-"
 lacks defaults "devpod-live-key"
@@ -401,6 +404,10 @@ HUBAGENT=(--set webui.clusters.enabled=true --set telemetry.enabled=true --set a
 render hubown "${WEBUI[@]}" "${AUDIT[@]}" "${HUBAGENT[@]}"
 docHas hubown Deployment devpod-controller "- --ingest-url=http://devpod-agent-ingest.devpod-system.svc:8081/ingest/v1/batch"
 docHas hubown Deployment devpod-agent "- --telemetry-listen=:8081"
+# the scheduler's simulation reads every Pod, Node, and what the volume
+# plugins and namespaceSelector read — through the agent, read only
+docHas hubown ClusterRole devpod-agent '- {apiGroups: [""], resources: ["namespaces", "persistentvolumeclaims", "persistentvolumes"], verbs: ["get", "list", "watch"]}'
+docHas hubown ClusterRole devpod-agent '- {apiGroups: ["storage.k8s.io"], resources: ["storageclasses", "csinodes", "csidrivers"], verbs: ["get", "list", "watch"]}'
 render hubdirect "${WEBUI[@]}" "${AUDIT[@]}" "${HUBAGENT[@]}" --set agent.telemetryOverLink=false
 docHas hubdirect Deployment devpod-controller "- --ingest-url=http://devpod-webui-ingest.devpod-system.svc:8081/ingest/v1/batch"
 lacks hubdirect "--telemetry-listen"

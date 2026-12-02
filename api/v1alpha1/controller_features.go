@@ -22,4 +22,7 @@ const (
 	ControllerSharedHomesKey = "sharedHomes"
 	// FeatureJobs: the controller runs queue jobs' ranks.
 	FeatureJobs = "jobs"
+	// FeaturePodRules: the controller narrows a DevPod's rules about other
+	// Pods to its owner's and resolves their match label keys (podrules).
+	FeaturePodRules = "podrules"
 )

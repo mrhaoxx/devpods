@@ -225,6 +225,25 @@ func TestTokenRulesBindAdmin(t *testing.T) {
 
 // A job submitted with a token is the token's: its ranks go only where
 // the rules let them, now and when the queue places them later.
+// A token that may use machines only without the shared home submits a
+// job of roles whose every role declines it: taken (the job is judged with
+// its first role's home, as each role is with its own).
+func TestTokenRulesNoHomeJobOfRoles(t *testing.T) {
+	k := newTokRig(t, "tn", "tn-alice")
+	queueOn(k.s)
+	tok, _ := k.mint("tn-alice", []string{"jobs:read", "jobs:write"}, allowOn("", devpodv1alpha1.AccessEffect{NoHome: true}))
+	noHome := func(doc string) string { return strings.Replace(doc, "spec:\n", "spec:\n  home: none\n", 1) }
+	y := noHome(jobRole("ps", "  annotations:\n    devpod.io/master: \"true\"\n", "my/ps:1", `["sleep", "1"]`, psRole)) + "---\n" +
+		noHome(jobRole("worker", "", "my/train:2", `["sleep", "1"]`, psRole))
+	b, _ := json.Marshal(map[string]any{"yaml": y})
+	k.want(http.StatusCreated, "", "POST", "/api/jobs", tok, string(b))
+	// one that would mount the home is still refused, saying so
+	b, _ = json.Marshal(map[string]any{"yaml": strings.Replace(y, "  home: none\n", "", 1)})
+	if out := k.want(http.StatusForbidden, "HOME_DENIED", "POST", "/api/jobs", tok, string(b)); !strings.Contains(out["message"].(string), "spec.home") {
+		t.Fatalf("refused saying %v", out["message"])
+	}
+}
+
 func TestTokenRulesJobs(t *testing.T) {
 	k := newTokRig(t, "tj", "tj-alice")
 	queueOn(k.s)

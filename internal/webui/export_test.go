@@ -7,21 +7,19 @@ package webui
 import (
 	"context"
 	"io"
-
-	"github.com/mrhaoxx/devpod/internal/audit/store"
-
 	"net/http"
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
-
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 
 	devpodv1alpha1 "github.com/mrhaoxx/devpod/api/v1alpha1"
 	"github.com/mrhaoxx/devpod/internal/access"
 	"github.com/mrhaoxx/devpod/internal/agent"
+	"github.com/mrhaoxx/devpod/internal/audit/store"
 	"github.com/mrhaoxx/devpod/internal/render"
+	"github.com/mrhaoxx/devpod/internal/schedsim"
 	"github.com/mrhaoxx/devpod/internal/webui/ws"
 )
 
@@ -307,3 +305,15 @@ func RouteScopeForTest(route string) string {
 func (w *Webshell) RunForTest(ctx context.Context, user, devpod, line string, stdin io.Reader, out, errw io.Writer) (int, error) {
 	return w.run(ctx, user, devpod, "", nil, line, stdin, out, errw)
 }
+
+// SimOfForTest: the scheduler's simulation of cluster ("" the console's own).
+func (s *Server) SimOfForTest(ctx context.Context, cluster string) (*schedsim.Sim, bool) {
+	return s.simOf(ctx, cluster)
+}
+
+// SetSimTTLForTest: how long a cluster's simulation answers (negative: made at each question).
+func (s *Server) SetSimTTLForTest(d time.Duration) { s.simTTLOverride = d }
+
+// SchedNodeFixForTest: how the simulation sees envtest's nodes (no kubelet
+// makes them Ready, nor says how many Pods they take).
+func (s *Server) SchedNodeFixForTest(fix func(*corev1.Node) *corev1.Node) { s.schedNodeFix = fix }

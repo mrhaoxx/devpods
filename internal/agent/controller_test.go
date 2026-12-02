@@ -37,6 +37,14 @@ func TestControllerCaps(t *testing.T) {
 			t.Errorf("%s: %v %q", name, caps, homes)
 		}
 	}
+	// a controller that narrows users' rules about other Pods says so;
+	// the agent passes it on, asked of the chart or not
+	if caps, _ := ControllerCaps([]string{"snapshots"}, cm("v0.9.80", "jobs,podrules", "")); !slices.Contains(caps, "podrules") || slices.Contains(caps, "jobs") {
+		t.Errorf("podrules: %v", caps)
+	}
+	if caps, _ := ControllerCaps(chart, cm("v0.9.48", "jobs", "")); slices.Contains(caps, "podrules") {
+		t.Errorf("a controller that does not narrow them: %v", caps)
+	}
 	// not asked of the chart: not given
 	if caps, _ := ControllerCaps([]string{"snapshots"}, cm("v0.9.48", "jobs", "")); slices.Contains(caps, "jobs") {
 		t.Errorf("not enabled: %v", caps)

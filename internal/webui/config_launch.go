@@ -12,7 +12,9 @@ import (
 	"strconv"
 	"strings"
 
+	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/labels"
 	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/yaml"
@@ -70,6 +72,9 @@ type LaunchPlan struct {
 	// Group names the launch's DevPods together; empty for one alone.
 	Group   string
 	devpods []*devpodv1alpha1.DevPod // by item; nil where the item failed
+	// order: the items' order of making (nil: as listed) — one whose rules
+	// need another's Pods after it
+	order []int
 }
 
 // OK: every instance passed the check.
@@ -392,7 +397,15 @@ func (s *Server) checkValues(r *http.Request, sess Session, c *devpodv1alpha1.De
 func (s *Server) runLaunch(r *http.Request, sess Session, plan *LaunchPlan) ([]LaunchItem, int) {
 	items := make([]LaunchItem, len(plan.Items))
 	status := http.StatusOK
-	for i, it := range plan.Items {
+	order := plan.order
+	if order == nil {
+		order = make([]int, len(plan.Items))
+		for i := range order {
+			order[i] = i
+		}
+	}
+	for _, i := range order {
+		it := plan.Items[i]
 		it.YAML = ""
 		if err := s.k(r).Client.Create(r.Context(), plan.devpods[i]); err != nil {
 			if apierrors.IsAlreadyExists(err) {
@@ -486,4 +499,29 @@ func (s *Server) launch(w http.ResponseWriter, r *http.Request, sess Session, c 
 	items, status := s.runLaunch(r, sess, plan)
 	out["items"] = items
 	s.writeJSON(w, status, out)
+}
+
+// launchOrder: the order to place and make the DevPods of texts in — one
+// whose required pod affinity names another's Pods after it, the rest as
+// written. A text that does not read as a DevPod keeps its place.
+func (s *Server) launchOrder(sess Session, texts []string) []int {
+	pods := make([]*corev1.Pod, len(texts))
+	order := make([]int, len(texts))
+	for i, text := range texts {
+		order[i] = i
+		if dp, e := s.buildDevPod(sess, CreateRequest{YAML: text}); e == nil && dp.Spec.Pod != nil {
+			pods[i] = schedPodOf(dp)
+		}
+	}
+	return afterNamed(order, func(i int) *corev1.PodSpec {
+		if pods[i] == nil {
+			return nil
+		}
+		return &pods[i].Spec
+	}, func(i int) []labels.Set {
+		if pods[i] == nil {
+			return nil
+		}
+		return []labels.Set{pods[i].Labels}
+	})
 }

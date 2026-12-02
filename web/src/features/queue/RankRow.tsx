@@ -9,8 +9,9 @@ import { useLiveEnabled, useLiveRow } from "../../data/live/hooks";
 import { devpodsStream } from "../../data/live/streams";
 import { keyOf } from "../../data/cluster";
 import { Sparkline } from "../../design/Sparkline";
+import { fmtBytes } from "../../lib/format";
 
-const GIB = 2 ** 30;
+const MiB = 2 ** 20; // the stream says cards' memory in MiB (GPULive)
 const mean = (xs: number[]) => (xs.length ? xs.reduce((a, b) => a + b, 0) / xs.length : 0);
 const sum = (xs: number[]) => xs.reduce((a, b) => a + b, 0);
 
@@ -32,7 +33,7 @@ export function RankLive({ cluster, devpod }: { cluster?: string; devpod: string
       </span>
       <span className="inline-flex items-center gap-1.5">
         <Sparkline values={mems} max={total || undefined} width={72} height={16} className="text-[var(--chart-1)]" />
-        <span className="mono tabular-nums">{`显存 ${Math.round(used / GIB)} / ${Math.round(total / GIB)} GiB`}</span>
+        <span className="mono tabular-nums">{`显存 ${fmtBytes(used * MiB)}/${fmtBytes(total * MiB)}`}</span>
       </span>
     </span>
   );

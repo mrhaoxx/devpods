@@ -15,7 +15,7 @@ import (
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
-	"k8s.io/client-go/tools/record"
+	"k8s.io/client-go/tools/events"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
@@ -41,7 +41,7 @@ const reservationFinalizer = "devpod.io/reservation"
 // phase already written are left alone.
 type ReservationReconciler struct {
 	client.Client
-	Recorder record.EventRecorder // optional
+	Recorder events.EventRecorder // optional
 
 	Namespace     string // where DevPods live
 	Now           func() time.Time
@@ -62,7 +62,7 @@ func (r *ReservationReconciler) now() time.Time {
 
 func (r *ReservationReconciler) event(dp *devpodv1alpha1.DevPod, reason, msg string) {
 	if r.Recorder != nil {
-		r.Recorder.Event(dp, corev1.EventTypeNormal, reason, msg)
+		r.Recorder.Eventf(dp, nil, corev1.EventTypeNormal, reason, "Reservation", "%s", msg)
 	}
 }
 
@@ -362,7 +362,7 @@ func (r *ReservationReconciler) finish(ctx context.Context, res *devpodv1alpha1.
 // SetupWithManager registers the controller with mgr.
 func (r *ReservationReconciler) SetupWithManager(mgr ctrl.Manager) error {
 	if r.Recorder == nil {
-		r.Recorder = mgr.GetEventRecorderFor("devpod-reservations")
+		r.Recorder = mgr.GetEventRecorder("devpod-reservations")
 	}
 	return ctrl.NewControllerManagedBy(mgr).For(&devpodv1alpha1.Reservation{}).Complete(r)
 }

@@ -15,6 +15,7 @@ import (
 
 	devpodv1alpha1 "github.com/mrhaoxx/devpod/api/v1alpha1"
 	"github.com/mrhaoxx/devpod/internal/clusterenv"
+	"github.com/mrhaoxx/devpod/internal/podrules"
 )
 
 // ErrWorkloadKindMissing is returned when DevPod.spec has neither pod
@@ -95,6 +96,9 @@ func Pod(dp *devpodv1alpha1.DevPod, cfg *devpodv1alpha1.GatewayConfig) (*corev1.
 		pod.Labels[JobLabel] = dp.Spec.Job.Name
 		pod.Labels[RankLabel] = strconv.Itoa(int(dp.Spec.Job.Rank))
 	}
+	// its rules about other Pods: keys resolved from its labels, and named
+	// only of its owner's Pods unless the console marked them an admin's
+	podrules.Narrow(&pod.Spec, pod.Labels, dp.Spec.Owner, dp.Annotations[podrules.AsWrittenAnnotation] == "true")
 	pod.Annotations = mergeStringsCopy(pod.Annotations, dp.Spec.Pod.Metadata.Annotations)
 	return pod, nil
 }

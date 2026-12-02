@@ -198,9 +198,13 @@ webui:
   clusters:
     enabled: false
   replicas: 2
+  # Each replica keeps every cluster's Pods (slimmed) for the scheduler's
+  # judgement: measured at shanhu's size (356 machines, 20 Pods each) and
+  # eight clusters of 20, ~80 MiB, ~160 MiB during a round, which takes
+  # ~0.9 s of one core.
   resources:
-    requests: {cpu: 100m, memory: 128Mi}
-    limits:   {cpu: 500m, memory: 512Mi}
+    requests: {cpu: 100m, memory: 256Mi}
+    limits:   {cpu: "1", memory: 1Gi}
   service:
     type: ClusterIP
     port: 80

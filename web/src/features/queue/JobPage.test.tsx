@@ -3,6 +3,48 @@ import { act, fireEvent, screen, waitFor, within } from "@testing-library/react"
 import { Route, Routes } from "react-router-dom";
 import { JobPage } from "./JobPage";
 import { renderWithProviders, stubFetch, stubMe } from "../../test/render";
+import { forgetAll } from "./logFeed";
+
+// the output's terminal: what is written to it (xterm itself is not for jsdom)
+const xt = vi.hoisted(() => {
+  const all: { written: string; disposed: boolean }[] = [];
+  class Term {
+    written = "";
+    disposed = false;
+    buffer = { active: { viewportY: 0, baseY: 0 } };
+    options = {};
+    constructor() {
+      all.push(this);
+    }
+    loadAddon() {}
+    open() {}
+    dispose() {
+      this.disposed = true;
+    }
+    write(s: string, cb?: () => void) {
+      this.written += s;
+      cb?.();
+    }
+    reset() {
+      this.written = "";
+    }
+    scrollToBottom() {}
+    scrollToLine() {}
+    resize() {}
+    onScroll() {
+      return { dispose() {} };
+    }
+    onWriteParsed() {
+      return { dispose() {} };
+    }
+  }
+  return { all, Term };
+});
+vi.mock("@xterm/xterm", () => ({ Terminal: xt.Term }));
+vi.mock("@xterm/addon-fit", () => ({ FitAddon: class { fit() {} proposeDimensions() { return { cols: 100, rows: 30 }; } } }));
+vi.mock("@xterm/addon-search", () => ({ SearchAddon: class { onDidChangeResults() { return { dispose() {} }; } findNext() {} findPrevious() {} clearDecorations() {} } }));
+// what the terminal shows, its colour codes aside
+const shown = () => (xt.all.filter((t) => !t.disposed).at(-1)?.written ?? "").replace(/\x1b\[[0-9;]*m/g, "");
 
 const me = () => stubMe({ user: "u", features: { ...stubMe().features, queue: true } });
 const ended = {
@@ -24,7 +66,10 @@ const page = (route = "/queue/st/abc12") =>
   );
 
 describe("JobPage", () => {
-  afterEach(() => vi.unstubAllGlobals());
+  afterEach(() => {
+    forgetAll();
+    vi.unstubAllGlobals();
+  });
 
   it("shows the job, its ranks and how each ended, and an ended rank's kept output", async () => {
     const calls = stubFetch({
@@ -49,11 +94,11 @@ describe("JobPage", () => {
     expect(each()).toEqual(["0g1已完成退出码 0", "1g2失败退出码 3"]);
     // all ranks together at first, each line saying its rank; the output has most of the page
     const out = within(screen.getByRole("region", { name: "输出" }));
-    await out.findByText(/output of rank 1/);
-    expect(Array.from(out.getByRole("log").querySelectorAll("[data-line]")).map((r) => r.textContent)).toEqual(["0│ output of rank 0", "1│ output of rank 1"]);
+    await waitFor(() => expect(shown()).toBe("0│ output of rank 0\n1│ output of rank 1\n"));
+    expect(out.getByRole("log", { name: "输出" })).toBeTruthy();
     // one rank: from the choice above the output
     fireEvent.click(out.getByRole("radio", { name: "1" }));
-    await waitFor(() => expect(Array.from(out.getByRole("log").querySelectorAll("[data-line]")).map((r) => r.textContent)).toEqual(["output of rank 1"]));
+    await waitFor(() => expect(shown()).toBe("output of rank 1\n"));
     expect(calls.some((c) => c.url.pathname === "/api/jobs/abc12/logs" && c.url.searchParams.get("rank") === "1" && c.url.searchParams.has("tail") && !c.url.searchParams.has("follow"))).toBe(true);
     expect(screen.getByRole("link", { name: "下载" }).getAttribute("href")).toBe("/api/jobs/abc12/logs?rank=1");
     // the squares are to look at: they pick nothing, and the lines stay
@@ -109,12 +154,12 @@ describe("JobPage", () => {
       "/api/jobs/abc12/logs": (u: URL) => new Response(`attempt ${u.searchParams.get("attempt") ?? "last"}\n`, { status: 200, headers: { "Content-Type": "text/plain" } }),
     });
     page();
-    expect((await screen.findAllByText(/attempt last/)).length).toBe(2); // both ranks'
+    await waitFor(() => expect(shown()).toBe("0│ attempt last\n1│ attempt last\n")); // both ranks'
     // started again: what came before its last start is not all waiting
     expect(screen.getByRole("group", { name: "时间线" }).textContent).toContain("此前 1:00:00");
     fireEvent.click(screen.getByRole("radio", { name: "0" }));
     fireEvent.change(screen.getByLabelText("看第几次"), { target: { value: "1" } });
-    expect(await screen.findByText(/attempt 1/)).toBeTruthy();
+    await waitFor(() => expect(shown()).toBe("attempt 1\n"));
     expect(calls.some((c) => c.url.pathname === "/api/jobs/abc12/logs" && c.url.searchParams.get("attempt") === "1")).toBe(true);
     expect(screen.getByRole("link", { name: "下载" }).getAttribute("href")).toBe("/api/jobs/abc12/logs?rank=0&attempt=1");
   });

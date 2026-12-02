@@ -120,6 +120,11 @@ func TestJobOfRoles(t *testing.T) {
 	if w1.Labels["devpod.io/job-role"] != "worker" || w1.Spec.Job == nil || w1.Spec.Job.Rank != 2 {
 		t.Fatalf("worker-1: %v %+v", w1.Labels, w1.Spec.Job)
 	}
+	// its Pod says its role and its number in it: rules about other Pods
+	// may name one replica (or pair by it, matchLabelKeys)
+	if l := w1.Spec.Pod.Metadata.Labels; l["devpod.io/job-role"] != "worker" || l["devpod.io/role-index"] != "1" {
+		t.Fatalf("worker-1's Pod labels: %v", l)
+	}
 	// the job's ranks say their roles
 	j := jobNow(t, v.ID)
 	if len(j.Status.Ranks) != 3 || j.Status.Ranks[2].Role != "worker" || j.Status.Ranks[2].RoleIndex != 1 || j.Status.Ranks[0].Role != "ps" {

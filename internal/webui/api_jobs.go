@@ -83,7 +83,8 @@ type JobRequest struct {
 	// the master role's).
 	RoleCommands map[string]string `json:"roleCommands"`
 
-	// a job of roles' common part: the template it is judged with
+	// a job of roles' common part: the template it is judged with (and
+	// home, its home)
 	tmpl  *devpodv1alpha1.PodWorkloadSpec
 	shell string
 }
@@ -246,11 +247,7 @@ func (s *Server) takesJobs(ctx context.Context, cluster string) bool {
 // shared ("" not). A console of several clusters hears it from their
 // agents; a console of one reads its controller's word itself.
 func (s *Server) controllerSays(ctx context.Context, cluster string) (jobs bool, sharedHomes string) {
-	if s.Clusters != nil {
-		in, ok := s.Clusters.Info(cluster)
-		return ok && slices.Contains(in.Capabilities, agent.CapJobs), in.SharedHomes
-	}
-	caps, homes := agent.ControllerCaps([]string{agent.CapJobs}, s.localControllerWord(ctx))
+	caps, homes := s.controllerCaps(ctx, cluster)
 	return slices.Contains(caps, agent.CapJobs), homes
 }
 
@@ -421,18 +418,17 @@ func applyPrivileges(spec *corev1.PodSpec, p *JobPrivileges) {
 // jobMachines: the reservable machines of ctx's cluster (the queue's)
 // the access rules let owner run a rank with needs on; and how many of
 // them the rules let owner use at all.
-func (s *Server) jobMachines(ctx context.Context, owner string, needs access.Needs) ([]corev1.Node, int, error) {
+// why: what refused the first of those usable that the ranks may not run on.
+func (s *Server) jobMachines(ctx context.Context, owner string, needs access.Needs) (ok []corev1.Node, usable int, why *access.Refusal, err error) {
 	var nodes corev1.NodeList
 	if err := s.kc(ctx).Client.List(ctx, &nodes); err != nil {
-		return nil, 0, err
+		return nil, 0, nil, err
 	}
 	cluster := s.resCluster(ctx)
 	oa, err := s.ownerAccess(ctx, owner) // read once for every machine
 	if err != nil {
-		return nil, 0, err
+		return nil, 0, nil, err
 	}
-	var ok []corev1.Node
-	usable := 0
 	for i := range nodes.Items {
 		n := &nodes.Items[i]
 		if n.Labels[devpodv1alpha1.ReservableNodeLabel] != "true" {
@@ -443,11 +439,15 @@ func (s *Server) jobMachines(ctx context.Context, owner string, needs access.Nee
 			continue // not theirs to use (denied, or to see only)
 		}
 		usable++
-		if admin || d.Admits(needs) == nil {
+		if admin {
 			ok = append(ok, *n)
+		} else if r := d.Admits(needs); r == nil {
+			ok = append(ok, *n)
+		} else if why == nil {
+			why = r
 		}
 	}
-	return ok, usable, nil
+	return ok, usable, why, nil
 }
 
 // newJobID: a free job id — five letters and digits, a letter first.
@@ -483,6 +483,9 @@ func (s *Server) handleSubmitJob(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	job, apiErr := s.buildJob(ctx, sess, req)
+	if apiErr == nil {
+		apiErr = s.controllerTooOldErr(ctx, jobClustersOf(job, s.partitionClusters(ctx)), jobSpecs(job)...)
+	}
 	if apiErr != nil {
 		s.writeServerErr(w, apiErr)
 		return
@@ -623,7 +626,7 @@ func (s *Server) buildJob(ctx context.Context, sess Session, req JobRequest) (*d
 	var tmpl devpodv1alpha1.PodWorkloadSpec
 	var shell, home, clusterEnv string
 	if req.tmpl != nil {
-		tmpl, shell = *req.tmpl.DeepCopy(), req.shell
+		tmpl, shell, home = *req.tmpl.DeepCopy(), req.shell, req.home // its home too: a judge of where it may run needs it
 	} else {
 		var apiErr *serverErr
 		if tmpl, shell, home, clusterEnv, apiErr = s.resolveTemplate(ctx, sess, req.From); apiErr != nil {
@@ -1587,13 +1590,16 @@ func vendorOf(kind corev1.ResourceName) string {
 // ranks — and each rank's cores there (as asked, or the least share of
 // the cards).
 func (s *Server) fitIn(ctx context.Context, owner string, tmpl *devpodv1alpha1.PodWorkloadSpec, req JobRequest, nodes, tasks, per int32, model string, total *fitTotal) (int64, *serverErr) {
-	machines, usable, err := s.jobMachines(ctx, owner, needsOfRank(tmpl, req.home, s.jobClusterVars(ctx, req.ClusterEnv)))
+	machines, usable, why, err := s.jobMachines(ctx, owner, needsOfRank(tmpl, req.home, s.jobClusterVars(ctx, req.ClusterEnv)))
 	if err != nil {
 		return 0, &serverErr{http.StatusServiceUnavailable, "CLUSTER_UNAVAILABLE", err.Error(), nil}
 	}
 	switch {
 	case usable == 0:
 		return 0, &serverErr{http.StatusForbidden, "ACL_DENIED", "the access rules let you use none of this cluster's reservable machines (the queue's)", nil}
+	case len(machines) == 0 && why != nil:
+		// what refused them, as it says it: privileges, the shared home, a host path
+		return 0, &serverErr{http.StatusForbidden, why.Code, "the access rules let none of this cluster's reservable machines run these ranks: " + why.Message, nil}
 	case len(machines) == 0:
 		return 0, &serverErr{http.StatusForbidden, "PRIVILEGE_DENIED", "the access rules let none of this cluster's reservable machines run these ranks (their privileges)", nil}
 	}

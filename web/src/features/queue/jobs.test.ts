@@ -30,6 +30,9 @@ describe("jobs", () => {
     expect(stateText(job({ gpus: 0, reason: "capacity", detail: { needCPU: "64", freeCPU: "16" } }), now)).toBe("○ 等待 · 空闲核不够（要 64，剩 16）");
     expect(stateText(job({ reason: "behind", detail: { head: "xyz34" } }), now)).toBe("○ 等待 · 排在 xyz34 后");
     expect(stateText(job({ reason: "quota" }), now)).toBe("○ 等待 · 超出配额");
+    expect(stateText(job({ reason: "rules", detail: { scheduler: "0/2 nodes are available: 2 Insufficient memory" } }), now)).toBe(
+      "○ 等待 · 调度规则不满足（0/2 nodes are available: 2 Insufficient memory）",
+    );
     expect(stateText(job({ reason: "preempting" }), now)).toBe("○ 等待 · 正在让出资源");
     expect(stateText(job({ reason: "preempted" }), now)).toBe("○ 等待 · 被抢占，重新排队");
     expect(stateText(job({ reason: "reserved" }), now)).toBe("○ 等待 · 刚有预约占了位置，重新排队");

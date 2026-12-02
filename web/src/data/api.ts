@@ -800,7 +800,7 @@ export type Job = {
   title?: string;
   owner: string;
   phase: JobPhase;
-  /** why it waits (capacity, behind, quota, preempting, preempted, gang-timeout) or how it ended */
+  /** why it waits (capacity, behind, quota, preempting, rules, preempted, gang-timeout) or how it ended */
   reason?: string;
   detail?: Record<string, string>;
   /** its place among the waiting, from 1 */

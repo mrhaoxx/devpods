@@ -798,7 +798,7 @@ func (r *DevPodReconciler) applyPodWithDriftRecreate(ctx context.Context, dp *de
 	if err := controllerutil.SetControllerReference(dp, pod, r.Scheme); err != nil {
 		return fmt.Errorf("set ownerref: %w", err)
 	}
-	hash := podSpecHash(pod)
+	hash := driftHash(dp, pod)
 	if pod.Annotations == nil {
 		pod.Annotations = map[string]string{}
 	}
@@ -833,14 +833,7 @@ func (r *DevPodReconciler) applyPodWithDriftRecreate(ctx context.Context, dp *de
 			}
 			return nil
 		}
-		if r.Reservations {
-			// affinity is immutable: keep the exclusion the Pod was created
-			// with, whatever is reserved now
-			pod.Spec.Affinity = live.Spec.Affinity.DeepCopy()
-		}
-		// imagePullSecrets are immutable too: the Pod keeps the ones it
-		// was created with, whatever credentials its owner has now
-		pod.Spec.ImagePullSecrets = live.Spec.ImagePullSecrets
+		keepLiveSpec(pod, &live)
 	case apierrors.IsNotFound(err):
 		if dp.Spec.Job != nil {
 			had, ended, err := r.rankHadPod(ctx, dp)
@@ -883,6 +876,38 @@ func (r *DevPodReconciler) applyPodWithDriftRecreate(ctx context.Context, dp *de
 		return fmt.Errorf("get live pod: %w", err)
 	}
 	return r.serverSideApply(ctx, pod)
+}
+
+// driftHash: podSpecHash of pod (dp's, rendered) with its rules about
+// other Pods as dp wrote them — the narrowing to its owner's Pods
+// (podrules) is the controller's doing, and a controller that came to do
+// it is no reason to make a running Pod again (nor is narrowing a Pod
+// already placed any change: IgnoredDuringExecution).
+func driftHash(dp *devpodv1alpha1.DevPod, pod *corev1.Pod) string {
+	if dp.Spec.Pod == nil {
+		return podSpecHash(pod)
+	}
+	written := &dp.Spec.Pod.Spec
+	p := &corev1.Pod{Spec: *pod.Spec.DeepCopy()}
+	p.Spec.TopologySpreadConstraints = written.TopologySpreadConstraints
+	if a := p.Spec.Affinity; a != nil {
+		a.PodAffinity, a.PodAntiAffinity = nil, nil
+		if w := written.Affinity; w != nil {
+			a.PodAffinity, a.PodAntiAffinity = w.PodAffinity, w.PodAntiAffinity
+		}
+	}
+	return podSpecHash(p)
+}
+
+// keepLiveSpec: on an unchanged hash the Pod is applied with the spec the
+// live one has — a running Pod's spec cannot change, and what render now
+// adds that the hash leaves out (the run directory, a newer supervisor,
+// narrowed rules, reservations' exclusions, its owner's pull secrets)
+// reaches it the next time it is made. Only its metadata is brought up to
+// date. (Applying the rendered spec to a Pod an older controller made was
+// refused on every reconcile, and what came after the Pod never ran.)
+func keepLiveSpec(pod, live *corev1.Pod) {
+	pod.Spec = *live.Spec.DeepCopy()
 }
 
 // podSpecHash returns a hex SHA256 over the rendered Pod's spec.
@@ -963,7 +988,11 @@ func (r *DevPodReconciler) serverSideApply(ctx context.Context, obj client.Objec
 	// Apply must not include resourceVersion (it implies optimistic
 	// concurrency, but Apply does its own conflict resolution).
 	obj.SetResourceVersion("")
-	return r.Patch(ctx, obj, client.Apply, client.FieldOwner(fieldOwner), client.ForceOwnership)
+	patch, err := applyPatch(obj)
+	if err != nil {
+		return err
+	}
+	return r.Patch(ctx, obj, patch, client.FieldOwner(fieldOwner), client.ForceOwnership)
 }
 
 // handleFailedPod implements CrashLoopBackOff-style retry for Failed pods.

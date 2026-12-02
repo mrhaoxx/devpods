@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -25,15 +26,54 @@ import (
 	"github.com/mrhaoxx/devpod/internal/webui"
 )
 
+// kubeletLike: a node of envtest as a kubelet and the node lifecycle
+// controller would have it — labelled with its hostname, Ready, not
+// tainted not-ready, taking Pods.
+func kubeletLike(n *corev1.Node) *corev1.Node {
+	n = n.DeepCopy()
+	if n.Labels == nil {
+		n.Labels = map[string]string{}
+	}
+	if _, ok := n.Labels["kubernetes.io/hostname"]; !ok {
+		n.Labels["kubernetes.io/hostname"] = n.Name // as the kubelet labels it
+	}
+	n.Spec.Taints = slices.DeleteFunc(n.Spec.Taints, func(t corev1.Taint) bool {
+		return t.Key == corev1.TaintNodeNotReady || t.Key == corev1.TaintNodeUnreachable
+	})
+	if !slices.ContainsFunc(n.Status.Conditions, func(c corev1.NodeCondition) bool { return c.Type == corev1.NodeReady }) {
+		n.Status.Conditions = append(n.Status.Conditions, corev1.NodeCondition{Type: corev1.NodeReady, Status: corev1.ConditionTrue})
+	}
+	for _, rl := range []*corev1.ResourceList{&n.Status.Allocatable, &n.Status.Capacity} {
+		if *rl == nil {
+			*rl = corev1.ResourceList{}
+		}
+		if _, ok := (*rl)[corev1.ResourcePods]; !ok {
+			(*rl)[corev1.ResourcePods] = resource.MustParse("110")
+		}
+		if _, ok := (*rl)[corev1.ResourceMemory]; !ok {
+			(*rl)[corev1.ResourceMemory] = resource.MustParse("1Ti")
+		}
+	}
+	return n
+}
+
 func newServer(t *testing.T) (*webui.Server, *webui.SessionManager) {
 	t.Helper()
 	sm := webui.NewSessionManager([]byte("0123456789abcdef0123456789abcdef"), time.Hour)
+	s, _ := newServerWith(sm)
+	s.SchedNodeFixForTest(kubeletLike)
+	return s, sm
+}
+
+func newServerWith(sm *webui.SessionManager) (*webui.Server, *webui.SessionManager) {
 	return &webui.Server{
-		Client:   k8sClient,
-		Reader:   k8sManager.GetAPIReader(),
-		Cache:    k8sManager.GetCache(),
-		NS:       "devpods",
-		Sessions: sm,
+		Client: k8sClient,
+		Reader: k8sManager.GetAPIReader(),
+		Cache:  k8sManager.GetCache(),
+		// the cluster as the scheduler's simulation reads it
+		LocalConfig: k8sManager.GetConfig(),
+		NS:          "devpods",
+		Sessions:    sm,
 		DefaultQuota: devpodv1alpha1.UserQuota{
 			MaxDevPods: ptr.To(int32(5)),
 			Compute: corev1.ResourceList{

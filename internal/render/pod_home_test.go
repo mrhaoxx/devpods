@@ -5,13 +5,16 @@
 package render_test
 
 import (
+	"reflect"
 	"testing"
 
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/resource"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 	devpodv1alpha1 "github.com/mrhaoxx/devpod/api/v1alpha1"
 	"github.com/mrhaoxx/devpod/internal/clusterenv"
+	"github.com/mrhaoxx/devpod/internal/podrules"
 	"github.com/mrhaoxx/devpod/internal/render"
 )
 
@@ -119,5 +122,42 @@ func TestMountsTakeTheClustersVariables(t *testing.T) {
 	}
 	if spec.Volumes[len(spec.Volumes)-1].HostPath.Path != "$(MODEL_DIR)" {
 		t.Error("the DevPod's own spec was changed")
+	}
+}
+
+// A rank's rules about other Pods name only its owner's Pods, and its
+// matchLabelKeys are resolved from the Pod's own labels; an admin's (the
+// console's mark) are left as written.
+func TestRankPodRulesNarrowed(t *testing.T) {
+	dp := minimalDevPod()
+	dp.Spec.Owner = "bob"
+	dp.Spec.Job = &devpodv1alpha1.DevPodJob{Name: "abc12", Rank: 1}
+	dp.Spec.Pod.Spec.Containers[0].Command = []string{"sleep", "1"}
+	term := corev1.PodAffinityTerm{LabelSelector: &metav1.LabelSelector{MatchLabels: map[string]string{"devpod.io/job-role": "prefill"}},
+		TopologyKey: "kubernetes.io/hostname", MatchLabelKeys: []string{"devpod.io/job"}}
+	dp.Spec.Pod.Spec.Affinity = &corev1.Affinity{PodAffinity: &corev1.PodAffinity{RequiredDuringSchedulingIgnoredDuringExecution: []corev1.PodAffinityTerm{term}}}
+	sel := func(d *devpodv1alpha1.DevPod) []metav1.LabelSelectorRequirement {
+		t.Helper()
+		pod, err := render.Pod(d, cfg())
+		if err != nil {
+			t.Fatal(err)
+		}
+		return pod.Spec.Affinity.PodAffinity.RequiredDuringSchedulingIgnoredDuringExecution[0].LabelSelector.MatchExpressions
+	}
+	got := sel(dp)
+	want := []metav1.LabelSelectorRequirement{
+		{Key: "devpod.io/job", Operator: metav1.LabelSelectorOpIn, Values: []string{"abc12"}},
+		{Key: "devpod.io/owner", Operator: metav1.LabelSelectorOpIn, Values: []string{"bob"}},
+	}
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("rank's term %+v, want %+v", got, want)
+	}
+	if dp.Spec.Pod.Spec.Affinity.PodAffinity.RequiredDuringSchedulingIgnoredDuringExecution[0].LabelSelector.MatchExpressions != nil {
+		t.Error("the DevPod's own spec was changed")
+	}
+	admin := dp.DeepCopy()
+	admin.Annotations = map[string]string{podrules.AsWrittenAnnotation: "true"}
+	if got := sel(admin); len(got) != 1 || got[0].Key != "devpod.io/job" {
+		t.Errorf("an admin's term %+v — want only the job's key resolved", got)
 	}
 }

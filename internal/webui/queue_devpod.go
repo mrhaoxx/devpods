@@ -23,6 +23,7 @@ import (
 
 	"github.com/mrhaoxx/devpod/internal/access"
 	"github.com/mrhaoxx/devpod/internal/clusterenv"
+	"github.com/mrhaoxx/devpod/internal/podrules"
 
 	devpodv1alpha1 "github.com/mrhaoxx/devpod/api/v1alpha1"
 	"github.com/mrhaoxx/devpod/internal/render"
@@ -331,7 +332,8 @@ func (s *Server) watchQueued(ctx context.Context, leads func() bool) {
 // and put in line (true).
 // With the queue off, an unpinned one is pinned now where it fits
 // (placeNow; false), or refused.
-func (s *Server) admitStart(ctx context.Context, dp *devpodv1alpha1.DevPod, prio int32) (bool, *serverErr) {
+// beside: DevPods accepted with dp and not made yet (a launch of several).
+func (s *Server) admitStart(ctx context.Context, dp *devpodv1alpha1.DevPod, prio int32, beside ...*devpodv1alpha1.DevPod) (bool, *serverErr) {
 	ctx = boundCtx(ctx, dp)
 	// its cluster's environment first: what it mounts may be written with
 	// the cluster's variables, and is judged by what they come to
@@ -343,9 +345,12 @@ func (s *Server) admitStart(ctx context.Context, dp *devpodv1alpha1.DevPod, prio
 		unpinAuto(dp) // the queue's pin of a former run: placed anew
 	}
 	delete(dp.Annotations, devpodv1alpha1.ExpectClearAnnotation) // a former run's
+	if e := s.controllerTooOldErr(ctx, []string{s.resCluster(ctx)}, &dp.Spec.Pod.Spec); e != nil {
+		return false, e
+	}
 	if s.Queue == nil {
-		if pinnedNode(dp) != "" {
-			return false, nil
+		if node := pinnedNode(dp); node != "" {
+			return false, s.pinnedRulesErr(ctx, dp, node, beside)
 		}
 		known, ever := s.machinesFor(ctx, dp)
 		if _, told := s.homeNodeOf(ctx, s.kc(ctx), dp); !known || !told {
@@ -354,7 +359,7 @@ func (s *Server) admitStart(ctx context.Context, dp *devpodv1alpha1.DevPod, prio
 		if !ever {
 			return false, s.neverFits(ctx, dp)
 		}
-		return false, s.placeNow(ctx, dp)
+		return false, s.placeNow(ctx, dp, beside...)
 	}
 	owner := dp.Spec.Owner
 	if prio < 0 {
@@ -384,6 +389,9 @@ func (s *Server) admitStart(ctx context.Context, dp *devpodv1alpha1.DevPod, prio
 		}
 		needs := needsOf(dp)
 		if e := j.refusal(&n, &needs, true); e != nil {
+			return false, e
+		}
+		if e := s.pinnedRulesErr(ctx, dp, node, beside); e != nil {
 			return false, e
 		}
 		// an operator's pin: started at once, not through the line and not
@@ -463,7 +471,7 @@ func unpinAuto(dp *devpodv1alpha1.DevPod) {
 // placeNow pins dp, unpinned, where the queue's planner would start it
 // now (the queue off: no line) — beside the reservations and what runs —
 // or refuses it, saying when there may be room.
-func (s *Server) placeNow(ctx context.Context, dp *devpodv1alpha1.DevPod) *serverErr {
+func (s *Server) placeNow(ctx context.Context, dp *devpodv1alpha1.DevPod, beside ...*devpodv1alpha1.DevPod) *serverErr {
 	kc := s.kc(ctx)
 	now := time.Now()
 	if s.Reservations != nil {
@@ -473,6 +481,9 @@ func (s *Server) placeNow(ctx context.Context, dp *devpodv1alpha1.DevPod) *serve
 	v, _, err := s.queueViewFor(ctx, kc, nil, []qEntry{e}, now)
 	if err != nil {
 		return &serverErr{http.StatusServiceUnavailable, "CLUSTER_UNAVAILABLE", err.Error(), nil}
+	}
+	if r, ok := v.Rules.(*rulesJudge); ok {
+		r.beside(beside)
 	}
 	plan := planQueue(v)
 	for _, st := range plan.Starts {
@@ -486,6 +497,11 @@ func (s *Server) placeNow(ctx context.Context, dp *devpodv1alpha1.DevPod) *serve
 	}
 	if _, ever := s.machinesFor(ctx, dp); !ever {
 		return s.neverFits(ctx, dp)
+	}
+	if w, ok := plan.Waits[e.Key]; ok && w.Reason == waitRules {
+		return &serverErr{http.StatusConflict, "SCHEDULING_RULES",
+			fmt.Sprintf("the scheduler would take this DevPod of %s's on no machine with room now: %s", dp.Spec.Owner, w.Detail["scheduler"]),
+			map[string]any{"scheduler": w.Detail["scheduler"]}}
 	}
 	detail := map[string]any{}
 	msg := fmt.Sprintf("no machine in this cluster has room for this DevPod of %s's now", dp.Spec.Owner)
@@ -684,7 +700,7 @@ var consoleMarks = []string{
 	devpodv1alpha1.QueuedAtAnnotation, devpodv1alpha1.QueuePriorityAnnotation, devpodv1alpha1.QueueStateAnnotation,
 	devpodv1alpha1.AutoPinAnnotation, devpodv1alpha1.QueueAvoidAnnotation, devpodv1alpha1.ExpectClearAnnotation,
 	devpodv1alpha1.HibernatedByAnnotation, devpodv1alpha1.ClearAtAnnotation, devpodv1alpha1.ClearForAnnotation,
-	access.AnnAllowed, devpodv1alpha1.BoundTokenAnnotation, devpodv1alpha1.ClusterEnvAnnotation, clusterenv.VarsAnnotation,
+	access.AnnAllowed, devpodv1alpha1.BoundTokenAnnotation, devpodv1alpha1.ClusterEnvAnnotation, clusterenv.VarsAnnotation, podrules.AsWrittenAnnotation,
 }
 
 // dropConsoleMarks takes off a new DevPod what only the console writes

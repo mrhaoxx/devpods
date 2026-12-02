@@ -147,6 +147,11 @@ func (s *Server) replaceDevPodSpec(r *http.Request, sess Session, dp *devpodv1al
 			}
 		}
 	}
+	if dp.Spec.Pod != nil && !equality.Semantic.DeepEqual(before.Spec.Pod, dp.Spec.Pod) {
+		if apiErr := s.schedWritingErr(&dp.Spec.Pod.Spec, sess.Admin); apiErr != nil {
+			return PatchResponse{}, apiErr
+		}
+	}
 	if apiErr := normalizeNodeName(dp); apiErr != nil {
 		return PatchResponse{}, apiErr
 	}

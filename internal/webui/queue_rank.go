@@ -13,6 +13,7 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/klog/v2"
 
 	devpodv1alpha1 "github.com/mrhaoxx/devpod/api/v1alpha1"
 	"github.com/mrhaoxx/devpod/internal/clusterenv"
@@ -76,9 +77,12 @@ func rankShaped(d *devpodv1alpha1.DevPod) bool {
 }
 
 const (
-	// on a rank of a job of roles: its role, and its number in it
+	// on a rank of a job of roles: its role, and its number in it (and on
+	// its Pod, roleIndexLabel: rules about other Pods name one replica, or
+	// pair by it)
 	jobRoleLabel           = "devpod.io/job-role"
 	jobRoleIndexAnnotation = "devpod.io/job-role-index"
+	roleIndexLabel         = "devpod.io/role-index"
 )
 
 // rankNameOf: the name of job's rank — <owner>-<job>-<rank>, or, of a job
@@ -304,6 +308,11 @@ func rankDevPodAt(job *devpodv1alpha1.Job, rank int32, node, ns, master string, 
 	annotations := map[string]string{attemptAnnotation: itoa(job.Status.Attempts + 1)}
 	if role != nil {
 		labels[jobRoleLabel], annotations[jobRoleIndexAnnotation] = role.Name, itoa(roleIndex)
+		// its Pod says its role too: rules about other Pods name it so
+		if pod.Metadata.Labels == nil {
+			pod.Metadata.Labels = map[string]string{}
+		}
+		pod.Metadata.Labels[jobRoleLabel], pod.Metadata.Labels[roleIndexLabel] = role.Name, itoa(roleIndex)
 	}
 	if b := boundOf(job); b != "" {
 		annotations[devpodv1alpha1.BoundTokenAnnotation] = b // its job's token binds it too
@@ -532,7 +541,7 @@ func taintsTolerated(spec *corev1.PodSpec, cards bool, n *corev1.Node) bool {
 		if (!saysReady && (t.Key == corev1.TaintNodeNotReady || t.Key == corev1.TaintNodeUnreachable)) || (cards && t.Key == string(kind)) {
 			continue
 		}
-		if !slices.ContainsFunc(spec.Tolerations, func(tol corev1.Toleration) bool { return tol.ToleratesTaint(t) }) {
+		if !slices.ContainsFunc(spec.Tolerations, func(tol corev1.Toleration) bool { return tol.ToleratesTaint(klog.Background(), t, true) }) {
 			return false
 		}
 	}

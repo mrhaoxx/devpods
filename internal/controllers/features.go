@@ -22,7 +22,7 @@ import (
 func AnnounceFeatures(ctx context.Context, c client.Client, ns, version, sharedHomes string) error {
 	data := map[string]string{
 		devpodv1alpha1.ControllerVersionKey:  version,
-		devpodv1alpha1.ControllerFeaturesKey: devpodv1alpha1.FeatureJobs,
+		devpodv1alpha1.ControllerFeaturesKey: devpodv1alpha1.FeatureJobs + "," + devpodv1alpha1.FeaturePodRules,
 	}
 	if sharedHomes != "" {
 		data[devpodv1alpha1.ControllerSharedHomesKey] = sharedHomes
@@ -33,5 +33,9 @@ func AnnounceFeatures(ctx context.Context, c client.Client, ns, version, sharedH
 		Data:       data,
 	}
 	// applied: what it no longer says (shared homes gone) goes with it
-	return c.Patch(ctx, cm, client.Apply, client.FieldOwner("devpod-controller"), client.ForceOwnership)
+	patch, err := applyPatch(cm)
+	if err != nil {
+		return err
+	}
+	return c.Patch(ctx, cm, patch, client.FieldOwner("devpod-controller"), client.ForceOwnership)
 }

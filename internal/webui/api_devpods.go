@@ -26,6 +26,7 @@ import (
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/client-go/rest"
 	"sigs.k8s.io/controller-runtime/pkg/cache"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/yaml"
@@ -47,9 +48,19 @@ type Server struct {
 	// events: the record of what was done, on its way to the audit store
 	// (events.go); eventRetry how often what it did not take is tried
 	// again (0: 10 s)
-	events     eventWriter
-	tokenReads tokenReads
-	eventRetry time.Duration
+	events eventWriter
+	// the scheduler's simulation of each cluster, made at most every simTTL
+	simMu          sync.Mutex
+	sims           map[string]simCached
+	simTTLOverride time.Duration // tests: another age
+	// schedNodeFix (tests): a node as a kubelet would have it (envtest's
+	// have none: never Ready, no pods allocatable)
+	schedNodeFix func(*corev1.Node) *corev1.Node
+	// LocalConfig reaches the console's own cluster (a console of one
+	// cluster): the scheduler's view of it reads every Pod through it.
+	LocalConfig *rest.Config
+	tokenReads  tokenReads
+	eventRetry  time.Duration
 	// homeUnread: the clusters whose home volumes could not be read, said
 	// once each
 	homeUnread sync.Map
@@ -601,6 +612,7 @@ func (s *Server) prepareDevPod(r *http.Request, sess Session, req CreateRequest,
 		return nil, apiErr
 	}
 	dropConsoleMarks(dp)
+	s.markRulesAsWritten(r.Context(), dp)
 	if sess.Bound != "" {
 		// made with a token with rules: it stays inside them
 		if dp.Annotations == nil {
@@ -645,7 +657,7 @@ func (s *Server) prepareDevPod(r *http.Request, sess Session, req CreateRequest,
 	// where it may run (the access rules): made running, it starts as any
 	// start does — through the queue's line
 	if dp.Spec.Running {
-		queued, apiErr := s.admitStart(r.Context(), dp, 0)
+		queued, apiErr := s.admitStart(r.Context(), dp, 0, pending...)
 		if apiErr != nil {
 			return nil, apiErr
 		}
@@ -671,6 +683,11 @@ func (s *Server) checkWriting(sess Session, dp *devpodv1alpha1.DevPod) *serverEr
 	}
 	if apiErr := koreErr(sess, dp); apiErr != nil {
 		return apiErr
+	}
+	if dp.Spec.Pod != nil {
+		if apiErr := s.schedWritingErr(&dp.Spec.Pod.Spec, sess.Admin); apiErr != nil {
+			return apiErr
+		}
 	}
 	if sess.Admin {
 		return nil

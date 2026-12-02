@@ -6,8 +6,10 @@ package webui_test
 
 import (
 	"context"
+	"encoding/json"
 	"io"
 	"net/http"
+	"net/http/httptest"
 	"slices"
 	"strings"
 	"sync/atomic"
@@ -497,5 +499,53 @@ func TestJobWaitPartitionClusters(t *testing.T) {
 	setRules(t, devpodv1alpha1.AccessRule{Cluster: "b", Subject: &devpodv1alpha1.AccessSubject{Kind: "some", Users: []string{"pw-carol"}}})
 	if got := groups("pw-carol"); !slices.Equal(got, []string{"a"}) {
 		t.Fatalf("carol, not shown b: %v", got)
+	}
+}
+
+// A token whose rules keep it to one cluster is told of that cluster only
+// (whoami): not of its owner's others, though they have DevPods there —
+// its owner, signed in, sees them all.
+func TestTokenRulesMeOnlyItsClusters(t *testing.T) {
+	w := setupWorldWith(t, func(c string) agent.Info { return agent.Info{Cluster: c, Capabilities: []string{agent.CapJobs}} })
+	ctx := context.Background()
+	u := &devpodv1alpha1.User{ObjectMeta: metav1.ObjectMeta{Name: "wm-alice"}}
+	if err := w.a.Create(ctx, u); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = w.a.Delete(context.Background(), u) })
+	dp := &devpodv1alpha1.DevPod{ObjectMeta: metav1.ObjectMeta{Name: "wm-alice-dev", Namespace: "devpods"}, Spec: devpodv1alpha1.DevPodSpec{Owner: "wm-alice",
+		Pod: &devpodv1alpha1.PodWorkloadSpec{Spec: corev1.PodSpec{Containers: []corev1.Container{{Name: "dev", Image: "x"}}}}}}
+	if err := w.b.Create(ctx, dp); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = w.b.Delete(context.Background(), dp) })
+	body := `{"name":"ci","scopes":["jobs:read"],"rules":[{"match":"cluster = a","effect":{"allow":true}}]}`
+	var tok string
+	w.until("minted", func() bool {
+		code, out, _ := w.call("wm-alice", "POST", "/api/me/tokens", body)
+		if code == http.StatusCreated {
+			tok, _ = out["token"].(string)
+		}
+		return tok != ""
+	})
+	clustersOf := func(auth func(*http.Request)) []string {
+		req := httptest.NewRequest("GET", "/api/me", nil)
+		auth(req)
+		rec := httptest.NewRecorder()
+		w.h.ServeHTTP(rec, req)
+		var me struct{ Clusters map[string]any }
+		_ = json.Unmarshal(rec.Body.Bytes(), &me)
+		var out []string
+		for c := range me.Clusters {
+			out = append(out, c)
+		}
+		slices.Sort(out)
+		return out
+	}
+	w.until("the owner sees their DevPod's cluster", func() bool {
+		return slices.Equal(clustersOf(func(r *http.Request) { r.AddCookie(forge(w.sm, "wm-alice", false)) }), []string{"a", "b"})
+	})
+	if got := clustersOf(func(r *http.Request) { r.Header.Set("Authorization", "Bearer "+tok) }); !slices.Equal(got, []string{"a"}) {
+		t.Fatalf("the token is told of clusters %v — want only a", got)
 	}
 }

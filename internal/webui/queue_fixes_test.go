@@ -189,7 +189,7 @@ func TestQueueQuotaCountsSameRound(t *testing.T) {
 		ja, jb = jb, ja
 	}
 	if ja.Status.Phase != devpodv1alpha1.JobStarting || jb.Status.Phase != devpodv1alpha1.JobQueued || jb.Status.Reason != "quota" {
-		t.Fatalf("one %s, the other %s %s", ja.Status.Phase, jb.Status.Phase, jb.Status.Reason)
+		t.Fatalf("one %s, the other %s %s %v", ja.Status.Phase, jb.Status.Phase, jb.Status.Reason, jb.Status.Detail)
 	}
 }
 

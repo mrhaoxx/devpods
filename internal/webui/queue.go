@@ -138,6 +138,7 @@ const (
 	waitQuota      = "quota"      // room, but over its owner's quota
 	waitPreempting = "preempting" // jobs are being stopped for it
 	waitNever      = "never"      // no machine it may have could ever take it
+	waitRules      = "rules"      // room, but the scheduler's rules (of other Pods) take it nowhere now
 	waitHeld       = "held"       // held by its owner or an admin
 )
 

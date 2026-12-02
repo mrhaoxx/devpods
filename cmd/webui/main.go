@@ -235,6 +235,7 @@ func main() {
 		DPDir:        dpDir,
 		Client:       mgr.GetClient(),
 		Reader:       mgr.GetAPIReader(),
+		LocalConfig:  restCfg,
 		Cache:        mgr.GetCache(),
 		NS:           devpodNamespace,
 		Sessions:     sm,

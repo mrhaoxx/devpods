@@ -40,7 +40,7 @@ func TestAnnounceFeatures(t *testing.T) {
 		t.Fatal(err)
 	}
 	becomes("data", func(d map[string]string) bool {
-		return d["version"] == "v1.2.3" && d["features"] == "jobs" && d["sharedHomes"] == "/home"
+		return d["version"] == "v1.2.3" && d["features"] == "jobs,podrules" && d["sharedHomes"] == "/home"
 	})
 	if err := controllers.AnnounceFeatures(env.Ctx, env.Client, "devpods", "v1.2.4", ""); err != nil {
 		t.Fatal(err)

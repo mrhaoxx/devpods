@@ -95,6 +95,19 @@ func TestSnapshotJob_Shape(t *testing.T) {
 	}
 }
 
+// The push leaves from the machine's own network: a registry only the
+// machines reach is reached, nothing of the Pod network is in the way (on
+// containerd devpod-snapshot pushes itself; on Docker the daemon does) —
+// and cluster names still resolve.
+func TestSnapshotJob_HostNetwork(t *testing.T) {
+	for _, rt := range []string{render.RuntimeContainerd, render.RuntimeDocker} {
+		ps := render.SnapshotJob(testSnap(), render.SnapshotTarget{Runtime: rt, ContainerID: "abc123", NodeName: "n1", Image: "img"}).Spec.Template.Spec
+		if !ps.HostNetwork || ps.DNSPolicy != corev1.DNSClusterFirstWithHostNet {
+			t.Errorf("%s: host network %v, DNS policy %q", rt, ps.HostNetwork, ps.DNSPolicy)
+		}
+	}
+}
+
 func TestSnapshotJob_Containerd(t *testing.T) {
 	job := render.SnapshotJob(testSnap(), render.SnapshotTarget{Runtime: render.RuntimeContainerd, ContainerID: "abc123", NodeName: "n1", Image: "img"})
 	ps := job.Spec.Template.Spec

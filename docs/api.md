@@ -140,6 +140,10 @@ The image holds the container's own filesystem, not its persistent volume
 (usually the home directory). Credentials sent in `pushAuth` are used for that
 one push and are never returned by the API.
 
+The save runs on the DevPod's machine, on that machine's own network (the
+host network): the push reaches a registry the machines reach, whatever the
+Pod network can.
+
 ```sh
 ID=$(curl -s -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' \
   -d '{"name":"env","tag":"v1"}' $DEVPOD/api/devpods/alice-train/snapshots | jq -r .id)
@@ -290,6 +294,78 @@ need not know where it lands.
   Declining needs the cluster's controller to know the field: an older
   one, rewriting the DevPod, drops `spec.clusterEnv` and the variables are
   given after all (as it mounts the home in spite of `spec.home: none`).
+
+## Scheduling rules
+
+Where a DevPod or a job's rank may go is the cluster's own scheduler's
+judgement. The console runs the kube-scheduler's plugins (of Kubernetes
+1.36) over a copy of each cluster — its machines and every Pod on them,
+with what the queue has planned placed and what will have ended taken
+away — and places nothing where the scheduler would not take it. So a
+Pod's own rules are honoured as Kubernetes honours them: node affinity
+and selectors, taints and tolerations, host ports, resources (memory
+too), pod affinity and anti-affinity, required and preferred, and
+topology spread constraints. Of the machines a rule allows, a preferred
+rule's score is the first thing the queue weighs. A job's rank is judged
+without its cores: those are the queue's to count, and a rank started
+asks Kubernetes for what the other Pods there leave it.
+
+- **A user's rules see only their own Pods.** Every DevPod and rank is
+  in one namespace; each term of a user's pod affinity, anti-affinity and
+  topology spread is narrowed to their own Pods (`devpod.io/owner`) when
+  the Pod is made. The YAML as written is unchanged. An admin's rules
+  stay as written.
+- **"Beside this job's prefill"** is written `matchLabelKeys:
+  [devpod.io/job]` with `labelSelector: {matchLabels: {devpod.io/job-role:
+  prefill}}`: a rank carries `devpod.io/job`, `devpod.io/rank` and, in a
+  job of roles, `devpod.io/job-role` and `devpod.io/role-index` (its
+  number in its role, from 0); a DevPod `devpod.io/devpod` (its name);
+  every Pod the labels of its own `spec.pod.metadata`. "Each store beside
+  the prefill of its own number" is `matchLabelKeys: [devpod.io/job,
+  devpod.io/role-index]`; "beside prefill 1" names it,
+  `{devpod.io/job-role: prefill, devpod.io/role-index: "1"}`. `matchLabelKeys` and
+  `mismatchLabelKeys` are resolved when the Pod is made, so they work on
+  clusters older than 1.31 too.
+- **Namespaces**: a term may name only the DevPods' namespace; one with
+  other `namespaces` or a `namespaceSelector` is refused at submit,
+  `400 NAMESPACE_RULES` (admins excepted).
+- **What cannot be judged** is refused, `400 UNJUDGEABLE`: claims of
+  dynamic resources (`resourceClaims`) and a `schedulerName` other than
+  the default.
+- **A cluster's version**: a Pod is judged as that cluster will see it —
+  a field its API server does not keep is dropped first, and the plugins
+  behave as that version's defaults say.
+- **A cluster's controller** must narrow the rules: a DevPod or job with
+  rules about other Pods for a cluster whose controller (and agent) is
+  older is refused, `409 CONTROLLER_TOO_OLD`; a job of a partition starts
+  only in its clusters that narrow them.
+- **A DevPod pinned by hand** that its rules keep off that machine (a host
+  port taken, anti-affinity, a spread) is refused when it starts, `409
+  SCHEDULING_RULES`, with the scheduler's words in `detail.scheduler`.
+  Room alone is waited for, as before. With the queue off, a DevPod the
+  scheduler takes on no machine now for its rules is refused the same way.
+- **Waiting**: what only rules about other Pods keep off every machine now
+  — affinity to Pods not there yet, anti-affinity to Pods that are — waits
+  with the reason `rules` and the scheduler's words (`detail.scheduler`,
+  "0/5 nodes are available: 2 node(s) didn't match pod affinity rules,
+  …"; a job of roles names the role, "store: 0/5 …"). It holds no machine
+  and no one behind it, is promised no time, is not the head of the line
+  and stops nobody, and is judged again each round. Nobody is stopped for
+  a job that the room so made would not let in.
+- **Several together**: the roles of a job, and the DevPods of a config of
+  several documents, are placed in an order where one whose required pod
+  affinity names another's Pods comes after it; the rest as written.
+- **The agent's reading rights**: to see what the scheduler sees, the
+  agent's role (and a console of one cluster's) reads Pods, Nodes,
+  Namespaces, PersistentVolumeClaims and PersistentVolumes, and
+  StorageClasses, CSINodes and CSIDrivers. An agent not yet given those
+  blinds only the plugins that need them: a Pod those have nothing to say
+  of (no claims, no namespaceSelector) is judged by the rest; one they
+  would judge waits, saying that cluster's agent must be updated first. A
+  console (or agent) whose role cannot yet read Pods and Nodes of every
+  namespace places in that cluster as before, without the scheduler's
+  judgement, and says so in its log (`sched_view_unreadable`) until it
+  can.
 
 ## Access rules: read-only
 

@@ -131,6 +131,26 @@ func (e qEntry) ranks() int32 {
 	return e.Tasks
 }
 
+// rankList: the job's ranks e places — one role's (a part), all of them,
+// or a DevPod's one.
+func (e qEntry) rankList() []int32 {
+	if e.Job != nil && e.Role != nil {
+		var out []int32
+		for r := int32(0); r < e.Job.Spec.Ranks(); r++ {
+			if ro, _ := e.Job.Spec.RoleOf(r); ro != nil && ro.Name == e.Role.Name {
+				out = append(out, r)
+			}
+		}
+		return out
+	}
+	n := max(e.ranks(), 1)
+	out := make([]int32, n)
+	for i := range out {
+		out[i] = int32(i)
+	}
+	return out
+}
+
 // perMachine: the ranks of e one machine takes — fixed, exactly so many;
 // packed, at most (0: as many as fit).
 func (e qEntry) perMachine() int64 {
@@ -196,7 +216,7 @@ func (v queueView) chooseParts(e qEntry, runs []qRun, at time.Time, exclude []st
 			return nil
 		}
 		got[i] = ms
-		placed = append(placed, qRun{Key: e.Key, Machines: ms, Ask: p.Ask, Until: at.Add(v.window(e)), Started: at})
+		placed = append(placed, qRun{Key: e.Key, Job: e.Job, Machines: ms, Ask: p.Ask, Until: at.Add(v.window(e)), Started: at, Ranks: e.partEntry(p).rankList()})
 	}
 	var out []string
 	for _, ms := range got {
@@ -205,7 +225,8 @@ func (v queueView) chooseParts(e qEntry, runs []qRun, at time.Time, exclude []st
 	return out
 }
 
-// partOrder: the order e's parts are placed in — the one asking most cards
+// partOrder: the order e's parts are placed in — a role whose required
+// rules name another role's Pods after it, then the one asking most cards
 // first, then most cores — as indexes of e.Parts.
 func (e qEntry) partOrder() []int {
 	order := make([]int, len(e.Parts))
@@ -219,7 +240,7 @@ func (e qEntry) partOrder() []int {
 		}
 		return pa.CPU > pb.CPU
 	})
-	return order
+	return afterWhatTheyName(e, order)
 }
 
 // partEntry: part p of e as an entry of its own — its role, its ranks of its
@@ -243,6 +264,9 @@ type qRun struct {
 	Preemptible bool
 	Priority    int32
 	Started     time.Time
+	// Ranks: the job's rank each of Machines is (nil: 0, 1, …) — one role
+	// of a job of roles placed before the rest
+	Ranks []int32
 }
 
 // queueView: what the planner plans from.
@@ -263,6 +287,9 @@ type queueView struct {
 	// Room: the cores Kubernetes has left on each machine now (its
 	// allocatable less every pod's requests), for a rank's request.
 	Room map[string]int64
+	// Rules: the cluster's scheduler, which must take a rank where the
+	// plan puts it (nil: not asked — the planner's own tests)
+	Rules schedRules
 }
 
 type qStart struct {
@@ -434,6 +461,11 @@ func planQueue(v queueView) queuePlan {
 			if j.Limit <= 0 && j.ranks() == 1 && len(cands) == 1 {
 				cands, at := pv.soonCleared(j, runs)
 				cands = slices.DeleteFunc(cands, func(m string) bool { return slices.Contains(exclude, m) })
+				if pv.Rules != nil && len(cands) > 0 {
+					// it has room there now: the scheduler must take it now
+					vd := pv.Rules.judge(j, j.rankList()[0], cands, runs, v.Now)
+					cands = slices.DeleteFunc(cands, func(m string) bool { return !vd[m].Fits })
+				}
 				if len(cands) > 0 && (!quota || quotaAt(cands[:1])) {
 					clears = at
 					return cands[:1]
@@ -449,10 +481,24 @@ func planQueue(v queueView) queuePlan {
 				fits, quota = true, false
 			}
 		}
+		if !fits && v.Rules != nil && roomWithoutRules(cands, j, runs, v.Now, held) {
+			// room, but the scheduler's rules (of other Pods) take it nowhere
+			// now: it waits, holding nobody up, and is judged again each round
+			wait(j, qWait{Reason: waitRules, Detail: pv.rulesDetail(j, runs)})
+			continue
+		}
 		if !fits && !slices.ContainsFunc(cands, func(cv queueView) bool { return cv.everPossible(j) }) {
 			// no machine it may have could ever take it (too big, its
 			// machine gone or cordoned): it waits, holding nobody up
 			wait(j, qWait{Reason: waitNever})
+			continue
+		}
+		if !fits && v.Rules != nil && rulesKeepOut(cands, j, v.Now) {
+			// with no job running there would be room, and still the
+			// scheduler would not take it: its rules, not room, keep it out
+			// — it is not the head (it would stop others, or hold machines,
+			// for nothing), and waits holding nobody up
+			wait(j, qWait{Reason: waitRules, Detail: pv.rulesDetail(j, nil)})
 			continue
 		}
 		if head != nil {
@@ -505,7 +551,7 @@ func planQueue(v queueView) queuePlan {
 		victims, on := []qRun(nil), []string(nil)
 		if !j.NoVictims {
 			for _, cv := range cands { // the fewest stopped, among the views it may take
-				if vs, o := cv.victimsFor(j, runs); len(vs) > 0 && (victims == nil || len(vs) < len(victims)) {
+				if vs, o := cv.victimsFor(j, runs); len(vs) > 0 && (victims == nil || len(vs) < len(victims)) && cv.helps(j, runs, vs, held) {
 					victims, on = vs, o
 				}
 			}
@@ -545,6 +591,9 @@ func (v queueView) choose(e qEntry, runs []qRun, at time.Time, exclude []string)
 	if len(e.Parts) > 0 {
 		return v.chooseParts(e, runs, at, exclude)
 	}
+	if v.Rules != nil && v.Rules.ruled(e) {
+		return v.chooseOneByOne(e, runs, at, exclude) // its ranks' rules see one another
+	}
 	type cand struct {
 		name string
 		n    int64 // ranks it takes
@@ -566,8 +615,25 @@ func (v queueView) choose(e qEntry, runs []qRun, at time.Time, exclude []string)
 		}
 		cs = append(cs, cand{m.Name, n, f})
 	}
+	// the cluster's scheduler takes it there too (a rank's, as the first)
+	var score map[string]int64
+	if v.Rules != nil && len(cs) > 0 {
+		names := make([]string, len(cs))
+		for i, c := range cs {
+			names[i] = c.name
+		}
+		verdict := v.Rules.judge(e, e.rankList()[0], names, runs, at)
+		score = map[string]int64{}
+		cs = slices.DeleteFunc(cs, func(c cand) bool { return !verdict[c.name].Fits })
+		for n, vd := range verdict {
+			score[n] = vd.Score
+		}
+	}
 	snuggest := func(cs []cand, k int64) {
 		sort.Slice(cs, func(a, b int) bool {
+			if score[cs[a].name] != score[cs[b].name] {
+				return score[cs[a].name] > score[cs[b].name] // what its rules prefer
+			}
 			la, lb := cs[a].free.sub(e.Ask.times(k)), cs[b].free.sub(e.Ask.times(k))
 			if la.GPU != lb.GPU {
 				return la.GPU < lb.GPU
@@ -1023,12 +1089,15 @@ func (v queueView) everPossible(e qEntry) bool {
 			m.Interactive, m.Rs, m.OthersCPU = amount{}, nil, 0
 			empty.Machines[i] = m
 		}
+		if v.Rules != nil {
+			empty.Rules = staticRules{v.Rules}
+		}
 		return empty.chooseParts(e, nil, v.Now, nil) != nil
 	}
 	per := e.perMachine()
 	var machines, ranks int64
 	for _, m := range v.Machines {
-		if !v.mayHave(e, m) {
+		if !v.mayHave(e, m) || (v.Rules != nil && !v.Rules.static(e, m.Name)) {
 			continue
 		}
 		n := slots(m.Cap, e.Ask)

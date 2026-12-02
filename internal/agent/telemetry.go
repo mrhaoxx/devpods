@@ -148,6 +148,11 @@ func dpForward(base string, hc *http.Client) http.Handler {
 // (DevPods with spec.job): the console's queue places jobs there.
 const CapJobs = "jobs"
 
+// CapPodRules is the capability of a cluster whose controller narrows a
+// user's rules about other Pods to their own Pods (podrules): the console
+// starts DevPods and ranks with such rules only there.
+const CapPodRules = "podrules"
+
 // CapTelemetryLink is the capability of an agent that takes its cluster's
 // telemetry to the console over its link: the console then opens telemetry
 // streams to it.

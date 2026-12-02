@@ -293,6 +293,7 @@ func (s *Server) remakeRank(ctx context.Context, cc *clusters.ClusterClients, j 
 		}
 	}
 	dp := rankDevPodAt(j, r, node, s.NS, masterAddr(j, rankNameOf(j, lead), s.NS, rankHostNet(j, lead), ipOf(leadNode)), addrs, s.clusterEnvOf(rctx, rcc.Name)...)
+	s.markRulesAsWritten(withBound(rctx, j.Spec.Owner, boundOf(j)), dp)
 	dp.Annotations[attemptAnnotation] = itoa(j.Status.Attempts) // of this start, not a next one
 	if err := rcc.Client.Create(rctx, dp); err != nil {
 		if !apierrors.IsAlreadyExists(err) {
@@ -701,7 +702,8 @@ func (s *Server) queueViewFor(ctx context.Context, cc *clusters.ClusterClients, 
 		existing = append(existing, s.plannedRanks(planned, j.Spec.Owner)...)
 		return s.ranksWithinQuota(s.quotaOf(ctx, cc, j.Spec.Owner), existing, j) == nil
 	}
-	return queueView{Now: now, Machines: machines, Running: running, Queued: queued, Allowed: mayRun, QuotaOK: quotaOK, Horizon: 14 * 24 * time.Hour, Room: room}, byName, nil
+	return queueView{Now: now, Machines: machines, Running: running, Queued: queued, Allowed: mayRun, QuotaOK: quotaOK, Horizon: 14 * 24 * time.Hour, Room: room,
+		Rules: s.rulesFor(ctx, cluster, running, queued, dps.Items)}, byName, nil
 }
 
 // jobsByID: the queue's jobs not ended, by id (none with the queue off).

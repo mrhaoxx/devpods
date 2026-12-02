@@ -238,8 +238,10 @@ func (s *Server) planRolesLaunch(r *http.Request, sess Session, c *devpodv1alpha
 		groupErr = fmt.Sprintf("you already have DevPods of the group %q: delete them first, or launch under another prefix", group)
 	}
 	plan := &LaunchPlan{Items: make([]LaunchItem, n), devpods: make([]*devpodv1alpha1.DevPod, n), Group: group}
+	plan.order = s.launchOrder(sess, set.texts)
 	var pending []*devpodv1alpha1.DevPod
-	for i, rep := range set.replicas {
+	for _, i := range plan.order {
+		rep := set.replicas[i]
 		it := &plan.Items[i]
 		it.Index, it.OK, it.Name, it.Role, it.YAML = i, true, rep.Name, rep.Role, set.texts[i]
 		if valueErr != nil {

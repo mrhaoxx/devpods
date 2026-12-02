@@ -70,6 +70,10 @@ rules:
 - apiGroups: ["devpod.io"]
   resources: ["users"]
   verbs: ["get", "list", "watch", "create", "update", "patch", "delete"]
+# its own cluster as the scheduler sees it, for the scheduler's
+# simulation (where a DevPod or a rank may go): read only
+- {apiGroups: [""], resources: ["pods", "nodes", "namespaces", "persistentvolumeclaims", "persistentvolumes"], verbs: ["get", "list", "watch"]}
+- {apiGroups: ["storage.k8s.io"], resources: ["storageclasses", "csinodes", "csidrivers"], verbs: ["get", "list", "watch"]}
 # Access control: the ordered rules (AccessPolicy "default"), the user
 # groups they name and the management grants (AccessGrant), kept by the
 # console in its own cluster.

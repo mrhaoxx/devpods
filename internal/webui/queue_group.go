@@ -22,6 +22,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	devpodv1alpha1 "github.com/mrhaoxx/devpod/api/v1alpha1"
+	"github.com/mrhaoxx/devpod/internal/podrules"
 	"github.com/mrhaoxx/devpod/internal/webui/clusters"
 )
 
@@ -547,6 +548,13 @@ func (g *groupRound) view(queuedP []*devpodv1alpha1.Job) (queueView, []string) {
 		p := parts[c]
 		return p != nil && p.v.Machines != nil && (p.v.Allowed == nil || p.v.Allowed(e, n))
 	}
+	rules := rulesAcross{parts: map[string]schedRules{}, split: g.splitKey, key: g.keyOf}
+	for _, c := range viewed {
+		if p := parts[c]; p != nil && p.v.Rules != nil {
+			rules.parts[c] = p.v.Rules
+		}
+	}
+	mv.Rules = rules
 	mv.QuotaOK = quotaAcross(func(c string) func(qEntry, []qEntry, []string) bool {
 		if p := parts[c]; p != nil {
 			return p.v.QuotaOK
@@ -556,7 +564,13 @@ func (g *groupRound) view(queuedP []*devpodv1alpha1.Job) (queueView, []string) {
 	members := s.partitionClusters(g.ctx)
 	for _, j := range queuedP {
 		e := jobEntry(j)
-		if e.Clusters = partitionEntryClusters(members[j.Spec.Partition], g.holders(j), viewed, g.takes); len(e.Clusters) == 0 {
+		takes := g.takes
+		if slices.ContainsFunc(jobSpecs(j), podrules.HasInterPodRules) {
+			// its rules see only its owner's Pods where the controller
+			// narrows them: elsewhere they would see everyone's
+			takes = func(c string) bool { return g.takes(c) && g.s.narrowsRules(g.ctx, c) }
+		}
+		if e.Clusters = partitionEntryClusters(members[j.Spec.Partition], g.holders(j), viewed, takes); len(e.Clusters) == 0 {
 			continue // none of its clusters here this round
 		}
 		e.OneCluster = !j.Spec.AllowCrossCluster
@@ -792,6 +806,7 @@ func (s *Server) startJobAt(ctx context.Context, j *devpodv1alpha1.Job, places [
 	}
 	for r, pl := range places {
 		dp := rankDevPodAt(j, int32(r), pl.node, s.NS, master, addrs, s.clusterEnvOf(pl.ctx, pl.cluster)...)
+		s.markRulesAsWritten(withBound(pl.ctx, j.Spec.Owner, boundOf(j)), dp)
 		c := &dp.Spec.Pod.Spec.Containers[0]
 		cores := rankAsk(j, int32(r)).CPU // a job of roles: its role's
 		c.Env = append(c.Env, corev1.EnvVar{Name: "DEVPOD_LOCAL_TASK", Value: strconv.Itoa(local[r])},

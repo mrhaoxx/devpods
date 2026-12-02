@@ -30,6 +30,10 @@ describe("phaseSummary", () => {
     expect(phaseSummary(q({ position: 2, reason: "behind", detail: { head: "abc12" } }), undefined, now)).toBe("排队中 #2 · 排在 abc12 后");
     expect(phaseSummary(q({}), undefined, now)).toBe("排队中");
     expect(phaseSummary(q({ position: 4, reason: "never" }), undefined, now)).toBe("排队中 #4 · 没有机器放得下（看看要的资源，或绑定的机器）");
+    // the scheduler's own words, when its rules take it nowhere now
+    expect(phaseSummary(q({ position: 5, reason: "rules", detail: { scheduler: "0/2 nodes are available: 2 node(s) didn't match pod affinity rules" } }), undefined, now)).toBe(
+      "排队中 #5 · 调度规则不满足（0/2 nodes are available: 2 node(s) didn't match pod affinity rules）",
+    );
   });
   it("in the queue's line with a promise: when it is expected to start", () => {
     const q = { ...dp({ running: false }, { phase: "Stopped" }), metadata: { name: "alice-x", annotations: { "devpod.io/queued-at": "2026-11-10T11:00:00Z", "devpod.io/queue-state": JSON.stringify({ position: 3, reason: "capacity", expected: "2026-11-10T13:30:00Z" }) } } };

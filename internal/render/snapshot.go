@@ -153,6 +153,14 @@ func SnapshotJob(snap *devpodv1alpha1.DevPodSnapshot, t SnapshotTarget) *batchv1
 					RestartPolicy:    corev1.RestartPolicyNever,
 					NodeName:         t.NodeName,
 					ImagePullSecrets: pullSecretRefs(t.PullSecrets),
+					// the push leaves from the machine's own network (on
+					// containerd devpod-snapshot pushes itself): a registry
+					// only the machines reach is reached, nothing of the Pod
+					// network is in its way; cluster names still resolve.
+					// (It holds the runtime's socket already: the node's
+					// network adds nothing to what it may do there.)
+					HostNetwork: true,
+					DNSPolicy:   corev1.DNSClusterFirstWithHostNet,
 					// a cancel (the snapshot is deleted) sends SIGTERM:
 					// devpod-snapshot stops and removes the image it made
 					TerminationGracePeriodSeconds: ptr.To[int64](snapshotGraceSeconds),

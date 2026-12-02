@@ -14,6 +14,7 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/client-go/util/retry"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	devpodv1alpha1 "github.com/mrhaoxx/devpod/api/v1alpha1"
@@ -24,7 +25,7 @@ import (
 func queueOn(s *webui.Server) {
 	s.Queue = &webui.QueueRules{DefaultTimeLimit: 24 * time.Hour, MaxTimeLimit: 72 * time.Hour, GangTimeout: 5 * time.Minute,
 		PreemptGrace: 2 * time.Minute, Tick: 5 * time.Second, KeepEnded: 30 * 24 * time.Hour}
-	controllerSays(devpodv1alpha1.FeatureJobs, "/home")
+	controllerSays(devpodv1alpha1.FeatureJobs+","+devpodv1alpha1.FeaturePodRules, "/home")
 }
 
 // controllerSays: the cluster's controller says it can do features, with
@@ -37,11 +38,15 @@ func controllerSays(features, sharedHomes string) {
 	}
 	cm := &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Name: devpodv1alpha1.ControllerFeaturesConfigMap, Namespace: "devpods"}, Data: data}
 	if err := k8sClient.Create(ctx, cm); apierrors.IsAlreadyExists(err) {
-		var cur corev1.ConfigMap
-		if k8sClient.Get(ctx, client.ObjectKeyFromObject(cm), &cur) == nil {
+		// read from the API server: a cached copy just written loses
+		_ = retry.RetryOnConflict(retry.DefaultRetry, func() error {
+			var cur corev1.ConfigMap
+			if err := k8sManager.GetAPIReader().Get(ctx, client.ObjectKeyFromObject(cm), &cur); err != nil {
+				return err
+			}
 			cur.Data = data
-			_ = k8sClient.Update(ctx, &cur)
-		}
+			return k8sClient.Update(ctx, &cur)
+		})
 	}
 }
 

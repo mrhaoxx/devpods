@@ -32,5 +32,8 @@ func ControllerCaps(chart []string, cm *corev1.ConfigMap) (caps []string, shared
 		}
 		caps = append(caps, c)
 	}
+	if slices.Contains(features, devpodv1alpha1.FeaturePodRules) {
+		caps = append(caps, CapPodRules)
+	}
 	return caps, sharedHomes
 }

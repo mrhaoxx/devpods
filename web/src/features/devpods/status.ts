@@ -37,6 +37,8 @@ export function queueWhy(q: QueueState): string {
       return "正在让出资源";
     case "never":
       return "没有机器放得下（看看要的资源，或绑定的机器）";
+    case "rules":
+      return `调度规则不满足（${q.detail?.scheduler ?? "亲和、反亲和或分布规则"}）`;
   }
   return "";
 }

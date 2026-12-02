@@ -90,8 +90,11 @@ func (s *Server) handleMe(w http.ResponseWriter, r *http.Request) {
 		shown := s.clusterGate(r.Context(), sess)
 		for _, cc := range s.ks(r) {
 			mine := usageOf(cc.Name, false)
-			if !shown(cc.Name) && mine.DevPods == 0 {
-				continue // a cluster the rules keep them off, with nothing of theirs
+			if !shown(cc.Name) && (mine.DevPods == 0 || sess.Bound != "") {
+				// a cluster the rules keep them off, with nothing of theirs —
+				// or one a token's rules keep it off, whatever its owner has
+				// there
+				continue
 			}
 			of := map[string]any{
 				"usage": mine,

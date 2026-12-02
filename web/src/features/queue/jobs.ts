@@ -210,6 +210,10 @@ export function stateText(j: Job, now: number): string {
     case "never":
       why = "没有机器放得下";
       break;
+    case "rules":
+      // the scheduler's own words: what its rules about other Pods say
+      why = `调度规则不满足（${d.scheduler ?? "没有机器满足它的亲和、反亲和或分布规则"}）`;
+      break;
     case "preempted":
       why = "被抢占，重新排队";
       break;
