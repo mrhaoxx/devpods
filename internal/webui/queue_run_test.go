@@ -9,11 +9,13 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/resource"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/util/retry"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -376,5 +378,132 @@ func TestEndedJobRanksStopped(t *testing.T) {
 	j := roundUntil(t, p, id, devpodv1alpha1.JobCancelled)
 	if got := j.Status.Ranks[0].Phase; got != "Stopped" {
 		t.Fatalf("rank after the job was cancelled: %q", got)
+	}
+}
+
+// rankPod gives the rank of job id its Pod — on its machine (scheduled)
+// or not, its container waiting for reason — as a kubelet would; the
+// returned func changes them.
+func rankPod(t *testing.T, p *placeRig, id string, scheduled bool, reason string) func(bool, string) {
+	t.Helper()
+	ctx := context.Background()
+	d := ranksBecome(t, id, 1)[0]
+	pod := &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: d.Name, Namespace: "devpods"},
+		Spec: corev1.PodSpec{Containers: []corev1.Container{{Name: "dev", Image: "big:1"}}}}
+	if err := k8sClient.Create(ctx, pod); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = k8sClient.Delete(ctx, pod) })
+	set := func(scheduled bool, reason string) {
+		t.Helper()
+		on := corev1.ConditionFalse
+		if scheduled {
+			on = corev1.ConditionTrue
+		}
+		pod.Status = corev1.PodStatus{Phase: corev1.PodPending,
+			Conditions: []corev1.PodCondition{{Type: corev1.PodScheduled, Status: on}},
+			ContainerStatuses: []corev1.ContainerStatus{{Name: "dev", Image: "big:1",
+				State: corev1.ContainerState{Waiting: &corev1.ContainerStateWaiting{Reason: reason, Message: "from the kubelet"}}}}}
+		if err := k8sClient.Status().Update(ctx, pod); err != nil {
+			t.Fatal(err)
+		}
+		waitFor(t, func() bool { // the console's cache sees it
+			var got corev1.Pod
+			return p.s.Client.Get(ctx, client.ObjectKeyFromObject(pod), &got) == nil && len(got.Status.ContainerStatuses) == 1 &&
+				got.Status.ContainerStatuses[0].State.Waiting.Reason == reason && len(got.Status.Conditions) == 1 && got.Status.Conditions[0].Status == on
+		})
+	}
+	set(scheduled, reason)
+	return set
+}
+
+// A gang is its ranks on their machines together: every rank's Pod
+// scheduled, the job runs — pulling its image is the job's time, not the
+// gang's (its time limit counts it). A rank not on its machine in time
+// is the gang timeout's.
+func TestQueueGangIsPlacement(t *testing.T) {
+	p, clock := queueRig(t, "qi", "qi-alice")
+	ctx := context.Background()
+	id := submit(t, p, "qi-alice", 1, 1, nil)
+	roundUntil(t, p, id, devpodv1alpha1.JobStarting)
+	set := rankPod(t, p, id, false, "ContainerCreating")
+	p.s.QueueRound(ctx)
+	if j := jobNow(t, id); j.Status.Phase != devpodv1alpha1.JobStarting {
+		t.Fatalf("its rank not on its machine: %s — want starting", j.Status.Phase)
+	}
+	set(true, "ContainerCreating") // on its machine, its image pulling
+	j := roundUntil(t, p, id, devpodv1alpha1.JobRunning)
+	*clock = clock.Add(20 * time.Minute)
+	for range 3 {
+		p.s.QueueRound(ctx)
+	}
+	if j = jobNow(t, id); j.Status.Phase != devpodv1alpha1.JobRunning || j.Status.GangTimeouts != 0 {
+		t.Fatalf("pulling for 20 minutes: %s, %d gang timeouts — want running", j.Status.Phase, j.Status.GangTimeouts)
+	}
+}
+
+// pullFailed records count failed pulls of uid's Pod name, as the
+// kubelet's event says them.
+func pullFailed(t *testing.T, name string, uid types.UID, count int32) {
+	t.Helper()
+	ctx := context.Background()
+	ev := &corev1.Event{ObjectMeta: metav1.ObjectMeta{Name: name + "." + string(uid), Namespace: "devpods"},
+		InvolvedObject: corev1.ObjectReference{Kind: "Pod", Namespace: "devpods", Name: name, UID: uid},
+		Reason:         "Failed", Message: `Failed to pull image "big:1": not found`, Type: corev1.EventTypeWarning,
+		Source: corev1.EventSource{Component: "kubelet"}, Count: count}
+	var have corev1.Event
+	if k8sClient.Get(ctx, client.ObjectKeyFromObject(ev), &have) == nil {
+		have.Count = count
+		if err := k8sClient.Update(ctx, &have); err != nil {
+			t.Fatal(err)
+		}
+		return
+	}
+	if err := k8sClient.Create(ctx, ev); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = k8sClient.Delete(ctx, ev) })
+}
+
+// The kubelet tries a failed pull again by itself, on the rank's machine:
+// the job fails once its Pod's pulls failed three times — not at the
+// first (a registry that stumbled), and not for an earlier Pod of that
+// name. A name that is no image's fails it at once: no try mends it.
+func TestQueueImagePullRetries(t *testing.T) {
+	p, _ := queueRig(t, "qf", "qf-alice")
+	ctx := context.Background()
+	id := submit(t, p, "qf-alice", 1, 1, nil)
+	roundUntil(t, p, id, devpodv1alpha1.JobStarting)
+	set := rankPod(t, p, id, true, "ErrImagePull")
+	d := ranksBecome(t, id, 1)[0]
+	var pod corev1.Pod
+	if err := k8sClient.Get(ctx, client.ObjectKey{Namespace: "devpods", Name: d.Name}, &pod); err != nil {
+		t.Fatal(err)
+	}
+	pullFailed(t, d.Name, pod.UID, 1)
+	pullFailed(t, d.Name, "an-earlier-pod", 5)
+	set(true, "ImagePullBackOff")
+	roundUntil(t, p, id, devpodv1alpha1.JobRunning)
+	for range 3 {
+		p.s.QueueRound(ctx)
+	}
+	if j := jobNow(t, id); j.Status.Phase != devpodv1alpha1.JobRunning {
+		t.Fatalf("one failed pull (five of an earlier Pod): %s %s — want still running", j.Status.Phase, j.Status.Reason)
+	}
+	pullFailed(t, d.Name, pod.UID, 3)
+	j := roundUntil(t, p, id, devpodv1alpha1.JobFailed)
+	if j.Status.Reason != "image-pull" || !strings.Contains(j.Status.Detail["why"], "ImagePullBackOff") || j.Status.Detail["rank"] != "0" {
+		t.Fatalf("three failed pulls: %+v", j.Status)
+	}
+}
+
+func TestQueueInvalidImageNameFailsAtOnce(t *testing.T) {
+	p, _ := queueRig(t, "qn", "qn-alice")
+	id := submit(t, p, "qn-alice", 1, 1, nil)
+	roundUntil(t, p, id, devpodv1alpha1.JobStarting)
+	rankPod(t, p, id, true, "InvalidImageName")
+	j := roundUntil(t, p, id, devpodv1alpha1.JobFailed)
+	if j.Status.Reason != "image-pull" || !strings.Contains(j.Status.Detail["why"], "InvalidImageName") {
+		t.Fatalf("%+v", j.Status)
 	}
 }

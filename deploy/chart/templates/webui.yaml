@@ -124,7 +124,6 @@ spec:
         {{- with .pushSecret }}
         - --snapshot-push-secret={{ . }}
         {{- end }}
-        - --snapshot-max-per-user={{ .maxPerUser | default 10 }}
         {{- end }}
         {{- end }}
         {{- if dig "enabled" false (.Values.queue | default dict) }}

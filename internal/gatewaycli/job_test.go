@@ -132,6 +132,13 @@ func TestJobLogsFollow(t *testing.T) {
 // A job that gave way to a reservation made as it started says so.
 func TestJobStateReserved(t *testing.T) {
 	now := time.Date(2026, 11, 27, 4, 0, 0, 0, time.UTC)
+	// a gang is its ranks on their machines; an image that cannot be pulled fails the job, saying so
+	if s := jobState(jobView{Phase: "Failed", Reason: "gang-timeout", Detail: map[string]string{"why": "0/3 nodes"}}, now); s != "failed (its ranks never all got their machines: 0/3 nodes)" {
+		t.Errorf("gang timeout: %q", s)
+	}
+	if s := jobState(jobView{Phase: "Failed", Reason: "image-pull", Detail: map[string]string{"rank": "0", "why": "ImagePullBackOff: not found"}}, now); s != "failed (its image cannot be pulled: ImagePullBackOff: not found)" {
+		t.Errorf("image pull: %q", s)
+	}
 	if s := jobState(jobView{Phase: "Queued", Position: 2, Reason: "reserved"}, now); s != "#2 a reservation took its place; waiting again" {
 		t.Fatalf("%q", s)
 	}

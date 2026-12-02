@@ -359,22 +359,14 @@ func TestSnapshotAPI(t *testing.T) {
 		}
 	})
 
-	t.Run("the quota counts succeeded snapshots of both kinds", func(t *testing.T) {
+	// a user keeps their newest saves (the controller drops the oldest
+	// once a new one succeeds): a save is not refused for those kept
+	t.Run("a save past the newest kept is taken", func(t *testing.T) {
 		finish(ids[0], devpodv1alpha1.SnapshotSucceeded)
 		finish(ids[1], devpodv1alpha1.SnapshotSucceeded)
-		deadline := time.Now().Add(10 * time.Second)
-		for {
-			resp, raw := do("POST", "/api/devpods/sn-alice-dev1/snapshots", alice, `{"name":"more","tag":"v1"}`)
-			if resp.StatusCode == http.StatusConflict && strings.Contains(string(raw), "SNAPSHOT_QUOTA") {
-				break
-			}
-			if time.Now().After(deadline) {
-				t.Fatalf("quota: %d %s", resp.StatusCode, raw)
-			}
-			time.Sleep(100 * time.Millisecond)
-		}
-		if out := call("POST", "/api/devpods/sn-alice-dev1/snapshots", alice, `{"image":"other.test/team/more:v1","pushAuth":{"username":"u","password":"p"}}`, http.StatusConflict); out["code"] != "SNAPSHOT_QUOTA" {
-			t.Fatalf("custom address past the quota: %v", out)
+		time.Sleep(time.Second) // (both seen succeeded by then)
+		if resp, raw := do("POST", "/api/devpods/sn-alice-dev1/snapshots", alice, `{"name":"more","tag":"v1"}`); resp.StatusCode != http.StatusCreated {
+			t.Fatalf("a third save beside two kept: %d %s", resp.StatusCode, raw)
 		}
 	})
 

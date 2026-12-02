@@ -30,7 +30,7 @@ func addSnapshotFlags(fs *flag.FlagSet) *snapshotFlags {
 	fs.BoolVar(&f.enabled, "snapshots", false, "enable saving a DevPod as an image (needs the controller's snapshot reconciler)")
 	fs.StringVar(&f.imageTemplate, "snapshot-image-template", "", "default target image with {user}, {name} and {tag}, e.g. harbor.example.com/devpod-users/{user}/{name}:{tag}; empty = users always name the address and bring credentials")
 	fs.StringVar(&f.pushSecret, "snapshot-push-secret", "", "dockerconfigjson Secret in the devpods namespace used to push to template addresses")
-	fs.IntVar(&f.maxPerUser, "snapshot-max-per-user", 10, "succeeded snapshots a user may keep; 0 = unlimited")
+	fs.IntVar(&f.maxPerUser, "snapshot-max-per-user", 10, "no effect: how many saves a user keeps is the controller's --snapshot-max-per-user (kept so older manifests still start)")
 	return f
 }
 

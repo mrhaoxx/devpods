@@ -7,6 +7,7 @@ package webui
 import (
 	"cmp"
 	"context"
+	"fmt"
 	"log/slog"
 	"net/http"
 	"reflect"
@@ -41,8 +42,8 @@ import (
 // seen) before it counts as stopped.
 const jobRankGrace = time.Minute
 
-// maxGangTimeouts: how many times a job's ranks may fail to all start in
-// time before the job fails.
+// maxGangTimeouts: how many times a job's ranks may fail to all be on
+// their machines in time before the job fails.
 const maxGangTimeouts = 3
 
 // jobCleanupTimeout bounds keeping an ended job's output and deleting
@@ -129,8 +130,9 @@ func (s *Server) followJob(ctx context.Context, cc *clusters.ClusterClients, j *
 			status[r.Rank] = r
 		}
 	}
-	allStarted, allDone := true, true
-	var failed *devpodv1alpha1.JobRank
+	allStarted, allDone := true, true // started: on its machine (the gang)
+	var failed, pullFailed *devpodv1alpha1.JobRank
+	var pullWhy string
 	deadline := false // a rank Kubernetes ended at its deadline
 	// a job of roles with a master: only the master's replicas' ends are
 	// the job's — another role's replica that ends, fails or is lost is
@@ -195,7 +197,18 @@ func (s *Server) followJob(ctx context.Context, cc *clusters.ClusterClients, j *
 			}
 		case devpodv1alpha1.DevPodSucceeded, devpodv1alpha1.DevPodRunning:
 		default:
-			allStarted = false
+			// a gang is its ranks on their machines together: what comes
+			// after — pulling the image, starting — is the job's own time
+			placed, pull := s.rankPodNow(ctx, cc, j, r, d)
+			switch {
+			case pull != "":
+				rk.Phase = string(devpodv1alpha1.DevPodFailed)
+				if counts && pullFailed == nil {
+					pullFailed, pullWhy = rk, pull
+				}
+			case !placed:
+				allStarted = false
+			}
 		}
 		if counts && d.Status.Phase != devpodv1alpha1.DevPodSucceeded {
 			allDone = false
@@ -213,6 +226,9 @@ func (s *Server) followJob(ctx context.Context, cc *clusters.ClusterClients, j *
 			detail["exit"] = itoa(*failed.ExitCode)
 		}
 		s.endJob(ctx, cc, j, devpodv1alpha1.JobFailed, reasonRankFailed, detail, now)
+	case pullFailed != nil:
+		// its image cannot be pulled: it is not going to start
+		s.endJob(ctx, cc, j, devpodv1alpha1.JobFailed, reasonImagePull, map[string]string{"rank": itoa(pullFailed.Rank), "why": pullWhy}, now)
 	case allDone:
 		s.endJob(ctx, cc, j, devpodv1alpha1.JobSucceeded, "", nil, now)
 	case (j.Status.Phase == devpodv1alpha1.JobRunning || j.Status.Phase == devpodv1alpha1.JobStarting) &&
@@ -457,6 +473,9 @@ func (s *Server) whyNotStarted(ctx context.Context, cc *clusters.ClusterClients,
 		if d != nil && d.Status.Phase == devpodv1alpha1.DevPodRunning {
 			continue
 		}
+		if placed, _ := s.rankPodNow(ctx, cc, j, r, d); placed {
+			continue // on its machine: not what kept the gang
+		}
 		why := "its DevPod is not there"
 		if d != nil {
 			why = d.Status.Message
@@ -473,6 +492,76 @@ func (s *Server) whyNotStarted(ctx context.Context, cc *clusters.ClusterClients,
 		return map[string]string{"rank": itoa(r), "why": why}
 	}
 	return nil
+}
+
+// pullTries: how many failed pulls of a rank's image (the kubelet tries
+// again by itself, on its machine) fail its job; a name that is no
+// image's (InvalidImageName) fails it at once — no try mends it.
+const pullTries = 3
+
+// pullRetried: a container's waiting reasons while its pull fails and the
+// kubelet tries again.
+var pullRetried = map[string]bool{"ErrImagePull": true, "ImagePullBackOff": true}
+
+// rankPodNow: of rank r's Pod (d's) — whether it is on its machine
+// (scheduled), and why its image cannot be pulled ("" for nothing of the
+// kind).
+func (s *Server) rankPodNow(ctx context.Context, cc *clusters.ClusterClients, j *devpodv1alpha1.Job, r int32, d *devpodv1alpha1.DevPod) (placed bool, pullFailed string) {
+	if d == nil {
+		return false, ""
+	}
+	rctx, rcc := s.rankIn(ctx, cc, j, r)
+	var pod corev1.Pod
+	if rcc == nil || rcc.Client.Get(rctx, types.NamespacedName{Namespace: s.NS, Name: render.PodName(d)}, &pod) != nil {
+		return false, ""
+	}
+	for _, cs := range append(slices.Clone(pod.Status.InitContainerStatuses), pod.Status.ContainerStatuses...) {
+		w := cs.State.Waiting
+		if w == nil || (w.Reason != "InvalidImageName" && !pullRetried[w.Reason]) {
+			continue
+		}
+		why := w.Reason
+		if w.Message != "" {
+			why += ": " + w.Message
+		}
+		if w.Reason == "InvalidImageName" {
+			return true, why
+		}
+		if n := s.failedPulls(rctx, rcc, &pod); n >= pullTries {
+			return true, fmt.Sprintf("%s (%d failed pulls)", why, n)
+		}
+	}
+	for _, c := range pod.Status.Conditions {
+		if c.Type == corev1.PodScheduled {
+			return c.Status == corev1.ConditionTrue, ""
+		}
+	}
+	return false, ""
+}
+
+// failedPulls: how many times pod's image pulls failed, as the kubelet's
+// events say ("Failed to pull image …") — of this Pod, not of an earlier
+// one of its name.
+func (s *Server) failedPulls(ctx context.Context, rcc *clusters.ClusterClients, pod *corev1.Pod) int {
+	var evs corev1.EventList
+	if rcc.Reader.List(ctx, &evs, client.InNamespace(pod.Namespace), client.MatchingFields{"involvedObject.name": pod.Name}) != nil {
+		return 0
+	}
+	n := 0
+	for _, e := range evs.Items {
+		if e.InvolvedObject.UID != pod.UID || e.Reason != "Failed" || !strings.HasPrefix(e.Message, "Failed to pull image") {
+			continue
+		}
+		switch {
+		case e.Series != nil:
+			n += int(e.Series.Count)
+		case e.Count > 0:
+			n += int(e.Count)
+		default:
+			n++
+		}
+	}
+	return n
 }
 
 // podWaitingFor: why a Pod is not running — not placed, or a container

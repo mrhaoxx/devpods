@@ -33,6 +33,9 @@ spec:
         - --pull-secrets={{ join "," . }}
         {{- end }}
         {{- with (.Values.snapshot | default dict) }}
+        {{- if hasKey . "maxPerUser" }}
+        - --snapshot-max-per-user={{ .maxPerUser }}
+        {{- end }}
         {{- with .containerdSocket }}
         - --snapshot-containerd-socket={{ . }}
         {{- end }}

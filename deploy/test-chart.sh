@@ -86,7 +86,11 @@ render snapshot "${WEBUI[@]}" --set snapshot.enabled=true \
 docHas snapshot Deployment devpod-webui "- --snapshots=true"
 docHas snapshot Deployment devpod-webui "- --snapshot-image-template=reg.test/users/{user}/{name}:{tag}"
 docHas snapshot Deployment devpod-webui "- --snapshot-push-secret=push"
-docHas snapshot Deployment devpod-webui "- --snapshot-max-per-user=5"
+# a user keeps their newest saves: the controller drops the oldest (0: all kept)
+docHas snapshot Deployment devpod-controller "- --snapshot-max-per-user=5"
+if grep -qF -- "--snapshot-max-per-user" <<<"$(doc snapshot Deployment devpod-webui)"; then echo "FAIL [snapshot]: the webui still says the snapshot limit"; fail=1; fi
+render snapshot-unlimited "${WEBUI[@]}" --set snapshot.enabled=true --set snapshot.maxPerUser=0
+docHas snapshot-unlimited Deployment devpod-controller "- --snapshot-max-per-user=0"
 docHas snapshot Role devpod-webui 'resources: ["pods/log"]'
 render snapshot-bare "${WEBUI[@]}" --set snapshot.enabled=true
 docHas snapshot-bare Deployment devpod-webui "- --snapshots=true"

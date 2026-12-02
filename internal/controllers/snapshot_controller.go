@@ -9,7 +9,9 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
+	"sort"
 	"strings"
+	"time"
 
 	batchv1 "k8s.io/api/batch/v1"
 	corev1 "k8s.io/api/core/v1"
@@ -41,6 +43,9 @@ type DevPodSnapshotReconciler struct {
 	PlainHTTPRegistries []string
 	// PullSecrets are the cluster's image pull Secrets, on every Job.
 	PullSecrets []string
+	// MaxPerUser: the succeeded saves a user keeps — once one succeeds,
+	// the oldest past it go (their records; the images stay). 0: all.
+	MaxPerUser int
 }
 
 // +kubebuilder:rbac:groups=devpod.io,resources=devpodsnapshots,verbs=get;list;watch;update;patch;delete
@@ -267,7 +272,43 @@ func (r *DevPodSnapshotReconciler) setSucceeded(ctx context.Context, snap *devpo
 	if err := r.Status().Patch(ctx, snap, patch); err != nil {
 		return err
 	}
-	return r.dropSuperseded(ctx, snap)
+	if err := r.dropSuperseded(ctx, snap); err != nil {
+		return err
+	}
+	return r.keepNewest(ctx, snap)
+}
+
+// keepNewest: of snap's owner's succeeded saves, the newest MaxPerUser
+// stay and the older go — their records; the images stay in their
+// registry. Failed and running ones are not counted.
+func (r *DevPodSnapshotReconciler) keepNewest(ctx context.Context, snap *devpodv1alpha1.DevPodSnapshot) error {
+	owner := snap.Labels[render.LabelOwner]
+	if r.MaxPerUser <= 0 || owner == "" {
+		return nil
+	}
+	var list devpodv1alpha1.DevPodSnapshotList
+	if err := r.List(ctx, &list, client.InNamespace(snap.Namespace), client.MatchingLabels{render.LabelOwner: owner}); err != nil {
+		return fmt.Errorf("list snapshots: %w", err)
+	}
+	var done []*devpodv1alpha1.DevPodSnapshot
+	for i := range list.Items {
+		if o := &list.Items[i]; o.Status.Phase == devpodv1alpha1.SnapshotSucceeded && o.DeletionTimestamp.IsZero() {
+			done = append(done, o)
+		}
+	}
+	when := func(o *devpodv1alpha1.DevPodSnapshot) time.Time {
+		if o.Status.CompletedAt != nil {
+			return o.Status.CompletedAt.Time
+		}
+		return o.CreationTimestamp.Time
+	}
+	sort.Slice(done, func(i, j int) bool { return when(done[i]).After(when(done[j])) })
+	for _, o := range done[min(len(done), r.MaxPerUser):] {
+		if err := r.Delete(ctx, o); err != nil && !apierrors.IsNotFound(err) {
+			return fmt.Errorf("delete an older snapshot %s: %w", o.Name, err)
+		}
+	}
+	return nil
 }
 
 // dropSuperseded removes the older finished snapshots of the same image

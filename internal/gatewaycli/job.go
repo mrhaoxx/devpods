@@ -1130,9 +1130,12 @@ func jobState(j jobView, now time.Time) string {
 		}
 		if j.Reason == "gang-timeout" {
 			if why := j.Detail["why"]; why != "" {
-				return "failed (its ranks never all started: " + why + ")"
+				return "failed (its ranks never all got their machines: " + why + ")"
 			}
-			return "failed (its ranks never all started)"
+			return "failed (its ranks never all got their machines)"
+		}
+		if j.Reason == "image-pull" {
+			return "failed (its image cannot be pulled: " + j.Detail["why"] + ")"
 		}
 		return "failed"
 	case "TimedOut":
@@ -1171,7 +1174,7 @@ func jobState(j jobView, now time.Time) string {
 	case "preempted":
 		s += "preempted, waiting again"
 	case "gang-timeout":
-		s += "its ranks did not all start; waiting again"
+		s += "its ranks did not all get their machines; waiting again"
 	case "reserved":
 		s += "a reservation took its place; waiting again"
 	default:

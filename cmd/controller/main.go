@@ -64,6 +64,7 @@ func main() {
 		snapshotImage                                 string
 		snapshotDockerImage, snapshotContainerdSocket string
 		snapshotPlainHTTP                             string
+		snapshotMaxPerUser                            int
 		pullSecrets                                   string
 		ingestURL                                     string
 		ingestKeyFile                                 string
@@ -96,6 +97,8 @@ func main() {
 		"snapshot Job image for Docker nodes; empty = --snapshot-image")
 	flag.StringVar(&snapshotContainerdSocket, "snapshot-containerd-socket", "/run/containerd/containerd.sock",
 		"containerd socket on the nodes, mounted into snapshot Jobs")
+	flag.IntVar(&snapshotMaxPerUser, "snapshot-max-per-user", 10,
+		"succeeded saves a user keeps: once one succeeds, the oldest past this go (their records; the images stay); 0 = all")
 	flag.StringVar(&snapshotPlainHTTP, "snapshot-plain-http-registries", "",
 		"registries snapshot Jobs push to over plain HTTP, comma separated (host or host:port); every other registry is HTTPS")
 
@@ -206,7 +209,7 @@ func main() {
 		Client:        mgr.GetClient(),
 		Scheme:        mgr.GetScheme(),
 		SnapshotImage: snapshotImage, DockerImage: snapshotDockerImage, ContainerdSocket: snapshotContainerdSocket,
-		PlainHTTPRegistries: splitList(snapshotPlainHTTP), PullSecrets: splitList(pullSecrets),
+		PlainHTTPRegistries: splitList(snapshotPlainHTTP), PullSecrets: splitList(pullSecrets), MaxPerUser: snapshotMaxPerUser,
 	}).SetupWithManager(mgr); err != nil {
 		die(err, "set up DevPodSnapshotReconciler")
 	}

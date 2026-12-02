@@ -164,7 +164,8 @@ export function stateText(j: Job, now: number): string {
     case "Failed":
       if (d.exit) return `失败（退出码 ${d.exit}）`;
       if (j.reason === "rank-stopped") return "失败（有一台被停止）";
-      if (j.reason === "gang-timeout") return `失败（几次都没能全部启动${d.why ? `：${d.why}` : ""}）`;
+      if (j.reason === "gang-timeout") return `失败（几次都没能全部分到机器${d.why ? `：${d.why}` : ""}）`;
+      if (j.reason === "image-pull") return `失败（镜像拉不下来${d.why ? `：${d.why}` : ""}）`;
       return "失败";
     case "TimedOut":
       return "超时";
@@ -218,7 +219,7 @@ export function stateText(j: Job, now: number): string {
       why = "被抢占，重新排队";
       break;
     case "gang-timeout":
-      why = "上次没能全部启动，重新排队";
+      why = "上次没能全部分到机器，重新排队";
       break;
     case "reserved":
       why = "刚有预约占了位置，重新排队";

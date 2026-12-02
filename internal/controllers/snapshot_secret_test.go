@@ -7,7 +7,10 @@ package controllers_test
 import (
 	"context"
 	"errors"
+	"fmt"
+	"sort"
 	"testing"
+	"time"
 
 	batchv1 "k8s.io/api/batch/v1"
 	corev1 "k8s.io/api/core/v1"
@@ -20,6 +23,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 
 	devpodv1alpha1 "github.com/mrhaoxx/devpod/api/v1alpha1"
+	"github.com/mrhaoxx/devpod/internal/render"
 )
 
 // pushWith: the rig's snapshot s1 (of alice's DevPod) pushing with the
@@ -158,5 +162,55 @@ func TestSnapshot_JobMadeStatusLost(t *testing.T) {
 	_ = c.Get(ctx, req.NamespacedName, &snap)
 	if snap.Status.JobRef == nil || snap.Status.JobRef.Name != "snapshot-s1" || !res.IsZero() {
 		t.Fatalf("after the lost write: job %+v, result %+v — want the Job taken up", snap.Status.JobRef, res)
+	}
+}
+
+// A user keeps their newest saves: once one succeeds, the oldest
+// succeeded ones past MaxPerUser go — their records, not the images.
+// Another user's, failed ones and ones still running stay.
+func TestSnapshot_KeepsTheNewest(t *testing.T) {
+	r, c, req := snapshotRig(t, "containerd://abc")
+	r.MaxPerUser = 3
+	ctx := context.Background()
+	mk := func(name, owner string, phase devpodv1alpha1.DevPodSnapshotPhase, ago time.Duration) {
+		at := metav1.NewTime(time.Now().Add(-ago))
+		sn := &devpodv1alpha1.DevPodSnapshot{ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: "devpods", Labels: map[string]string{render.LabelOwner: owner}},
+			Spec: devpodv1alpha1.DevPodSnapshotSpec{DevPodName: "alice-dev", Image: "reg.test/" + name + ":v1"}}
+		if err := c.Create(ctx, sn); err != nil {
+			t.Fatal(err)
+		}
+		sn.Status.Phase, sn.Status.CompletedAt = phase, &at
+		if err := c.Status().Update(ctx, sn); err != nil {
+			t.Fatal(err)
+		}
+	}
+	mk("a-old", "alice", devpodv1alpha1.SnapshotSucceeded, 4*time.Hour)
+	mk("a-mid", "alice", devpodv1alpha1.SnapshotSucceeded, 3*time.Hour)
+	mk("a-new", "alice", devpodv1alpha1.SnapshotSucceeded, 2*time.Hour)
+	mk("a-failed", "alice", devpodv1alpha1.SnapshotFailed, 5*time.Hour)
+	mk("a-running", "alice", devpodv1alpha1.SnapshotRunning, 6*time.Hour)
+	mk("b-old", "bob", devpodv1alpha1.SnapshotSucceeded, 9*time.Hour)
+	var s1 devpodv1alpha1.DevPodSnapshot
+	_ = c.Get(ctx, req.NamespacedName, &s1)
+	s1.Labels = map[string]string{render.LabelOwner: "alice"}
+	if err := c.Update(ctx, &s1); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r.Reconcile(ctx, req); err != nil {
+		t.Fatal(err)
+	}
+	finishJob(t, c, batchv1.JobComplete, "")
+	if _, err := r.Reconcile(ctx, req); err != nil {
+		t.Fatal(err)
+	}
+	var list devpodv1alpha1.DevPodSnapshotList
+	_ = c.List(ctx, &list)
+	var left []string
+	for _, sn := range list.Items {
+		left = append(left, sn.Name)
+	}
+	sort.Strings(left)
+	if fmt.Sprint(left) != "[a-failed a-mid a-new a-running b-old s1]" {
+		t.Fatalf("left %v — want alice's 3 newest succeeded (s1, a-new, a-mid), the rest of hers and bob's", left)
 	}
 }

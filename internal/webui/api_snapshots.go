@@ -233,12 +233,12 @@ func (s *Server) getSnapshot(w http.ResponseWriter, r *http.Request, sess Sessio
 	return &sn, true
 }
 
-// mayStartSave: dp may be saved to image now — it is running, no save
-// to that address is in progress, and the owner has room in the quota.
-// Saving to an address again overwrites that tag: the registry gets the
-// new image, and the controller drops the older records of the address
-// once this one succeeds. Only two saves to one address at the same time
-// are refused. An overwrite takes no new place in the quota.
+// mayStartSave: dp may be saved to image now — it is running and no save
+// to that address is in progress. Saving to an address again overwrites
+// that tag: the registry gets the new image, and the controller drops the
+// older records of the address once this one succeeds. Only two saves to
+// one address at the same time are refused. How many a user keeps is the
+// controller's: once a save succeeds it drops their oldest past its limit.
 func (s *Server) mayStartSave(r *http.Request, cfg *Snapshots, dp *devpodv1alpha1.DevPod, image string) *serverErr {
 	if dp.Status.Phase != devpodv1alpha1.DevPodRunning {
 		return &serverErr{http.StatusConflict, "NOT_RUNNING", "only a running DevPod can be saved as an image", nil}
@@ -247,22 +247,12 @@ func (s *Server) mayStartSave(r *http.Request, cfg *Snapshots, dp *devpodv1alpha
 	if err != nil {
 		return &serverErr{http.StatusInternalServerError, "INTERNAL", err.Error(), nil}
 	}
-	kept := 0
 	for i := range mine {
 		sn := &mine[i]
 		terminal := sn.Status.Phase == devpodv1alpha1.SnapshotSucceeded || sn.Status.Phase == devpodv1alpha1.SnapshotFailed
-		if sn.Spec.Image == image {
-			if !terminal {
-				return &serverErr{http.StatusConflict, "IMAGE_BUSY", fmt.Sprintf("%s is being saved right now; wait for it or cancel it", image), map[string]string{"id": sn.Name}}
-			}
-			continue
+		if sn.Spec.Image == image && !terminal {
+			return &serverErr{http.StatusConflict, "IMAGE_BUSY", fmt.Sprintf("%s is being saved right now; wait for it or cancel it", image), map[string]string{"id": sn.Name}}
 		}
-		if sn.Status.Phase == devpodv1alpha1.SnapshotSucceeded {
-			kept++
-		}
-	}
-	if cfg.MaxPerUser > 0 && kept >= cfg.MaxPerUser {
-		return &serverErr{http.StatusConflict, "SNAPSHOT_QUOTA", fmt.Sprintf("you keep %d saved images, the most allowed; delete one first", kept), nil}
 	}
 	return nil
 }

@@ -166,6 +166,7 @@ const (
 	reasonCancelled     = "cancelled"
 	reasonRankStopped   = "rank-stopped"
 	reasonRankFailed    = "rank-failed"
+	reasonImagePull     = "image-pull"
 	reasonTimeLimit     = "time-limit"
 	reasonGangTimeout   = "gang-timeout"
 	reasonPreempted     = "preempted"

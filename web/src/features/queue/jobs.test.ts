@@ -39,6 +39,9 @@ describe("jobs", () => {
     expect(stateText(job({ phase: "Succeeded" }), now)).toBe("已完成");
     expect(stateText(job({ phase: "Failed", detail: { exit: "3" } }), now)).toBe("失败（退出码 3）");
     expect(stateText(job({ phase: "Failed", reason: "rank-stopped" }), now)).toBe("失败（有一台被停止）");
+    // a gang is its ranks on their machines: what failed is that, said as such; an image that cannot be pulled says so
+    expect(stateText(job({ phase: "Failed", reason: "gang-timeout", detail: { why: "0/3 nodes are available" } }), now)).toBe("失败（几次都没能全部分到机器：0/3 nodes are available）");
+    expect(stateText(job({ phase: "Failed", reason: "image-pull", detail: { rank: "0", why: "ImagePullBackOff: not found" } }), now)).toBe("失败（镜像拉不下来：ImagePullBackOff: not found）");
     expect(stateText(job({ phase: "TimedOut" }), now)).toBe("超时");
     expect(stateText(job({ phase: "Cancelled" }), now)).toBe("已取消");
   });
