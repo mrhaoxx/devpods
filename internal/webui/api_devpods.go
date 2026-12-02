@@ -20,6 +20,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"golang.org/x/crypto/ssh"
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/equality"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -31,12 +32,11 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/yaml"
 
-	"golang.org/x/crypto/ssh"
-
 	devpodv1alpha1 "github.com/mrhaoxx/devpod/api/v1alpha1"
 	"github.com/mrhaoxx/devpod/internal/agent"
 	"github.com/mrhaoxx/devpod/internal/gatewaycli"
 	"github.com/mrhaoxx/devpod/internal/gpures"
+	"github.com/mrhaoxx/devpod/internal/render"
 	"github.com/mrhaoxx/devpod/internal/webui/clusters"
 	"github.com/mrhaoxx/devpod/internal/webui/ws"
 )
@@ -409,10 +409,46 @@ func (s *Server) quotaErrFor(r *http.Request, sess Session, proposed *devpodv1al
 	for _, dp := range pending {
 		existing = append(existing, *dp)
 	}
-	if qErr := CheckQuota(EffectiveQuota(userPtr, cc.Name, s.clusterQuota(r.Context(), cc)), existing, proposed); qErr != nil {
+	detached, err := s.keptHomes(r.Context(), cc, sess.User, owned, append([]*devpodv1alpha1.DevPod{proposed}, pending...))
+	if err != nil {
+		return &serverErr{http.StatusInternalServerError, "INTERNAL", err.Error(), nil}
+	}
+	if qErr := CheckQuotaDetached(EffectiveQuota(userPtr, cc.Name, s.clusterQuota(r.Context(), cc)), existing, proposed, detached); qErr != nil {
 		return &serverErr{http.StatusConflict, "QUOTA_EXCEEDED", qErr.Error(), qErr.Violations}
 	}
 	return nil
+}
+
+// keptHomes: the storage of user's home disks in cc that no DevPod of
+// theirs has — kept after their DevPods were deleted (a home survives
+// its DevPod) — but for those a DevPod about to be (taking) has: making
+// a DevPod of that name again takes its disk back.
+func (s *Server) keptHomes(ctx context.Context, cc *clusters.ClusterClients, user string, owned []devpodv1alpha1.DevPod, taking []*devpodv1alpha1.DevPod) (resource.Quantity, error) {
+	var sum resource.Quantity
+	var pvcs corev1.PersistentVolumeClaimList
+	if err := cc.Reader.List(ctx, &pvcs, client.InNamespace(s.NS), client.MatchingLabels{render.LabelOwner: user}); err != nil {
+		return sum, err
+	}
+	has := map[string]bool{}
+	for i := range owned {
+		has[render.HomePVCName(&owned[i])] = true
+	}
+	for _, dp := range taking {
+		if dp != nil {
+			has[render.HomePVCName(dp)] = true
+		}
+	}
+	for _, pvc := range pvcs.Items {
+		if has[pvc.Name] || !pvc.DeletionTimestamp.IsZero() {
+			continue
+		}
+		size := pvc.Spec.Resources.Requests[corev1.ResourceStorage]
+		if c, ok := pvc.Status.Capacity[corev1.ResourceStorage]; ok && c.Cmp(size) > 0 {
+			size = c
+		}
+		sum.Add(size)
+	}
+	return sum, nil
 }
 
 // CreateRequest is the POST /api/devpods body. Either YAML (raw
@@ -890,7 +926,7 @@ type PatchResponse struct {
 }
 
 func (req *PatchRequest) editsSpec() bool {
-	return req.Image != nil || req.CPU != nil || req.Memory != nil || req.GPU != nil
+	return req.Image != nil || req.CPU != nil || req.Memory != nil || req.GPU != nil || len(req.GPUs) > 0
 }
 
 // applyEdits applies req's spec edits to dp.
@@ -1119,8 +1155,7 @@ func (s *Server) patchDevPod(r *http.Request, sess Session, dp *devpodv1alpha1.D
 		}
 	}
 	// the Pod is recreated when its rendered spec changes while running
-	rebuild := before.Spec.Running && dp.Spec.Running &&
-		(!equality.Semantic.DeepEqual(before.Spec.Pod, dp.Spec.Pod) || before.Spec.Shell != dp.Spec.Shell)
+	rebuild := before.Spec.Running && dp.Spec.Running && remakesPod(before, dp)
 	if err := s.k(r).Client.Update(r.Context(), dp); err != nil {
 		if apierrors.IsConflict(err) {
 			return PatchResponse{}, &serverErr{http.StatusConflict, "CONFLICT", "the DevPod changed meanwhile", err.Error()}

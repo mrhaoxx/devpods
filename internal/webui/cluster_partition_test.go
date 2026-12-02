@@ -7,6 +7,7 @@ package webui_test
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -26,6 +27,7 @@ import (
 
 	devpodv1alpha1 "github.com/mrhaoxx/devpod/api/v1alpha1"
 	"github.com/mrhaoxx/devpod/internal/agent"
+	"github.com/mrhaoxx/devpod/internal/audit/store"
 	"github.com/mrhaoxx/devpod/internal/gpures"
 	"github.com/mrhaoxx/devpod/internal/webui"
 )
@@ -529,10 +531,14 @@ func TestTokenRulesMeOnlyItsClusters(t *testing.T) {
 		return tok != ""
 	})
 	clustersOf := func(auth func(*http.Request)) []string {
-		req := httptest.NewRequest("GET", "/api/me", nil)
-		auth(req)
-		rec := httptest.NewRecorder()
-		w.h.ServeHTTP(rec, req)
+		var rec *httptest.ResponseRecorder
+		w.until("known", func() bool { // a token is known once the cache has it
+			req := httptest.NewRequest("GET", "/api/me", nil)
+			auth(req)
+			rec = httptest.NewRecorder()
+			w.h.ServeHTTP(rec, req)
+			return rec.Code == http.StatusOK
+		})
 		var me struct{ Clusters map[string]any }
 		_ = json.Unmarshal(rec.Body.Bytes(), &me)
 		var out []string
@@ -547,5 +553,100 @@ func TestTokenRulesMeOnlyItsClusters(t *testing.T) {
 	})
 	if got := clustersOf(func(r *http.Request) { r.Header.Set("Authorization", "Bearer "+tok) }); !slices.Equal(got, []string{"a"}) {
 		t.Fatalf("the token is told of clusters %v — want only a", got)
+	}
+}
+
+// A token that names its clusters reaches its owner's jobs only there: one
+// in another cluster is, to it, not there — not read, not its output, not
+// cancelled, not listed.
+func TestTokenClustersHoldJobs(t *testing.T) {
+	w := setupWorldWith(t, func(c string) agent.Info { return agent.Info{Cluster: c, Capabilities: []string{agent.CapJobs}} })
+	queueOn(w.s)
+	ctx := context.Background()
+	u := &devpodv1alpha1.User{ObjectMeta: metav1.ObjectMeta{Name: "wx-alice"}}
+	if err := w.a.Create(ctx, u); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = w.a.Delete(context.Background(), u) })
+	for _, m := range []struct {
+		c    client.Client
+		name string
+	}{{w.a, "wx-a1"}, {w.b, "wx-b1"}} {
+		n := &corev1.Node{ObjectMeta: metav1.ObjectMeta{Name: m.name, Labels: map[string]string{devpodv1alpha1.ReservableNodeLabel: "true"}}}
+		if err := m.c.Create(ctx, n); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = m.c.Delete(context.Background(), n) })
+		n.Status.Allocatable = corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("16"), corev1.ResourceMemory: resource.MustParse("64Gi")}
+		n.Status.Capacity = n.Status.Allocatable
+		if err := m.c.Status().Update(ctx, n); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, c := range []client.Client{w.a, w.b} {
+		src := &devpodv1alpha1.DevPod{ObjectMeta: metav1.ObjectMeta{Name: "wx-alice-src", Namespace: "devpods"}, Spec: devpodv1alpha1.DevPodSpec{Owner: "wx-alice",
+			Pod: &devpodv1alpha1.PodWorkloadSpec{Spec: corev1.PodSpec{Containers: []corev1.Container{{Name: "dev", Image: "x"}}}}}}
+		if err := c.Create(ctx, src); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = c.Delete(context.Background(), src) })
+	}
+	submitIn := func(cluster string) string {
+		var id string
+		w.until("submitted in "+cluster, func() bool {
+			code, out, _ := w.call("wx-alice", "POST", "/api/clusters/"+cluster+"/jobs", `{"from":{"devpod":"wx-alice-src"},"nodes":1,"gpus":0,"cpus":1,"command":"true"}`)
+			if code == http.StatusCreated {
+				id, _ = out["id"].(string)
+			}
+			return id != ""
+		})
+		return id
+	}
+	inA, inB := submitIn("a"), submitIn("b")
+	var tok string
+	w.until("minted", func() bool {
+		code, out, _ := w.call("wx-alice", "POST", "/api/me/tokens", `{"name":"ci","scopes":["jobs:read","jobs:write"],"clusters":["a"]}`)
+		if code == http.StatusCreated {
+			tok, _ = out["token"].(string)
+		}
+		return tok != ""
+	})
+	ask := func(method, path string) (int, string) {
+		var rec *httptest.ResponseRecorder
+		w.until("the token is known", func() bool {
+			req := httptest.NewRequest(method, path, nil)
+			req.Header.Set("Authorization", "Bearer "+tok)
+			rec = httptest.NewRecorder()
+			w.h.ServeHTTP(rec, req)
+			return rec.Code != http.StatusUnauthorized
+		})
+		return rec.Code, rec.Body.String()
+	}
+	if code, _ := ask("GET", "/api/jobs/"+inA); code != http.StatusOK {
+		t.Fatalf("its own cluster's job: %d", code)
+	}
+	for _, c := range []struct{ method, path string }{
+		{"GET", "/api/jobs/" + inB},
+		{"GET", "/api/jobs/" + inB + "/logs?rank=0"},
+		{"DELETE", "/api/jobs/" + inB},
+	} {
+		if code, body := ask(c.method, c.path); code != http.StatusNotFound {
+			t.Errorf("%s %s with a token of cluster a: %d %.160s — want 404", c.method, c.path, code, body)
+		}
+	}
+	if _, body := ask("GET", "/api/jobs?q=&limit=50"); strings.Contains(body, inB) || !strings.Contains(body, inA) {
+		t.Errorf("the list: %.300s — want %s, not %s", body, inA, inB)
+	}
+	// ended, as the audit store keeps them: the same
+	kept := func(id, cluster string) store.JobRow {
+		spec := fmt.Sprintf(`{"owner":"wx-alice","cluster":%q,"nodes":1,"gpusPerNode":0,"cpusPerNode":"1","timeLimit":"1h","command":"true"}`, cluster)
+		status := fmt.Sprintf(`{"phase":"Succeeded","cluster":%q}`, cluster)
+		return store.JobRow{ID: id, Owner: "wx-alice", Cluster: cluster, Phase: "Succeeded", Spec: spec, Status: status, SubmittedAt: time.Now().Add(-time.Hour), FinishedAt: time.Now()}
+	}
+	w.s.Audit = &webui.AuditDeps{Store: &fakeAuditStore{jobs: []store.JobRow{kept("endaa", "a"), kept("endbb", "b")}}, Objects: fakeObjects{}}
+	for _, path := range []string{"/api/jobs?ended=1&mine=1", "/api/jobs?state=Succeeded&limit=50"} {
+		if _, body := ask("GET", path); strings.Contains(body, "endbb") || !strings.Contains(body, "endaa") {
+			t.Errorf("%s: %.300s — want endaa, not endbb", path, body)
+		}
 	}
 }

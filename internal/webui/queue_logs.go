@@ -137,6 +137,10 @@ func (s *Server) handleJobLogs(w http.ResponseWriter, r *http.Request) {
 		s.writeErr(w, http.StatusBadRequest, "BAD_REQUEST", fmt.Sprintf("rank is 0 to %d", j.Spec.Ranks()-1), nil)
 		return
 	}
+	if !s.reaches(r.Context(), rankCluster(j, int32(rank))) {
+		s.writeErr(w, http.StatusNotFound, "NOT_FOUND", "no such rank", nil)
+		return
+	}
 	// ?attempt=N: the output of an earlier start (one that did not end
 	// the job: preempted, queued again), as kept
 	if v := r.URL.Query().Get("attempt"); v != "" {
@@ -336,6 +340,9 @@ func (s *Server) followRanks(w http.ResponseWriter, r *http.Request, j *devpodv1
 	var mu sync.Mutex
 	var wg sync.WaitGroup
 	for rank := int32(0); rank < j.Spec.Ranks(); rank++ {
+		if !s.reaches(ctx, rankCluster(j, rank)) {
+			continue // in a cluster the token does not name
+		}
 		rc, err := s.PodLogs(ctx, rankCluster(j, rank), s.NS, rankNameOf(j, rank), rankContainer(j, rank), true)
 		if err != nil {
 			continue // not there (yet, or any more)

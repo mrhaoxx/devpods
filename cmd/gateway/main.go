@@ -557,8 +557,11 @@ func handle(parent context.Context, id uint64, conn net.Conn, hostSigner ssh.Sig
 		}, nil
 	}
 
-	srvConn, srvChans, srvReqs, err := ssh.NewServerConn(conn, cfg)
+	srvConn, srvChans, srvReqs, err := serverHandshake(conn, cfg)
 	if err != nil {
+		if errors.Is(err, errTooManyStartups) {
+			slog.Warn("handshake_refused", "id", id, "from", conn.RemoteAddr().String(), "err", err)
+		}
 		return
 	}
 	defer srvConn.Close()

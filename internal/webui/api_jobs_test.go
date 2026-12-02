@@ -201,6 +201,19 @@ func TestPriorityRulesAdmin(t *testing.T) {
 	if code := put(root, `{"items":[{"condition":"user = = ","maxPriority":5}]}`); code != http.StatusBadRequest {
 		t.Fatalf("broken: %d", code)
 	}
+	// a condition is read as the access rules' are: a group that is not
+	// there is refused (under "not" it would hold for everyone)
+	if code := put(root, `{"items":[{"condition":"not group = nolab","maxPriority":5}]}`); code != http.StatusBadRequest {
+		t.Fatalf("a group that is not there: %d", code)
+	}
+	lab := &devpodv1alpha1.UserGroup{ObjectMeta: metav1.ObjectMeta{Name: "lab"}}
+	if err := k8sClient.Create(context.Background(), lab); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = k8sClient.Delete(context.Background(), lab) })
+	waitFor(t, func() bool {
+		return put(root, `{"items":[{"condition":"group = lab","maxPriority":1}]}`) == http.StatusOK
+	})
 	if code := put(root, `{"items":[{"condition":"group = lab","maxPriority":100},{"condition":"user = pa-alice","maxPriority":200}]}`); code != http.StatusOK {
 		t.Fatalf("put: %d", code)
 	}

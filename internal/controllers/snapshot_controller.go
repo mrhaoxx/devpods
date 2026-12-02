@@ -72,8 +72,12 @@ func (r *DevPodSnapshotReconciler) Reconcile(ctx context.Context, req ctrl.Reque
 	// the controller creates the Secret, patches the CR to swap
 	// pushAuth → pushSecretRef, and requeues.
 	if snap.Spec.PushAuth != nil {
-		if err := r.materializePushAuth(ctx, &snap); err != nil {
+		why, err := r.materializePushAuth(ctx, &snap)
+		if err != nil {
 			return ctrl.Result{}, fmt.Errorf("materialize push auth: %w", err)
+		}
+		if why != "" {
+			return ctrl.Result{}, r.setFailed(ctx, &snap, "%s", why)
 		}
 		return ctrl.Result{Requeue: true}, nil
 	}
@@ -122,6 +126,13 @@ func (r *DevPodSnapshotReconciler) Reconcile(ctx context.Context, req ctrl.Reque
 
 	var pushSecret *string
 	if snap.Spec.PushSecretRef != nil {
+		why, err := r.notItsPushSecret(ctx, &snap, dp.Spec.Owner, snap.Spec.PushSecretRef.Name)
+		if err != nil {
+			return ctrl.Result{}, err
+		}
+		if why != "" {
+			return ctrl.Result{}, r.setFailed(ctx, &snap, "%s", why)
+		}
 		pushSecret = &snap.Spec.PushSecretRef.Name
 	}
 	image := r.SnapshotImage
@@ -138,10 +149,18 @@ func (r *DevPodSnapshotReconciler) Reconcile(ctx context.Context, req ctrl.Reque
 		return ctrl.Result{}, fmt.Errorf("set ownerref on job: %w", err)
 	}
 	if err := r.Create(ctx, job); err != nil {
-		if apierrors.IsAlreadyExists(err) {
-			return ctrl.Result{Requeue: true}, nil
+		if !apierrors.IsAlreadyExists(err) {
+			return ctrl.Result{}, fmt.Errorf("create snapshot job: %w", err)
 		}
-		return ctrl.Result{}, fmt.Errorf("create snapshot job: %w", err)
+		// made before, its status not written (a conflict): take it up —
+		// not made again and again, nor pushed twice once it is gone
+		var there batchv1.Job
+		if err := r.Get(ctx, client.ObjectKeyFromObject(job), &there); err != nil {
+			return ctrl.Result{}, fmt.Errorf("get snapshot job: %w", err)
+		}
+		if !metav1.IsControlledBy(&there, &snap) {
+			return ctrl.Result{}, r.setFailed(ctx, &snap, "Job %q is there and is not this snapshot's", job.Name)
+		}
 	}
 
 	return ctrl.Result{}, r.setRunning(ctx, &snap, job.Name)
@@ -277,15 +296,45 @@ func (r *DevPodSnapshotReconciler) dropSuperseded(ctx context.Context, snap *dev
 	return nil
 }
 
+// notItsPushSecret: why the Secret name is not one snap may push with
+// ("": it may) — another user's saved registry credentials, or what was
+// typed for another snapshot — whoever wrote snap. A Secret that is not
+// there is the push's to fail on, as before.
+func (r *DevPodSnapshotReconciler) notItsPushSecret(ctx context.Context, snap *devpodv1alpha1.DevPodSnapshot, owner, name string) (string, error) {
+	var sec corev1.Secret
+	if err := r.Get(ctx, types.NamespacedName{Name: name, Namespace: snap.Namespace}, &sec); err != nil {
+		if apierrors.IsNotFound(err) {
+			return "", nil
+		}
+		return "", fmt.Errorf("get push secret: %w", err)
+	}
+	if c := metav1.GetControllerOf(&sec); c != nil && c.Kind == "DevPodSnapshot" && c.UID != snap.UID {
+		// typed for another save: the same DevPod's alone (a save tried
+		// again pushes with what was typed for the one that failed)
+		var other devpodv1alpha1.DevPodSnapshot
+		if err := r.Get(ctx, types.NamespacedName{Name: c.Name, Namespace: snap.Namespace}, &other); err != nil ||
+			other.UID != c.UID || other.Spec.DevPodName != snap.Spec.DevPodName {
+			return fmt.Sprintf("Secret %q holds the credentials typed for another DevPod's snapshot", name), nil
+		}
+	}
+	saved := sec.Labels[devpodv1alpha1.RegistryCredentialsLabel] == "true" || strings.HasPrefix(name, devpodv1alpha1.RegistryCredentialsSecretPrefix)
+	if saved && (sec.Labels[devpodv1alpha1.OwnerLabel] != owner || name != devpodv1alpha1.RegistryCredentialsSecretName(owner)) {
+		return fmt.Sprintf("Secret %q is another user's saved registry credentials, not %s's", name, owner), nil
+	}
+	return "", nil
+}
+
 // materializePushAuth creates a dockerconfigjson Secret from inline
-// credentials, sets pushSecretRef, and clears pushAuth in one update.
-func (r *DevPodSnapshotReconciler) materializePushAuth(ctx context.Context, snap *devpodv1alpha1.DevPodSnapshot) error {
+// credentials, sets pushSecretRef, and clears pushAuth in one update. A
+// Secret of that name already there and not snap's is neither written
+// nor taken: pushAuth is cleared and why is said (snap then fails).
+func (r *DevPodSnapshotReconciler) materializePushAuth(ctx context.Context, snap *devpodv1alpha1.DevPodSnapshot) (why string, err error) {
 	auth := snap.Spec.PushAuth
 	registry := registryFromImage(snap.Spec.Image)
 
 	dockerCfg, err := buildDockerConfigJSON(registry, auth.Username, auth.Password)
 	if err != nil {
-		return fmt.Errorf("build docker config: %w", err)
+		return "", fmt.Errorf("build docker config: %w", err)
 	}
 
 	secretName := snap.Name + "-auth"
@@ -300,15 +349,28 @@ func (r *DevPodSnapshotReconciler) materializePushAuth(ctx context.Context, snap
 		},
 	}
 	if err := controllerutil.SetControllerReference(snap, sec, r.Scheme); err != nil {
-		return fmt.Errorf("set ownerref on auth secret: %w", err)
+		return "", fmt.Errorf("set ownerref on auth secret: %w", err)
 	}
-	if err := r.Create(ctx, sec); err != nil && !apierrors.IsAlreadyExists(err) {
-		return fmt.Errorf("create auth secret: %w", err)
+	if err := r.Create(ctx, sec); err != nil {
+		if !apierrors.IsAlreadyExists(err) {
+			return "", fmt.Errorf("create auth secret: %w", err)
+		}
+		var there corev1.Secret
+		if err := r.Get(ctx, types.NamespacedName{Name: secretName, Namespace: snap.Namespace}, &there); err != nil {
+			return "", fmt.Errorf("get auth secret: %w", err)
+		}
+		if !metav1.IsControlledBy(&there, snap) {
+			snap.Spec.PushAuth = nil // (the password is not kept in the snapshot)
+			if err := r.Update(ctx, snap); err != nil {
+				return "", err
+			}
+			return fmt.Sprintf("Secret %q is there already and is not this snapshot's: the credentials typed for it are not written into it", secretName), nil
+		}
 	}
 
 	snap.Spec.PushAuth = nil
 	snap.Spec.PushSecretRef = &devpodv1alpha1.LocalObjectRef{Name: secretName}
-	return r.Update(ctx, snap)
+	return "", r.Update(ctx, snap)
 }
 
 func registryFromImage(image string) string {

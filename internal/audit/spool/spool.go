@@ -48,6 +48,16 @@ func (l Level) String() string {
 // when even a batch no longer fits.
 var ErrFull = errors.New("spool full")
 
+// ErrHole is returned for a write that would leave a hole of more than
+// maxHole past what the file holds.
+var ErrHole = errors.New("audit spool: write far past the end of the file")
+
+// maxHole: how far past what a file holds a write may land — pipelined
+// writes arrive a little out of order (OpenSSH sftp keeps 2 MiB in
+// flight); further is an offset the writer chose, billed and uploaded as
+// zeros if taken.
+const maxHole = 64 << 20
+
 // Spool accounts disk usage of the spool directory.
 type Spool struct {
 	dir     string
@@ -173,6 +183,9 @@ func (f *File) Write(p []byte) (int, error) {
 func (f *File) WriteAt(p []byte, off int64) (int, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	if off < 0 || off > f.size+maxHole {
+		return 0, ErrHole
+	}
 	if err := f.account(off + int64(len(p))); err != nil {
 		return 0, err
 	}

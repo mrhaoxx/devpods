@@ -10,6 +10,9 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"net/url"
+	"slices"
+	"strings"
 	"sync/atomic"
 	"time"
 
@@ -43,7 +46,7 @@ func (p *HTTPProxy) record(w http.ResponseWriter, r *http.Request, dp *devpodv1a
 	row := store.HTTPRequestRow{
 		TS: start.UTC(), Cluster: cluster, Node: node, DevPod: dp.Name, DevPodUID: string(dp.UID), Owner: dp.Spec.Owner,
 		Port: uint16(port), Access: httpauth.Access(dp, port), Method: r.Method, Host: r.Host,
-		Path: r.URL.Path, Query: r.URL.RawQuery, ClientIP: clientIP, ForwardedFor: r.Header.Get("X-Forwarded-For"),
+		Path: r.URL.Path, Query: auditQuery(r.URL), ClientIP: clientIP, ForwardedFor: r.Header.Get("X-Forwarded-For"),
 		UserAgent: r.UserAgent(), RequestID: ulid.MustNew(ulid.Timestamp(start), ulid.DefaultEntropy()).String(),
 	}
 	cw := &countingWriter{ResponseWriter: w}
@@ -58,6 +61,22 @@ func (p *HTTPProxy) record(w http.ResponseWriter, r *http.Request, dp *devpodv1a
 		row.DurationMS = uint32(p.Now().Sub(start) / time.Millisecond)
 		p.Audit.Record(row)
 	}
+}
+
+// auditQuery: the query of u as recorded — on the sign-in path without
+// the ticket (a minute's key to the port as its user: whoever reads the
+// audit does not sign in with it), the rest as sent.
+func auditQuery(u *url.URL) string {
+	if u.Path != httpauth.AuthPath {
+		return u.RawQuery
+	}
+	parts := strings.Split(u.RawQuery, "&")
+	parts = slices.DeleteFunc(parts, func(kv string) bool {
+		k, _, _ := strings.Cut(kv, "=")
+		k, err := url.QueryUnescape(k)
+		return err != nil || k == "t"
+	})
+	return strings.Join(parts, "&")
 }
 
 // countingWriter is the answer to one request as sent: its status and the

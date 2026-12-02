@@ -44,7 +44,7 @@ func (s *Server) handleAdminListDevPods(w http.ResponseWriter, r *http.Request) 
 			Running: dp.Spec.Running,
 		}
 		if dp.Spec.Pod != nil {
-			lim := PodLimits(&dp.Spec.Pod.Spec)
+			lim := QuotaCompute(&dp.Spec.Pod.Spec)
 			if c := lim.Cpu(); !c.IsZero() {
 				item.CPU = c.String()
 			}

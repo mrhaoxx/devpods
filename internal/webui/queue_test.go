@@ -75,6 +75,16 @@ func TestPriorityCap(t *testing.T) {
 	s, _ := newServer(t)
 	queueOn(s)
 	s.Admins = map[string]bool{"pc-root": true}
+	// (a rule naming a group gives something only while the group is there)
+	lab := &devpodv1alpha1.UserGroup{ObjectMeta: metav1.ObjectMeta{Name: "pc-lab"}, Spec: devpodv1alpha1.UserGroupSpec{Members: []string{"pc-bob"}}}
+	if err := k8sClient.Create(context.Background(), lab); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = k8sClient.Delete(context.Background(), lab) })
+	waitFor(t, func() bool {
+		var l devpodv1alpha1.UserGroupList
+		return k8sClient.List(context.Background(), &l) == nil && len(l.Items) > 0
+	})
 	priorityRules(t, map[string]devpodv1alpha1.JobPriorityRuleSpec{
 		"pc-alice":  {Condition: "user = pc-alice", MaxPriority: 200},
 		"pc-lab":    {Condition: "group = pc-lab", MaxPriority: 100},
@@ -131,6 +141,21 @@ func TestMeQueueFeature(t *testing.T) {
 		var me struct{ Features map[string]bool }
 		if rec.Code != http.StatusOK || json.Unmarshal(rec.Body.Bytes(), &me) != nil || me.Features["queue"] != on {
 			t.Fatalf("queue %v: %d %s", on, rec.Code, rec.Body)
+		}
+	}
+}
+
+// A rank says its job's UID: its job's SSH key is of that job, not of its
+// id alone (which is used again once a job is gone).
+func TestRankSaysItsJobUID(t *testing.T) {
+	p, _ := queueRig(t, "qu", "qu-alice")
+	gpuMachine(t, p.n2)
+	id := submit(t, p, "qu-alice", 1, 1, nil)
+	roundUntil(t, p, id, devpodv1alpha1.JobStarting)
+	j := jobNow(t, id)
+	for _, d := range ranksBecome(t, id, 1) {
+		if got := d.Annotations[devpodv1alpha1.JobUIDAnnotation]; got == "" || got != string(j.UID) {
+			t.Fatalf("rank %s says job UID %q — want %q", d.Name, got, j.UID)
 		}
 	}
 }

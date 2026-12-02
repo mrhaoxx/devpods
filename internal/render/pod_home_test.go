@@ -161,3 +161,21 @@ func TestRankPodRulesNarrowed(t *testing.T) {
 		t.Errorf("an admin's term %+v — want only the job's key resolved", got)
 	}
 }
+
+// The owner names a directory on the machine (its home): what is not a
+// user's name — a path, from a DevPod written before the API checked it —
+// makes no Pod at all.
+func TestPodOwnerNotAName(t *testing.T) {
+	c := cfg()
+	c.Spec.HomeDir = &devpodv1alpha1.HomeDirSpec{HostPathPrefix: "/afs/home", MountPrefix: "/home"}
+	for _, owner := range []string{"../../etc", "a/b", "..", "", "Alice"} {
+		dp := minimalDevPod()
+		dp.Spec.Owner = owner
+		if pod, err := render.Pod(dp, c); err == nil {
+			t.Errorf("owner %q: rendered, home %v", owner, pod.Spec.Volumes)
+		}
+	}
+	if _, err := render.Pod(minimalDevPod(), c); err != nil {
+		t.Fatalf("owner alice: %v", err)
+	}
+}

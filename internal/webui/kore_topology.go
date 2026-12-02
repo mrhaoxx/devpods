@@ -8,6 +8,7 @@ import (
 	"context"
 	"encoding/json"
 	"net/http"
+	"slices"
 	"sort"
 	"strings"
 
@@ -222,5 +223,29 @@ func (s *Server) handleDevPodTopology(w http.ResponseWriter, r *http.Request) {
 		s.writeJSON(w, http.StatusOK, empty)
 		return
 	}
+	if !sess.Admin {
+		node = anonymousTopology(node, dp.Name)
+	}
 	s.writeJSON(w, http.StatusOK, map[string]any{"node": node, "cpuset": mine})
+}
+
+// anonymousTopology: node as the owner of devpod sees it — others' cores
+// as cores only: not whose Pods (or containers) hold them, nor who else is
+// in a pool with it.
+func anonymousTopology(node nodeTopology, devpod string) nodeTopology {
+	out := node
+	out.Allocations = make([]koreAlloc, len(node.Allocations))
+	for i, a := range node.Allocations {
+		if a.DevPod == devpod {
+			out.Allocations[i] = a
+		} else {
+			out.Allocations[i] = koreAlloc{Cpuset: a.Cpuset}
+		}
+	}
+	out.Pools = make([]korePool, len(node.Pools))
+	for i, p := range node.Pools {
+		p.Members = slices.DeleteFunc(slices.Clone(p.Members), func(m string) bool { return m != devpod })
+		out.Pools[i] = p
+	}
+	return out
 }

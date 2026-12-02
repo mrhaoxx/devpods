@@ -66,6 +66,11 @@ func KoreTransformForTest(items []map[string]any, devpodNS string) []nodeTopolog
 
 func (s *Server) HandleDevPodTopologyForTest() http.HandlerFunc { return s.handleDevPodTopology }
 
+// KoreAnonymousForTest: node as the owner of devpod sees it.
+func KoreAnonymousForTest(node nodeTopology, devpod string) nodeTopology {
+	return anonymousTopology(node, devpod)
+}
+
 func (s *Server) FreshSessionForTest(w http.ResponseWriter, r *http.Request) (Session, bool) {
 	return s.freshSession(w, r)
 }
@@ -219,6 +224,7 @@ func (s *Server) EventFromForTest(r *http.Request, sess Session) store.EventRow 
 }
 
 func (s *Server) HandlePutDevPodYAMLForTest() http.HandlerFunc { return s.handlePutDevPodYAML }
+func (s *Server) HandleGetDevPodYAMLForTest() http.HandlerFunc { return s.handleGetDevPodYAML }
 
 // QueueAllowedForTest: the queue's view of the console's own cluster would
 // give owner's entry — a DevPod with spec, or a one-rank job of spec — machine.
@@ -317,3 +323,13 @@ func (s *Server) SetSimTTLForTest(d time.Duration) { s.simTTLOverride = d }
 // SchedNodeFixForTest: how the simulation sees envtest's nodes (no kubelet
 // makes them Ready, nor says how many Pods they take).
 func (s *Server) SchedNodeFixForTest(fix func(*corev1.Node) *corev1.Node) { s.schedNodeFix = fix }
+func (s *Server) HandleDeleteGroupForTest() http.HandlerFunc              { return s.handleDeleteGroup }
+
+func (s *Server) SnapshotLogsForTest(ctx context.Context, name string) func(context.Context) (io.ReadCloser, error) {
+	return s.snapshotLogs(ctx, name)
+}
+
+func AskOfPodForTest(spec *corev1.PodSpec) (gpus, milliCPU int64) {
+	a := askOfPod(spec)
+	return a.GPU, a.CPU
+}

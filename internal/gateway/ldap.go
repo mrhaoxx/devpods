@@ -57,9 +57,11 @@ type ldapSource struct {
 	connMu sync.Mutex
 	conn   *ldap.Conn
 
-	cacheMu sync.RWMutex
-	cache   map[string]*ldapCacheEntry
-	flight  singleflight.Group
+	cacheMu   sync.RWMutex
+	cache     map[string]*ldapCacheEntry
+	pos, neg  int       // entries with keys, and of names that are nobody's
+	lastSweep time.Time // of the expired entries
+	flight    singleflight.Group
 
 	warnMu   sync.Mutex
 	lastWarn map[string]time.Time // key: "username|errClass"
@@ -208,8 +210,7 @@ func (s *ldapSource) Resolve(ctx context.Context, username string) (ResolveResul
 			}
 			return nil, lerr
 		}
-		s.cache[username] = &ldapCacheEntry{keys: keys, fetchedAt: now}
-		s.updateCacheGaugesLocked()
+		s.installLocked(username, &ldapCacheEntry{keys: keys, fetchedAt: now}, now)
 		if keys == nil {
 			LDAPLookupsTotal.WithLabelValues("miss").Inc()
 			return nil, ErrIdentityNotFound
@@ -245,19 +246,64 @@ func resolveResultFromEntry(e *ldapCacheEntry, stale bool) (ResolveResult, error
 	return ResolveResult{Keys: e.keys, ServedStale: stale}, nil
 }
 
-// updateCacheGaugesLocked samples len(cache) into the positive/negative
-// gauges. Caller MUST hold cacheMu.
-func (s *ldapSource) updateCacheGaugesLocked() {
-	var pos, neg int
-	for _, v := range s.cache {
-		if v.keys == nil {
-			neg++
-		} else {
-			pos++
+// ldapMaxNegative: the names that are nobody's the cache keeps at most.
+var ldapMaxNegative = 10000
+
+// maxLDAPWarnKeys: the (name, error) pairs whose last warning is kept.
+const maxLDAPWarnKeys = 4096
+
+// installLocked caches e for username — the names tried before signing
+// in are the client's to choose, so: the expired entries are swept (at
+// most once a NegativeCacheTTL), and past ldapMaxNegative a name that is
+// nobody's is not kept. Caller MUST hold cacheMu.
+func (s *ldapSource) installLocked(username string, e *ldapCacheEntry, now time.Time) {
+	if now.Sub(s.lastSweep) >= s.cfg.NegativeCacheTTL {
+		s.lastSweep = now
+		for k, v := range s.cache {
+			if now.Sub(v.fetchedAt) >= s.ttl(v)+s.cfg.StaleGrace {
+				s.dropLocked(k)
+			}
 		}
 	}
-	LDAPCacheEntries.WithLabelValues("positive").Set(float64(pos))
-	LDAPCacheEntries.WithLabelValues("negative").Set(float64(neg))
+	s.dropLocked(username)
+	if e.keys == nil && s.neg >= ldapMaxNegative {
+		s.updateCacheGaugesLocked()
+		return
+	}
+	s.cache[username] = e
+	if e.keys == nil {
+		s.neg++
+	} else {
+		s.pos++
+	}
+	s.updateCacheGaugesLocked()
+}
+
+func (s *ldapSource) dropLocked(username string) {
+	v, ok := s.cache[username]
+	if !ok {
+		return
+	}
+	delete(s.cache, username)
+	if v.keys == nil {
+		s.neg--
+	} else {
+		s.pos--
+	}
+}
+
+func (s *ldapSource) ttl(e *ldapCacheEntry) time.Duration {
+	if e.keys == nil {
+		return s.cfg.NegativeCacheTTL
+	}
+	return s.cfg.CacheTTL
+}
+
+// updateCacheGaugesLocked sets the positive/negative gauges from the
+// counts. Caller MUST hold cacheMu.
+func (s *ldapSource) updateCacheGaugesLocked() {
+	LDAPCacheEntries.WithLabelValues("positive").Set(float64(s.pos))
+	LDAPCacheEntries.WithLabelValues("negative").Set(float64(s.neg))
 }
 
 // liveLookup performs one round-trip against LDAP. Returns
@@ -312,6 +358,11 @@ func (s *ldapSource) liveLookup(ctx context.Context, username string) ([]ssh.Pub
 	}
 	if len(res.Entries) == 0 {
 		return nil, nil
+	}
+	if len(res.Entries) > 1 { // a name is one entry: not whichever is listed first
+		werr := fmt.Errorf("ldap: %d entries for %q under %s: refused", len(res.Entries), username, s.cfg.BaseDN)
+		s.warnRateLimited(username, werr)
+		return nil, werr
 	}
 	vals := res.Entries[0].GetAttributeValues(s.pubkeyAttr)
 	keys := make([]ssh.PublicKey, 0, len(vals))
@@ -399,7 +450,16 @@ func (s *ldapSource) warnRateLimited(username string, err error) {
 	last, seen := s.lastWarn[key]
 	fresh := !seen || now.Sub(last) >= time.Minute
 	if fresh {
-		s.lastWarn[key] = now
+		if len(s.lastWarn) >= maxLDAPWarnKeys { // (names are the client's to choose)
+			for k, at := range s.lastWarn {
+				if now.Sub(at) >= time.Minute {
+					delete(s.lastWarn, k)
+				}
+			}
+		}
+		if len(s.lastWarn) < maxLDAPWarnKeys {
+			s.lastWarn[key] = now
+		}
 	}
 	s.warnMu.Unlock()
 	attrs := []any{"username", username, "err_class", cls, "err", err.Error()}
@@ -458,6 +518,24 @@ func SetLDAPClockForTesting(src IdentitySource, now func() time.Time) {
 	if ls, ok := src.(*ldapSource); ok {
 		ls.clock = now
 	}
+}
+
+// LDAPCacheLenForTesting: the entries the source's cache holds.
+func LDAPCacheLenForTesting(src IdentitySource) int {
+	ls, ok := src.(*ldapSource)
+	if !ok {
+		return 0
+	}
+	ls.cacheMu.RLock()
+	defer ls.cacheMu.RUnlock()
+	return len(ls.cache)
+}
+
+// SetLDAPMaxNegativeForTesting sets ldapMaxNegative; the func restores it.
+func SetLDAPMaxNegativeForTesting(n int) func() {
+	old := ldapMaxNegative
+	ldapMaxNegative = n
+	return func() { ldapMaxNegative = old }
 }
 
 // ResetLDAPConnForTesting drops the bound LDAP connection so the next

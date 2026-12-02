@@ -590,3 +590,47 @@ func TestAuditAPI(t *testing.T) {
 		}
 	})
 }
+
+// An admin's token without an admin scope reads the audit as its owner
+// would as anyone else — held to their own; with admin:read, as an admin.
+// (Who may see everything is the token's to say, not only its owner's.)
+func TestAuditTokenNotAdminWithoutScope(t *testing.T) {
+	setupSuite(t)
+	ctx := context.Background()
+	u := &devpodv1alpha1.User{ObjectMeta: metav1.ObjectMeta{Name: "gt-root"}, Spec: devpodv1alpha1.UserSpec{Admin: true}}
+	if err := k8sClient.Create(ctx, u); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = k8sClient.Delete(ctx, u) })
+	waitUser(t, "gt-root")
+	s, sm, st, _ := auditRig(t)
+	mint := func(rules []devpodv1alpha1.AccessRule, scopes ...string) string {
+		b, _ := json.Marshal(map[string]any{"name": "t", "scopes": scopes, "rules": rules})
+		var tok string
+		waitFor(t, func() bool {
+			rec := route(t, s, "POST", "/api/me/tokens", forge(sm, "gt-root", true), string(b))
+			var out struct{ Token string }
+			_ = json.Unmarshal(rec.Body.Bytes(), &out)
+			tok = out.Token
+			return rec.Code == http.StatusCreated
+		})
+		return tok
+	}
+	ask := func(tok string) *httptest.ResponseRecorder {
+		var rec *httptest.ResponseRecorder
+		waitFor(t, func() bool { // a token is known once the cache has it
+			req := httptest.NewRequest("GET", "/api/audit/sessions?user=gl-bob", nil)
+			req.Header.Set("Authorization", "Bearer "+tok)
+			rec = httptest.NewRecorder()
+			s.Routes().ServeHTTP(rec, req)
+			return rec.Code != http.StatusUnauthorized
+		})
+		return rec
+	}
+	if rec := ask(mint(nil, "audit:read")); rec.Code != http.StatusOK || st.sessF.Scope == nil || st.sessF.Scope.User != "gt-root" {
+		t.Fatalf("audit:read alone: %d, the store saw scope %+v — want it held to gt-root's own", rec.Code, st.sessF.Scope)
+	}
+	if rec := ask(mint(nil, "audit:read", "admin:read")); rec.Code != http.StatusOK || st.sessF.Scope != nil {
+		t.Fatalf("with admin:read: %d, scope %+v — want an admin's view", rec.Code, st.sessF.Scope)
+	}
+}

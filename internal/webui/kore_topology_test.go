@@ -5,7 +5,9 @@
 package webui_test
 
 import (
+	"encoding/json"
 	"net/http"
+	"strings"
 	"testing"
 
 	"github.com/mrhaoxx/devpod/internal/webui"
@@ -90,5 +92,34 @@ func TestKoreTopologyTransform(t *testing.T) {
 	}
 	if len(n.Pools) != 1 || n.Pools[0].Name != "team-hpl" || len(n.Pools[0].Members) != 2 {
 		t.Fatalf("pools = %+v", n.Pools)
+	}
+}
+
+// A DevPod's owner sees the layout of its machine with others' cores as
+// cores only: not whose Pods hold them, nor who is in a pool with it.
+func TestKoreTopologyAnonymous(t *testing.T) {
+	item := map[string]any{
+		"apiVersion": "kore.zjusct.io/v1alpha1", "kind": "KoreNodeTopology", "metadata": map[string]any{"name": "node-a"},
+		"status": map[string]any{
+			"allocations": []any{
+				map[string]any{"pod": "devpods/star-a100", "container": "dev", "cpuset": "2-3"},
+				map[string]any{"pod": "devpods/bob-secret", "container": "dev", "cpuset": "4"},
+				map[string]any{"pod": "other-ns/somepod", "container": "app", "cpuset": "6"},
+			},
+			"pools": []any{map[string]any{"name": "team", "cpuset": "8-15", "members": []any{"star-a100", "bob-other"}}},
+		},
+	}
+	n := webui.KoreAnonymousForTest(webui.KoreTransformForTest([]map[string]any{item}, "devpods")[0], "star-a100")
+	b, _ := json.Marshal(n)
+	for _, leak := range []string{"bob-secret", "bob-other", "somepod", "other-ns"} {
+		if strings.Contains(string(b), leak) {
+			t.Errorf("%s in what the owner sees: %s", leak, b)
+		}
+	}
+	if len(n.Allocations) != 3 || n.Allocations[0].DevPod != "star-a100" || n.Allocations[1].Cpuset != "4" || n.Allocations[2].Cpuset != "6" {
+		t.Fatalf("allocations %+v — want all three, cores kept, its own named", n.Allocations)
+	}
+	if len(n.Pools) != 1 || len(n.Pools[0].Members) != 1 || n.Pools[0].Members[0] != "star-a100" || n.Pools[0].Cpuset != "8-15" {
+		t.Fatalf("pools %+v", n.Pools)
 	}
 }

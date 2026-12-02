@@ -26,7 +26,17 @@ func TestParseSCPCommand(t *testing.T) {
 		{"ls -t", 0, false},
 		{"scp", 0, false},
 		{"scp a b", 0, false},
-		{"scp -t -f x", 0, false},
+		// scp itself: -f is looked at first (a download), and an option's
+		// value is not where its options end
+		{"scp -t -f x", SCPSource, true},
+		{"scp -tf x", SCPSource, true},
+		{"scp -l 100 -t /x", SCPSink, true},
+		{"scp -l100 -t /x", SCPSink, true},
+		{"scp -o Foo=bar -f x", SCPSource, true},
+		{"scp -i key -P 22 -S ssh -t x", SCPSink, true},
+		{"scp -qt x", SCPSink, true},
+		{"scp -c aes128-ctr -rf x", SCPSource, true},
+		{"scp -l", 0, false},
 	}
 	for _, c := range cases {
 		mode, ok := ParseSCPCommand(c.cmd)

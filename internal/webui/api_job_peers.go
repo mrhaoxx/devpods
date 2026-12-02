@@ -104,6 +104,10 @@ func (s *Server) handleJobPeerAction(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
+	if e := boundMayChange(sess, j, "change"); e != nil {
+		s.writeServerErr(w, e)
+		return
+	}
 	roleName, action := r.PathValue("role"), r.PathValue("action")
 	index, err := strconv.Atoi(r.PathValue("index"))
 	first, n := j.Spec.RoleRanks(roleName)

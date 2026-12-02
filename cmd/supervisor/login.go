@@ -8,6 +8,8 @@ import (
 	"bytes"
 	"fmt"
 	"os"
+	"path/filepath"
+	"strconv"
 	"strings"
 	"syscall"
 
@@ -89,7 +91,7 @@ func shQuote(s string) string { return execline.Quote(s) }
 func runLogin(args []string) int {
 	want := os.Getenv("DEVPOD_ACTIVE_SHELL") // sshd's SetEnv
 	if want == "" {
-		want = pid1Env("DEVPOD_SHELL")
+		want = supervisorEnv("/proc", os.Getppid(), "DEVPOD_SHELL")
 	}
 	env := withEnv(os.Environ(), "DEVPOD_LOGIN", want)
 	env = withEnv(env, "DEVPOD_LOGIN_CMD", loginCommand(args))
@@ -110,17 +112,39 @@ func withEnv(env []string, k, v string) []string {
 	return append(out, k+"="+v)
 }
 
-// pid1Env reads one variable of the container's PID 1 (the supervisor),
-// for a session whose environment lacks it.
-func pid1Env(k string) string {
-	b, err := os.ReadFile("/proc/1/environ")
-	if err != nil {
-		return ""
-	}
-	for _, kv := range bytes.Split(b, []byte{0}) {
-		if v, ok := strings.CutPrefix(string(kv), k+"="); ok {
-			return v
+// supervisorEnv reads one variable of the supervisor — found up pid's
+// parents in proc (its comm is the binary's name, cut to 15) — for a
+// session whose environment lacks it. Not PID 1: in a DevPod sharing the
+// host's PIDs that is the node's own init.
+func supervisorEnv(proc string, pid int, k string) string {
+	for hops := 0; pid > 0 && hops < 16; hops++ {
+		dir := filepath.Join(proc, strconv.Itoa(pid))
+		if comm, _ := os.ReadFile(filepath.Join(dir, "comm")); strings.HasPrefix(string(comm), "devpod-supervis") {
+			b, err := os.ReadFile(filepath.Join(dir, "environ"))
+			if err != nil {
+				return ""
+			}
+			for _, kv := range bytes.Split(b, []byte{0}) {
+				if v, ok := strings.CutPrefix(string(kv), k+"="); ok {
+					return v
+				}
+			}
+			return ""
 		}
+		stat, err := os.ReadFile(filepath.Join(dir, "stat"))
+		if err != nil {
+			return ""
+		}
+		// pid (comm) state ppid …: comm may hold spaces, so after its ')'
+		rest := string(stat)
+		if i := strings.LastIndexByte(rest, ')'); i >= 0 {
+			rest = rest[i+1:]
+		}
+		f := strings.Fields(rest)
+		if len(f) < 2 {
+			return ""
+		}
+		pid, _ = strconv.Atoi(f[1])
 	}
 	return ""
 }

@@ -306,6 +306,10 @@ func rankDevPodAt(job *devpodv1alpha1.Job, rank int32, node, ns, master string, 
 	}
 	labels := map[string]string{jobLabel: job.Name}
 	annotations := map[string]string{attemptAnnotation: itoa(job.Status.Attempts + 1)}
+	if job.UID != "" {
+		// its job's SSH key is of this job, not of an id used again (jobkey)
+		annotations[devpodv1alpha1.JobUIDAnnotation] = string(job.UID)
+	}
 	if role != nil {
 		labels[jobRoleLabel], annotations[jobRoleIndexAnnotation] = role.Name, itoa(roleIndex)
 		// its Pod says its role too: rules about other Pods name it so

@@ -121,28 +121,30 @@ func transportFor(cfg *rest.Config) (http.RoundTripper, error) {
 	return rest.HTTPWrappersForConfig(cfg, tr)
 }
 
-// write sends one frame.
-func (c *Conn) write(frame []byte) error {
+// write sends one frame, within ctx: a container that does not read its
+// stdin stops the API server reading, and a write that cannot go through
+// is given up with ctx (the caller's request), not waited on for ever.
+func (c *Conn) write(ctx context.Context, frame []byte) error {
 	c.wmu.Lock()
 	defer c.wmu.Unlock()
-	return c.ws.Write(context.Background(), websocket.MessageBinary, frame)
+	return c.ws.Write(ctx, websocket.MessageBinary, frame)
 }
 
 // Stdin writes p to the container's stdin.
-func (c *Conn) Stdin(p []byte) error {
-	return c.write(append([]byte{Stdin}, p...))
+func (c *Conn) Stdin(ctx context.Context, p []byte) error {
+	return c.write(ctx, append([]byte{Stdin}, p...))
 }
 
 // CloseStdin ends the container's stdin (it reads EOF when its stdin is
 // once-only).
-func (c *Conn) CloseStdin() error {
-	return c.write([]byte{closeStream, Stdin})
+func (c *Conn) CloseStdin(ctx context.Context) error {
+	return c.write(ctx, []byte{closeStream, Stdin})
 }
 
 // Resize sets the container's terminal to cols × rows.
-func (c *Conn) Resize(cols, rows uint16) error {
+func (c *Conn) Resize(ctx context.Context, cols, rows uint16) error {
 	b, _ := json.Marshal(struct{ Width, Height uint16 }{cols, rows})
-	return c.write(append([]byte{Resize}, b...))
+	return c.write(ctx, append([]byte{Resize}, b...))
 }
 
 // Read is the next frame from the container: its channel (Stdout, Stderr,

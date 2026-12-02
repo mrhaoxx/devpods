@@ -21,6 +21,7 @@ import (
 
 	"github.com/mrhaoxx/devpod/internal/audit/store"
 	"github.com/mrhaoxx/devpod/internal/telemetry/wire"
+	"github.com/mrhaoxx/devpod/internal/webui/clusters"
 	"github.com/mrhaoxx/devpod/internal/webui/live"
 )
 
@@ -255,7 +256,7 @@ func TestIngest_RowsAlertsAndEvents(t *testing.T) {
 		events = append(events, uid+"/"+kind)
 		mu.Unlock()
 	}
-	t0 := time.Unix(5000, 0).UTC()
+	t0 := time.Now().Add(-time.Hour).UTC().Truncate(time.Second) // (a time within reason: kept as said)
 	recs := []wire.Record{
 		{K: wire.KProcEvent, PE: &wire.ProcEvent{TS: t0.Add(time.Minute), FirstSeen: t0, Event: "process_exit", Pid: 7, Start: 9, PPid: 3,
 			Exe: "/usr/bin/python3", Cmdline: "python x.py", Attr: &wire.Attr{Peer: "10.0.0.9:1", How: "tree"}}},
@@ -459,5 +460,124 @@ func TestIngest_TellsStateTheBoot(t *testing.T) {
 	in := live.Inputs{DevPods: []live.DevPodRef{{UID: "u1", Name: "d", Owner: "alice", Phase: "Running"}}}
 	if got := h.State.Snapshot(in).DevPods["u1"].Sessions; len(got) != 0 {
 		t.Fatalf("session of the previous boot still live: %+v", got)
+	}
+}
+
+// Over a cluster's link, only that cluster's DevPods are heard: every
+// cluster's DevPods hold the same key, and one cluster must not speak for
+// another's (their metrics, history, events). Not over a link (the
+// console's own cluster, or straight): as before.
+func TestIngest_OnlyItsLinksDevPods(t *testing.T) {
+	h := newHandler(&fakeStore{}, leaderTrue(), 10*time.Millisecond)
+	over := func(link string) *httptest.ResponseRecorder {
+		req := httptest.NewRequest(http.MethodPost, "/ingest/v1/batch", bytes.NewReader(body(t, wire.Header{V: wire.Version, DevPodUID: "u1", BootID: "boot1", FromSeq: 1, Seq: 1, TS: time.Now().UTC()}, []wire.Record{containerRec(1)})))
+		req.Header.Set("Authorization", "Bearer "+wire.Token(testKey, "u1"))
+		req.Header.Set("Content-Encoding", "zstd")
+		req.Header.Set("X-DevPod-UID", "u1")
+		if link != "" {
+			req = req.WithContext(clusters.WithLinkCluster(req.Context(), link))
+		}
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+		return rec
+	}
+	if rec := over("other"); rec.Code != http.StatusUnauthorized {
+		t.Fatalf("a DevPod of zjusct over another cluster's link: %d — want 401", rec.Code)
+	}
+	if rec := over("zjusct"); rec.Code != http.StatusOK {
+		t.Fatalf("over its own cluster's link: %d %s", rec.Code, rec.Body)
+	}
+}
+
+// A time a DevPod says is the DevPod's to say, within reason: one far in
+// the past or the future (each day of them a partition of its own, and a
+// batch's spread past what one insert may make) is taken as now.
+func TestIngest_TimesBounded(t *testing.T) {
+	st := &fakeStore{}
+	h := newHandler(st, leaderTrue(), 10*time.Millisecond)
+	old, future := time.Unix(1000, 0).UTC(), time.Date(3000, 1, 1, 0, 0, 0, 0, time.UTC)
+	recs := []wire.Record{
+		{K: wire.KContainer, C: &wire.Container{TS: old, CPU: 1}},
+		{K: wire.KProcEvent, PE: &wire.ProcEvent{TS: future, FirstSeen: old, Event: "process_exit", Pid: 1, Start: 1, Exe: "/bin/x"}},
+		{K: wire.KAlert, Alert: &wire.Alert{TS: future, Kind: "gap"}},
+	}
+	hdr := wire.Header{V: wire.Version, DevPodUID: "u1", BootID: "b", Seq: 1, TS: old}
+	acked(t, post(h, "u1", wire.Token(testKey, "u1"), body(t, hdr, recs)))
+	b := st.snapshot()[0]
+	now := time.Now()
+	near := func(what string, ts time.Time) {
+		if ts.Before(now.Add(-time.Minute)) || ts.After(now.Add(time.Minute)) {
+			t.Errorf("%s at %v — want about now", what, ts)
+		}
+	}
+	near("container sample", b.Containers[0].TS)
+	near("process exit", *b.ProcRows[0].ExitSeen)
+	near("process first seen", b.ProcRows[0].FirstSeen)
+	near("alert", b.Alerts[0].TS)
+	// a time within reason is kept as said
+	recent := now.Add(-time.Hour).UTC().Truncate(time.Second)
+	hdr.Seq = 2
+	acked(t, post(h, "u1", wire.Token(testKey, "u1"), body(t, hdr, []wire.Record{{K: wire.KContainer, C: &wire.Container{TS: recent, CPU: 1}}})))
+	if got := st.snapshot()[1].Containers[0].TS; !got.Equal(recent) {
+		t.Fatalf("an hour ago: %v — want %v", got, recent)
+	}
+}
+
+// What the handler keeps per DevPod is bounded by DevPod, not by what it
+// sends: boots it names, alert kinds it makes up; and a DevPod gone is
+// forgotten — its state here and live.
+func TestIngest_StateBounded(t *testing.T) {
+	st := &fakeStore{}
+	h := newHandler(st, leaderTrue(), time.Millisecond)
+	var mu sync.Mutex
+	var events []string
+	h.Events = func(uid, kind, detail string) { mu.Lock(); events = append(events, kind); mu.Unlock() }
+	tok := wire.Token(testKey, "u1")
+	for i := range 40 {
+		hdr := wire.Header{V: wire.Version, DevPodUID: "u1", BootID: fmt.Sprintf("boot-%d", i), Seq: 1, TS: time.Now().UTC()}
+		recs := []wire.Record{{K: wire.KContainer, C: &wire.Container{TS: time.Now(), CPU: 1}}, {K: wire.KAlert, Alert: &wire.Alert{TS: time.Now(), Kind: fmt.Sprintf("made-up-%d", i)}}}
+		rec := post(h, "u1", tok, body(t, hdr, recs))
+		if rec.Code == http.StatusTooManyRequests {
+			h.mu.Lock()
+			h.limiters = nil // (the rate is not what this tests)
+			h.mu.Unlock()
+			rec = post(h, "u1", tok, body(t, hdr, recs))
+		}
+		acked(t, rec)
+	}
+	h.mu.Lock()
+	boots, evented := len(h.written["u1"]), len(h.evented)
+	h.mu.Unlock()
+	if boots > maxBoots {
+		t.Errorf("%d boots kept for one DevPod — want at most %d", boots, maxBoots)
+	}
+	if evented > 1 || len(events) > 1 {
+		t.Errorf("made-up alert kinds: %d kept, %d events — want them as one", evented, len(events))
+	}
+	// gone: forgotten at the next sweep
+	gone := false
+	devpods := h.DevPods
+	h.DevPods = func(uid string) (string, string, string, bool) {
+		if gone && uid == "u1" {
+			return "", "", "", false
+		}
+		return devpods(uid)
+	}
+	if _, ok := h.State.LastSample("u1"); !ok {
+		t.Fatal("no live state to forget: the test would show nothing")
+	}
+	gone = true
+	h.sweep(time.Now().Add(sweepEvery + time.Second))
+	h.mu.Lock()
+	_, w := h.written["u1"]
+	_, k := h.known["u1"]
+	_, l := h.limiters["u1"]
+	left := len(h.evented)
+	h.mu.Unlock()
+	if w || k || l || left > 0 {
+		t.Errorf("a DevPod gone is still kept: written %v known %v limiter %v evented %d", w, k, l, left)
+	}
+	if _, ok := h.State.LastSample("u1"); ok {
+		t.Error("a DevPod gone is still in the live state")
 	}
 }

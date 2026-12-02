@@ -104,6 +104,10 @@ func (s *Server) listJobsFiltered(w http.ResponseWriter, r *http.Request, sess S
 		if text != "" && !strings.Contains(strings.ToLower(j.Spec.Title), text) && !strings.Contains(strings.ToLower(j.Name), text) {
 			return false
 		}
+		// a token that names its clusters: none of another
+		if !s.reaches(ctx, jobClustersOf(j, partitions)...) {
+			return false
+		}
 		// its owner's and admins' anywhere; another's where the caller is shown
 		return j.Spec.Owner == sess.User || sess.Admin || slices.ContainsFunc(jobClustersOf(j, partitions), shown)
 	}
@@ -199,6 +203,7 @@ func (s *Server) listJobsFiltered(w http.ResponseWriter, r *http.Request, sess S
 			}
 		}
 	}
+	f.Clusters = s.tokenOnly(ctx, f.Clusters) // a token that names its clusters: of those only
 	// a topic's own request (the jobs topic, worked out again at every
 	// change) asks the store no more often than a page polling would: what
 	// it said is kept storeMemoFor for the same viewer and question

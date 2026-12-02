@@ -14,6 +14,7 @@ import (
 	"crypto/x509/pkix"
 	"encoding/pem"
 	"errors"
+	"fmt"
 	"log/slog"
 	"math/big"
 	"net"
@@ -222,6 +223,12 @@ func fixtureLDAPWithSearchHook(t *testing.T, entries map[string][]string, hook f
 		if vals, ok := entries[uid]; ok {
 			_ = w.Write(r.NewSearchResponseEntry(
 				"uid="+uid+",ou=People,dc=example,dc=test",
+				gldap.WithAttributes(map[string][]string{"sshPublicKey": vals}),
+			))
+		}
+		if vals, ok := entries[uid+"#dup"]; ok { // a second entry of the same name, elsewhere
+			_ = w.Write(r.NewSearchResponseEntry(
+				"uid="+uid+",ou=Other,dc=example,dc=test",
 				gldap.WithAttributes(map[string][]string{"sshPublicKey": vals}),
 			))
 		}
@@ -668,4 +675,49 @@ func (w *lockedWriter) Write(p []byte) (int, error) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	return w.buf.Write(p)
+}
+
+// Names tried before signing in are the client's to choose: what the
+// cache keeps of them is bounded — expired entries are swept, and past a
+// cap a name that is nobody's is not kept at all.
+func TestLDAPSource_NegativeCacheBounded(t *testing.T) {
+	url, ca, srv := fixtureLDAP(t, map[string][]string{})
+	cfg, _ := validLDAPConfig(t)
+	cfg.URL, cfg.CAPath = url, ca
+	src := newLDAPSource(t, cfg)
+	t.Cleanup(func() { stopServer(t, src, srv) })
+	adv := withClock(t, src, time.Now())
+	restore := gateway.SetLDAPMaxNegativeForTesting(20)
+	t.Cleanup(restore)
+	for i := range 50 {
+		if _, err := src.Resolve(context.Background(), fmt.Sprintf("ghost-%d", i)); !errors.Is(err, gateway.ErrIdentityNotFound) {
+			t.Fatalf("ghost-%d: %v", i, err)
+		}
+	}
+	if n := gateway.LDAPCacheLenForTesting(src); n > 20 {
+		t.Fatalf("%d names that are nobody's kept — want at most 20", n)
+	}
+	adv(cfg.NegativeCacheTTL + cfg.StaleGrace + time.Minute)
+	if _, err := src.Resolve(context.Background(), "ghost-late"); !errors.Is(err, gateway.ErrIdentityNotFound) {
+		t.Fatal(err)
+	}
+	if n := gateway.LDAPCacheLenForTesting(src); n > 1 {
+		t.Fatalf("%d entries after they all expired — want them swept", n)
+	}
+}
+
+// A name the directory has more than one entry of is nobody's for certain:
+// refused, not the keys of whichever entry it lists first.
+func TestLDAPSource_SeveralEntriesRefused(t *testing.T) {
+	_, mine := ed25519Pubkey(t)
+	_, theirs := ed25519Pubkey(t)
+	url, ca, srv := fixtureLDAP(t, map[string][]string{"twin": {mine}, "twin#dup": {theirs}})
+	cfg, _ := validLDAPConfig(t)
+	cfg.URL, cfg.CAPath = url, ca
+	src := newLDAPSource(t, cfg)
+	t.Cleanup(func() { stopServer(t, src, srv) })
+	res, err := src.Resolve(context.Background(), "twin")
+	if err == nil || len(res.Keys) > 0 {
+		t.Fatalf("two entries for one name: %d keys, err %v — want refused", len(res.Keys), err)
+	}
 }

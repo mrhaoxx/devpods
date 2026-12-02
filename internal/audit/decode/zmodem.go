@@ -24,6 +24,10 @@ const zSpecial = "*\x18"
 // zmodemIdle ends "drop" mode when no frame bytes were seen for this long.
 const zmodemIdle = 2 * time.Second
 
+// maxZSub bounds a data subpacket: twice the longest lrzsz sends (8 KiB,
+// ZMODEM-8k). Past it the bytes are no frame of a sender's.
+const maxZSub = 16 << 10
+
 // ZMODEM constants (Forsberg, "The ZMODEM Inter Application File Transfer Protocol").
 const (
 	zPad   = '*'
@@ -83,6 +87,7 @@ type zside struct {
 type zfile struct {
 	w    FileWriter
 	dir  Dir
+	path string
 	size int64
 	cov  coverage
 }
@@ -273,6 +278,9 @@ func (d *zmodemDecoder) handle(dir Dir, s *zside, b byte) {
 		default:
 			s.sub = append(s.sub, b)
 		}
+		if len(s.sub) > maxZSub {
+			d.abandon(s)
+		}
 	case zsCRC:
 		d.put(s, b, true)
 		v, ok := s.unescape(b)
@@ -288,6 +296,17 @@ func (d *zmodemDecoder) handle(dir Dir, s *zside, b byte) {
 			d.subpacket(dir, s)
 		}
 	}
+}
+
+// abandon gives up a subpacket longer than any sender's: no frame. What
+// was held goes on; a transfer it was part of ends incomplete.
+func (d *zmodemDecoder) abandon(s *zside) {
+	d.sink.Emit(Event{Kind: EventDecoderError, Protocol: "zmodem", Detail: "a data subpacket past 16 KiB: not ZMODEM"})
+	if s.frame == zDATA {
+		d.finishFile(false)
+	}
+	s.sub, s.esc, s.st = s.sub[:0], false, zsIdle
+	d.release(s)
 }
 
 // unescape decodes one escaped byte; ok is false for a ZDLE prefix or a
@@ -397,13 +416,25 @@ func (d *zmodemDecoder) subpacket(dir Dir, s *zside) {
 			d.file = &zfile{
 				w:    d.sink.OpenFile(FileMeta{Protocol: "zmodem", Direction: direction(dir), Path: name, DeclaredSize: size}),
 				dir:  dir,
+				path: name,
 				size: size,
 			}
 			d.release(s)
 		}
 	case zDATA:
 		if ok && !d.dropping {
-			if f := d.file; f != nil && f.dir == dir {
+			f := d.file
+			// held to the limit by what is sent, not by the size it said
+			// (unknown, or less): cancelled at the subpacket that passes it
+			if d.pol.MaxFileSize > 0 && (s.pos < 0 || s.pos+int64(len(payload)) > d.pol.MaxFileSize) {
+				path := ""
+				if f != nil {
+					path = f.path
+				}
+				d.deny(dir, s, "maxFileSize", MsgFileTooLarge, path, true)
+				break
+			}
+			if f != nil && f.dir == dir && s.pos >= 0 {
 				_, _ = f.w.WriteAt(payload, s.pos)
 				f.cov.add(s.pos, int64(len(payload)))
 			}

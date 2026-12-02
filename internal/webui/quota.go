@@ -107,14 +107,60 @@ func PodLimits(spec *corev1.PodSpec) corev1.ResourceList {
 	return sum
 }
 
-// cpu and memory limits are optional: a container that declares none
-// counts as nothing toward the compute quota.
+// QuotaCompute is what a Pod counts toward the compute quota: each
+// container's (init containers too) larger of request and limit — what
+// is requested is reserved on the machine, limits or none — and the
+// Pod's own resources where they say more than its containers. A
+// container that declares neither counts as nothing.
+func QuotaCompute(spec *corev1.PodSpec) corev1.ResourceList {
+	sum := corev1.ResourceList{}
+	add := func(cs []corev1.Container) {
+		for _, c := range cs {
+			for name, qty := range larger(c.Resources) {
+				cur := sum[name]
+				cur.Add(qty)
+				sum[name] = cur
+			}
+		}
+	}
+	add(spec.Containers)
+	add(spec.InitContainers)
+	if spec.Resources != nil {
+		for name, qty := range larger(*spec.Resources) {
+			if cur, ok := sum[name]; !ok || qty.Cmp(cur) > 0 {
+				sum[name] = qty
+			}
+		}
+	}
+	return sum
+}
+
+// larger: of each resource r says, the larger of its request and limit.
+func larger(r corev1.ResourceRequirements) corev1.ResourceList {
+	out := corev1.ResourceList{}
+	for name, qty := range r.Requests {
+		out[name] = qty
+	}
+	for name, qty := range r.Limits {
+		if cur, ok := out[name]; !ok || qty.Cmp(cur) > 0 {
+			out[name] = qty
+		}
+	}
+	return out
+}
 
 // CheckQuota validates proposed against q given the user's other
 // DevPods. existing MUST exclude the DevPod being updated. Compute
 // counts running DevPods only (waking therefore re-checks); storage
 // counts everything. Returns nil when within quota.
 func CheckQuota(q devpodv1alpha1.UserQuota, existing []devpodv1alpha1.DevPod, proposed *devpodv1alpha1.DevPod) *QuotaError {
+	return CheckQuotaDetached(q, existing, proposed, resource.Quantity{})
+}
+
+// CheckQuotaDetached is CheckQuota with detached, the owner's disks kept
+// after their DevPods were deleted (a home survives its DevPod), counted
+// toward storage.
+func CheckQuotaDetached(q devpodv1alpha1.UserQuota, existing []devpodv1alpha1.DevPod, proposed *devpodv1alpha1.DevPod, detached resource.Quantity) *QuotaError {
 	var violations []QuotaViolation
 
 	// a queue job's ranks are not DevPods of one's own to count: what
@@ -140,13 +186,13 @@ func CheckQuota(q devpodv1alpha1.UserQuota, existing []devpodv1alpha1.DevPod, pr
 			if !dp.Spec.Running || dp.Spec.Pod == nil {
 				continue
 			}
-			for name, qty := range PodLimits(&dp.Spec.Pod.Spec) {
+			for name, qty := range QuotaCompute(&dp.Spec.Pod.Spec) {
 				cur := used[name]
 				cur.Add(qty)
 				used[name] = cur
 			}
 		}
-		requested := PodLimits(&proposed.Spec.Pod.Spec)
+		requested := QuotaCompute(&proposed.Spec.Pod.Spec)
 		// GPUs of every type together, under the name a total limit has
 		used[gpures.Total] = *resource.NewQuantity(int64(gpures.Count(used)), resource.DecimalSI)
 		requested[gpures.Total] = *resource.NewQuantity(int64(gpures.Count(requested)), resource.DecimalSI)
@@ -174,7 +220,7 @@ func CheckQuota(q devpodv1alpha1.UserQuota, existing []devpodv1alpha1.DevPod, pr
 	}
 
 	if q.Storage != nil {
-		used := resource.Quantity{}
+		used := detached.DeepCopy()
 		for _, dp := range existing {
 			if dp.Spec.Persistence != nil {
 				used.Add(dp.Spec.Persistence.Size)

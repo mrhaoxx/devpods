@@ -98,10 +98,10 @@ func (p *HTTPProxy) lookup(r *http.Request, id string) (*devpodv1alpha1.DevPod, 
 // Go's own. One per DevPod: a kept connection is never one that was made
 // to another DevPod, whatever became of the address.
 func (p *HTTPProxy) transport(cluster, uid string) http.RoundTripper {
-	if p.Net == nil {
-		return nil
-	}
 	key := cluster + "/" + uid
+	if p.Net == nil {
+		key = "" // dialed straight (a console of one cluster): one for all
+	}
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	if t := p.transports[key]; t != nil {
@@ -116,10 +116,14 @@ func (p *HTTPProxy) transport(cluster, uid string) http.RoundTripper {
 	if p.transports == nil {
 		p.transports = map[string]*http.Transport{}
 	}
-	t := &http.Transport{
-		DialContext: func(ctx context.Context, _, addr string) (net.Conn, error) {
+	dial := (&net.Dialer{Timeout: 10 * time.Second}).DialContext
+	if p.Net != nil {
+		dial = func(ctx context.Context, _, addr string) (net.Conn, error) {
 			return p.Net(ctx, Target{Cluster: cluster, Addr: addr, Purpose: PurposeHTTP, DevPodUID: uid})
-		},
+		}
+	}
+	t := &http.Transport{
+		DialContext:         dial,
 		MaxIdleConnsPerHost: 8, IdleConnTimeout: 60 * time.Second,
 		// a port marked HTTPS: the program's own certificate, self-signed as
 		// a rule and never for the pod's address — what is checked is who

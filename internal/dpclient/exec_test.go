@@ -199,7 +199,7 @@ func rankSSHD(t *testing.T, host ssh.Signer, trusted ssh.PublicKey, asked *[]str
 // that listens in the peer's place without the peer's host key (which
 // only the job's key gives) is not spoken to.
 func TestSSHRun(t *testing.T) {
-	priv, line, err := jobkey.Key([]byte("cluster"), "k3f9a")
+	priv, line, err := jobkey.Key([]byte("cluster"), "k3f9a", "", "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -215,7 +215,7 @@ func TestSSHRun(t *testing.T) {
 	if code := sshRun(ctx, peer, priv, "the line", nil, &out, &errw); code != 7 || out.String() != "out" || errw.String() != "err" || len(asked) != 1 || asked[0] != "the line" {
 		t.Fatalf("exit %d out %q err %q asked %q", code, out.String(), errw.String(), asked)
 	}
-	other, _, _ := jobkey.Key([]byte("cluster"), "p7c2x")
+	other, _, _ := jobkey.Key([]byte("cluster"), "p7c2x", "", "")
 	errw.Reset()
 	if code := sshRun(ctx, peer, other, "x", nil, &out, &errw); code != 255 || !strings.Contains(errw.String(), "job exec:") {
 		t.Fatalf("another job's key: exit %d, said %q — want 255 and why", code, errw.String())

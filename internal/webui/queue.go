@@ -6,6 +6,7 @@ package webui
 
 import (
 	"context"
+	"errors"
 	"log/slog"
 	"time"
 
@@ -54,14 +55,17 @@ func (s *Server) priorityCap(ctx context.Context, user string, groups map[string
 	if s.ownerIsAdmin(ctx, user) {
 		return 0, true, nil
 	}
-	var rules devpodv1alpha1.JobPriorityRuleList
-	if err := s.Client.List(ctx, &rules); err != nil {
+	rules, there, err := s.priorityRulesNow(ctx)
+	if err != nil {
 		return 0, false, err
 	}
 	var best int32
-	for i := range rules.Items {
-		r := &rules.Items[i]
+	for i := range rules {
+		r := &rules[i]
 		e, err := access.Parse(r.Spec.Condition)
+		if err == nil && access.Unsound(e, there) != "" {
+			err = errors.New(access.Unsound(e, there))
+		}
 		if err != nil {
 			slog.Warn("job_priority_rule", "rule", r.Name, "err", err)
 			continue
@@ -73,6 +77,21 @@ func (s *Server) priorityCap(ctx context.Context, user string, groups map[string
 	return best, false, nil
 }
 
+// priorityRulesNow: the job priority rules, and the groups there are — a
+// rule naming one that is not (not a glob) gives nothing: under "not" it
+// would hold for everyone.
+func (s *Server) priorityRulesNow(ctx context.Context) ([]devpodv1alpha1.JobPriorityRule, map[string]bool, error) {
+	var rules devpodv1alpha1.JobPriorityRuleList
+	if err := s.Client.List(ctx, &rules); err != nil {
+		return nil, nil, err
+	}
+	there, _, err := s.userGroups(ctx, "")
+	if err != nil {
+		return nil, nil, err
+	}
+	return rules.Items, there, nil
+}
+
 // jobCap: how many jobs user (in groups) may have waiting or running in
 // cluster — the most of the JobPriorityRules that hold for them there and
 // say (MaxJobs), else the console's default (0: no cap); none for an
@@ -81,18 +100,18 @@ func (s *Server) jobCap(ctx context.Context, user string, groups map[string]bool
 	if s.ownerIsAdmin(ctx, user) {
 		return 0, nil
 	}
-	var rules devpodv1alpha1.JobPriorityRuleList
-	if err := s.Client.List(ctx, &rules); err != nil {
+	rules, there, err := s.priorityRulesNow(ctx)
+	if err != nil {
 		return 0, err
 	}
 	best, said := 0, false
-	for i := range rules.Items {
-		r := &rules.Items[i]
+	for i := range rules {
+		r := &rules[i]
 		if r.Spec.MaxJobs == nil {
 			continue
 		}
 		e, err := access.Parse(r.Spec.Condition)
-		if err != nil {
+		if err != nil || access.Unsound(e, there) != "" {
 			continue // priorityCap warns of it
 		}
 		if e.Eval(access.Facts{User: &user, Groups: groups, Cluster: &cluster, Partitions: partSet(s.clusterPartitions(ctx)[cluster])}) == access.True && int(*r.Spec.MaxJobs) > best {

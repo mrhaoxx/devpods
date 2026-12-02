@@ -6,6 +6,7 @@ package access
 
 import (
 	"reflect"
+	"strings"
 	"testing"
 
 	corev1 "k8s.io/api/core/v1"
@@ -171,5 +172,97 @@ func TestNormalizeEffect(t *testing.T) {
 		if got := NormalizeEffect(c.e); !reflect.DeepEqual(got, c.want) {
 			t.Errorf("%s: %+v, want %+v", name, got, c.want)
 		}
+	}
+}
+
+// What an ordinary container is, is the Pod Security Standards' baseline:
+// what it forbids is a privilege. A host port is the host's network (that
+// grant binds any of the node's ports); the rest — /proc unmasked, SELinux
+// of its own, seccomp or AppArmor unconfined, a sysctl the kubelet does not
+// count as safe, a Windows host process — is as a privileged container.
+func TestNeedsOfBaseline(t *testing.T) {
+	yes := true
+	ctr := func(sc *corev1.SecurityContext) *corev1.PodSpec {
+		return &corev1.PodSpec{Containers: []corev1.Container{{Name: "dev", SecurityContext: sc}}}
+	}
+	unmasked := corev1.UnmaskedProcMount
+	for name, c := range map[string]struct {
+		spec        *corev1.PodSpec
+		annotations map[string]string
+		asPriv      bool
+		hostPorts   bool
+	}{
+		"host port":                            {spec: &corev1.PodSpec{Containers: []corev1.Container{{Ports: []corev1.ContainerPort{{ContainerPort: 80, HostPort: 8080}}}}}, hostPorts: true},
+		"host port, init":                      {spec: &corev1.PodSpec{InitContainers: []corev1.Container{{Ports: []corev1.ContainerPort{{ContainerPort: 80, HostPort: 8080}}}}, Containers: []corev1.Container{{}}}, hostPorts: true},
+		"a port, no host port":                 {spec: &corev1.PodSpec{Containers: []corev1.Container{{Ports: []corev1.ContainerPort{{ContainerPort: 80}}}}}},
+		"procMount Unmasked":                   {spec: ctr(&corev1.SecurityContext{ProcMount: &unmasked}), asPriv: true},
+		"SELinux type spc_t":                   {spec: &corev1.PodSpec{SecurityContext: &corev1.PodSecurityContext{SELinuxOptions: &corev1.SELinuxOptions{Type: "spc_t"}}, Containers: []corev1.Container{{}}}, asPriv: true},
+		"SELinux user":                         {spec: ctr(&corev1.SecurityContext{SELinuxOptions: &corev1.SELinuxOptions{User: "system_u"}}), asPriv: true},
+		"SELinux role":                         {spec: ctr(&corev1.SecurityContext{SELinuxOptions: &corev1.SELinuxOptions{Role: "sysadm_r"}}), asPriv: true},
+		"SELinux container_t":                  {spec: ctr(&corev1.SecurityContext{SELinuxOptions: &corev1.SELinuxOptions{Type: "container_t", Level: "s0:c1,c2"}})},
+		"seccomp Unconfined":                   {spec: ctr(&corev1.SecurityContext{SeccompProfile: &corev1.SeccompProfile{Type: corev1.SeccompProfileTypeUnconfined}}), asPriv: true},
+		"seccomp pod Unconfined":               {spec: &corev1.PodSpec{SecurityContext: &corev1.PodSecurityContext{SeccompProfile: &corev1.SeccompProfile{Type: corev1.SeccompProfileTypeUnconfined}}, Containers: []corev1.Container{{}}}, asPriv: true},
+		"seccomp RuntimeDefault":               {spec: ctr(&corev1.SecurityContext{SeccompProfile: &corev1.SeccompProfile{Type: corev1.SeccompProfileTypeRuntimeDefault}})},
+		"AppArmor Unconfined":                  {spec: ctr(&corev1.SecurityContext{AppArmorProfile: &corev1.AppArmorProfile{Type: corev1.AppArmorProfileTypeUnconfined}}), asPriv: true},
+		"AppArmor pod Unconfined":              {spec: &corev1.PodSpec{SecurityContext: &corev1.PodSecurityContext{AppArmorProfile: &corev1.AppArmorProfile{Type: corev1.AppArmorProfileTypeUnconfined}}, Containers: []corev1.Container{{}}}, asPriv: true},
+		"AppArmor annotation":                  {spec: ctr(nil), annotations: map[string]string{"container.apparmor.security.beta.kubernetes.io/dev": "unconfined"}, asPriv: true},
+		"AppArmor annotation, runtime/default": {spec: ctr(nil), annotations: map[string]string{"container.apparmor.security.beta.kubernetes.io/dev": "runtime/default"}},
+		"sysctl safe":                          {spec: &corev1.PodSpec{SecurityContext: &corev1.PodSecurityContext{Sysctls: []corev1.Sysctl{{Name: "net.ipv4.ping_group_range", Value: "0 1"}, {Name: "kernel/shm_rmid_forced", Value: "1"}}}, Containers: []corev1.Container{{}}}},
+		"sysctl unsafe":                        {spec: &corev1.PodSpec{SecurityContext: &corev1.PodSecurityContext{Sysctls: []corev1.Sysctl{{Name: "kernel.msgmax", Value: "65536"}}}, Containers: []corev1.Container{{}}}, asPriv: true},
+		"Windows host process":                 {spec: ctr(&corev1.SecurityContext{WindowsOptions: &corev1.WindowsSecurityContextOptions{HostProcess: &yes}}), asPriv: true},
+	} {
+		n := NeedsOfPod(c.annotations, c.spec)
+		if got := len(n.AsPrivileged) > 0; got != c.asPriv {
+			t.Errorf("%s: as privileged %v (%v) — want %v", name, got, n.AsPrivileged, c.asPriv)
+		}
+		if n.HostPorts != c.hostPorts {
+			t.Errorf("%s: host ports %v — want %v", name, n.HostPorts, c.hostPorts)
+		}
+	}
+	// judged: as privileged only where privileged containers are; host ports where the host's network is
+	n := NeedsOfPod(nil, ctr(&corev1.SecurityContext{ProcMount: &unmasked}))
+	every := Decision{AccessEffect: v1.AccessEffect{Allow: true, Privileges: &v1.AccessPrivileges{Capabilities: []string{"*"}, HostPID: true, HostIPC: true, HostNetwork: true}}}
+	if r := every.Admits(n); r == nil || r.Code != "PRIVILEGE_DENIED" || !strings.Contains(r.Message, "procMount Unmasked") {
+		t.Fatalf("/proc unmasked, every privilege but privileged: %+v", r)
+	}
+	priv := Decision{AccessEffect: v1.AccessEffect{Allow: true, Privileges: &v1.AccessPrivileges{Privileged: true}}}
+	if r := priv.Admits(n); r != nil {
+		t.Fatalf("/proc unmasked where privileged containers are: %+v", r)
+	}
+	hp := NeedsOfPod(nil, &corev1.PodSpec{Containers: []corev1.Container{{Ports: []corev1.ContainerPort{{ContainerPort: 80, HostPort: 8080}}}}})
+	plain := Decision{AccessEffect: v1.AccessEffect{Allow: true}}
+	if r := plain.Admits(hp); r == nil || !strings.Contains(r.Message, "host port") {
+		t.Fatalf("a host port with no privilege: %+v", r)
+	}
+	if r := (Decision{AccessEffect: v1.AccessEffect{Allow: true, Privileges: &v1.AccessPrivileges{HostNetwork: true}}}).Admits(hp); r != nil {
+		t.Fatalf("a host port where the host's network is: %+v", r)
+	}
+}
+
+// A host path the kubelet makes when it is not there (DirectoryOrCreate,
+// FileOrCreate) writes to the machine, mounted read-only or not: a
+// read-only grant does not give it.
+func TestNeedsOfHostPathCreated(t *testing.T) {
+	for _, typ := range []corev1.HostPathType{corev1.HostPathDirectoryOrCreate, corev1.HostPathFileOrCreate} {
+		spec := &corev1.PodSpec{
+			Volumes:    []corev1.Volume{{Name: "d", VolumeSource: corev1.VolumeSource{HostPath: &corev1.HostPathVolumeSource{Path: "/data/new", Type: &typ}}}},
+			Containers: []corev1.Container{{VolumeMounts: []corev1.VolumeMount{{Name: "d", MountPath: "/d", ReadOnly: true}}}},
+		}
+		n := NeedsOf(spec)
+		if len(n.HostPaths) != 1 || n.HostPaths[0].ReadOnly {
+			t.Fatalf("%s mounted read-only: %+v — want it judged as writing", typ, n.HostPaths)
+		}
+		ro := Decision{AccessEffect: v1.AccessEffect{Allow: true, HostPaths: []v1.HostPathGrant{{Path: "/data"}}}}
+		if r := ro.Admits(n); r == nil {
+			t.Fatalf("%s under a read-only grant: admitted", typ)
+		}
+	}
+	dir := corev1.HostPathDirectory
+	spec := &corev1.PodSpec{
+		Volumes:    []corev1.Volume{{Name: "d", VolumeSource: corev1.VolumeSource{HostPath: &corev1.HostPathVolumeSource{Path: "/data/old", Type: &dir}}}},
+		Containers: []corev1.Container{{VolumeMounts: []corev1.VolumeMount{{Name: "d", MountPath: "/d", ReadOnly: true}}}},
+	}
+	if n := NeedsOf(spec); !n.HostPaths[0].ReadOnly {
+		t.Fatal("a Directory that must be there, mounted read-only: judged as writing")
 	}
 }

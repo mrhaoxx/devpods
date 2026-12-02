@@ -92,7 +92,7 @@ func (s *State) Apply(uid string, recs []wire.Record) {
 			k := connKey{r.SC.Pid, r.SC.Start}
 			if r.SC.Closed {
 				delete(p.conns, k)
-			} else {
+			} else if _, ok := p.conns[k]; ok || len(p.conns) < maxConns {
 				p.conns[k] = r.SC.Peer
 			}
 		}
@@ -136,6 +136,10 @@ func (s *State) SetBoot(uid, boot string) {
 		p.conns, p.procs, p.full = map[connKey]string{}, map[connKey]wire.Proc{}, nil
 	}
 }
+
+// maxConns: the sessions a DevPod is taken at its word to have open (the
+// opens it never closes do not grow the console's memory without end).
+const maxConns = 1024
 
 func newPodState() *podState {
 	return &podState{gpus: map[string]wire.GPU{}, rdma: map[string]wire.RDMA{}, procs: map[connKey]wire.Proc{}, conns: map[connKey]string{}}

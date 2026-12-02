@@ -31,20 +31,22 @@ var nologinShells = map[string]struct{}{
 	"/usr/bin/false":    {},
 }
 
-// shellArgsForChosen returns the sshd `-o` flags that set PATH /
-// TERMINFO defaults, report the chosen shell via DEVPOD_ACTIVE_SHELL,
-// and forward container environment variables to SSH sessions.
+// sshdSetEnv returns sshd's SetEnv value: PATH / TERMINFO defaults, the
+// chosen shell as DEVPOD_ACTIVE_SHELL, and the container's environment
+// for SSH sessions. It goes in a file (sshdEnvConfig), never on sshd's
+// command line: that is every process's to read, and the telemetry's
+// process scan sends it on.
 //
 // sshd accepts multiple env entries on ONE SetEnv line (space-
-// separated NAME=VALUE pairs). Multiple `-o SetEnv=...` flags are
-// NOT additive — only the first wins — so we merge.
+// separated NAME=VALUE pairs); only the first SetEnv counts, so they
+// are merged.
 //
 // containerEnv should be the filtered output of containerEnvForSetEnv;
 // pass nil to skip forwarding (e.g. in tests).
 //
 // glob resolves the bundled zsh functions directory (production callers
 // pass filepath.Glob); it is injected for testability.
-func shellArgsForChosen(chosen string, containerEnv []string, glob func(string) ([]string, error)) []string {
+func sshdSetEnv(chosen string, containerEnv []string, glob func(string) ([]string, error)) string {
 	// /opt/devpod/bin is appended (not prepended) so the user image's
 	// tools win whenever present — busybox / GNU coreutils only fill
 	// gaps (typical distroless case). Prepending would shadow Debian's
@@ -66,8 +68,36 @@ func shellArgsForChosen(chosen string, containerEnv []string, glob func(string) 
 	// a login command has spaces (and maybe quotes): one quoted value
 	envPairs = append(envPairs, quoteSetEnvPair("DEVPOD_ACTIVE_SHELL", chosen))
 	envPairs = append(envPairs, containerEnv...)
-	setEnv := strings.Join(envPairs, " ")
-	return []string{"-o", "SetEnv=" + setEnv}
+	return strings.Join(envPairs, " ")
+}
+
+// sshdImageConfig: this build's own sshd_config (--sysconfdir), what sshd
+// reads with no -f.
+const sshdImageConfig = "/opt/devpod/etc/sshd_config"
+
+// sshdEnvConfig writes dir/sshd_config — the SetEnv line, then the config
+// sshd was given (-f, else its own) included — readable by root alone,
+// and gives args with -f naming it in place of the one given.
+func sshdEnvConfig(args []string, setEnv, dir string) ([]string, error) {
+	out := make([]string, 0, len(args)+2)
+	base := sshdImageConfig
+	for i := 0; i < len(args); i++ {
+		if args[i] == "-f" && i+1 < len(args) {
+			base = args[i+1]
+			i++
+			continue
+		}
+		out = append(out, args[i])
+	}
+	conf := filepath.Join(dir, "sshd_config")
+	text := "SetEnv " + setEnv + "\nInclude " + base + "\n"
+	if err := os.WriteFile(conf, []byte(text), 0o600); err != nil {
+		return nil, err
+	}
+	if err := os.Chmod(conf, 0o600); err != nil { // one there before keeps its mode otherwise
+		return nil, err
+	}
+	return append(out, "-f", conf), nil
 }
 
 // zshFunctionsGlob matches the zsh functions directory bundled in the
@@ -91,9 +121,9 @@ func bundledZshFunctionsDir(glob func(string) ([]string, error)) string {
 }
 
 // prepareShellArgs is the convenience entry point used by tests: it
-// resolves once and returns the sshd flag slice. Production callers in
+// resolves once and returns the SetEnv value. Production callers in
 // main.go resolve once at startup (so they can patch /etc/passwd with
-// the SAME decision) and then call shellArgsForChosen directly.
+// the SAME decision) and then call sshdSetEnv directly.
 //
 // getenv, passwd, and stat are injected for testability. In production,
 // callers pass os.Getenv, defaultPasswdReader, os.Stat.
@@ -103,7 +133,7 @@ func prepareShellArgs(
 	stat func(string) (fs.FileInfo, error),
 ) []string {
 	chosen, _ := resolveShell(getenv, passwd, stat)
-	return shellArgsForChosen(chosen, nil, filepath.Glob)
+	return []string{sshdSetEnv(chosen, nil, filepath.Glob)}
 }
 
 // skipEnvExact lists environment variable names managed by the
@@ -148,7 +178,7 @@ func containerEnvForSetEnv(environ []string) []string {
 // the value in double quotes when it contains spaces or quotes so
 // sshd's space-delimited parser doesn't split it.
 func quoteSetEnvPair(k, v string) string {
-	if !strings.ContainsAny(v, " \t\"\\") {
+	if !strings.ContainsAny(v, " \t\"\\'") { // (an unquoted ' opens a quote in sshd's parser)
 		return k + "=" + v
 	}
 	v = strings.ReplaceAll(v, "\\", "\\\\")
@@ -212,6 +242,15 @@ func rootShellFromPasswd(data []byte) string {
 // home directory field (index 5) set to wantHome. If no root line exists,
 // one is prepended.
 func rewriteRootPasswd(data []byte, wantShell, wantHome string) ([]byte, bool) {
+	if strings.ContainsAny(wantHome, ":\n\r") { // it would break the file's lines
+		wantHome = ""
+	}
+	if strings.ContainsAny(wantShell, ":\n\r") {
+		wantShell = ""
+	}
+	if wantShell == "" && wantHome == "" {
+		return data, false
+	}
 	lines := strings.Split(string(data), "\n")
 	for i, line := range lines {
 		if !strings.HasPrefix(line, "root:") {

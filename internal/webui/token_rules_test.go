@@ -111,6 +111,60 @@ func pinned(name, node string) string {
 	return fmt.Sprintf(`{"name":%q,"image":"ubuntu:24.04","cpu":"2","memory":"4Gi","node":%q}`, name, node)
 }
 
+// A token with rules changes, saves, reaches the ports of and runs
+// commands in only what it made itself: what its owner made without it —
+// a DevPod, its ports, a job, a config — is out of its reach (each would
+// do for it what its rules keep it from); what it made, it may.
+func TestTokenRulesOnlyWhatItMade(t *testing.T) {
+	k := newTokRig(t, "tw", "tw-alice")
+	queueOn(k.s)
+	hp, err := webui.NewHTTPProxy("{id}-{port}-devpod.apps.test", "", []byte("k3y"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	k.s.HTTPProxy = hp
+	sn, err := webui.NewSnapshots("reg.test/{user}/{name}:{tag}", "", 1, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	k.s.Snapshots = sn
+	alice := k.as("tw-alice")
+	k.want(http.StatusCreated, "", "POST", "/api/devpods", alice, `{"name":"mine","image":"ubuntu:24.04","cpu":"2","memory":"4Gi"}`)
+	waitDevPod(t, "tw-alice-mine")
+	id := k.want(http.StatusOK, "", "GET", "/api/devpods/tw-alice-mine/http", alice, "")["id"].(string)
+	job := k.want(http.StatusCreated, "", "POST", "/api/jobs", alice, `{"from":{"devpod":"tw-alice-mine"},"nodes":1,"gpus":0,"cpus":1,"command":"true"}`)["id"].(string)
+	k.want(http.StatusCreated, "", "POST", "/api/configs", alice, jsonBody(map[string]any{"id": "cfg", "title": "c", "content": configYAML}))
+	tok, _ := k.mint("tw-alice", []string{"devpods:read", "devpods:create", "devpods:update", "snapshots:write", "http:write", "http:connect", "jobs:read", "jobs:write", "configs:read", "configs:write"},
+		allowOn("", devpodv1alpha1.AccessEffect{}))
+	ticket := func(port string) string {
+		return jsonBody(map[string]string{"host": id + "-" + port + "-devpod.apps.test", "rd": "/"})
+	}
+	k.want(http.StatusOK, "", "GET", "/api/jobs/"+job, tok, "") // the token is known (the cache has it)
+	for _, c := range []struct{ method, path, body string }{
+		{"PUT", "/api/devpods/tw-alice-mine/http", `{"publicPorts":[8080]}`},
+		{"POST", "/api/http/ticket", ticket("8080")},
+		{"POST", "/api/devpods/tw-alice-mine/snapshots", `{"name":"env","tag":"v1"}`},
+		{"POST", "/api/devpods/tw-alice-mine/rebuild-from-config", `{}`},
+		{"DELETE", "/api/jobs/" + job, ""},
+		{"POST", "/api/jobs/" + job + "/resubmit", `{}`},
+		{"POST", "/api/jobs/" + job + "/peers/x/0/stop", ""},
+		{"PATCH", "/api/configs/tw-alice-cfg", `{"title":"x"}`},
+		{"DELETE", "/api/configs/tw-alice-cfg", ""},
+	} {
+		if got, out := k.ask(c.method, c.path, tok, c.body); got != http.StatusForbidden || out["code"] != "TOKEN_RULES" {
+			t.Errorf("%s %s with the token: %d %v — want 403 TOKEN_RULES", c.method, c.path, got, out)
+		}
+	}
+	// what it made itself, it may
+	k.want(http.StatusCreated, "", "POST", "/api/configs", tok, jsonBody(map[string]any{"id": "own", "title": "o", "content": configYAML}))
+	k.want(http.StatusOK, "", "PATCH", "/api/configs/tw-alice-own", tok, `{"title":"y"}`)
+	k.want(http.StatusCreated, "", "POST", "/api/devpods", tok, `{"name":"made","image":"ubuntu:24.04","cpu":"2","memory":"4Gi"}`)
+	waitDevPod(t, "tw-alice-made")
+	k.want(http.StatusOK, "", "PUT", "/api/devpods/tw-alice-made/http", tok, `{"publicPorts":[8080]}`)
+	// its owner, signed in: all of it, as ever
+	k.want(http.StatusOK, "", "PUT", "/api/devpods/tw-alice-mine/http", alice, `{"publicPorts":[8080]}`)
+}
+
 // A token's rules say which machines what is made with it may be on: a
 // DevPod pinned elsewhere is refused, one not pinned may go only there —
 // and its owner, signed in, is not narrowed.
@@ -174,7 +228,24 @@ func TestTokenRulesHomeAndPrivileges(t *testing.T) {
 	}
 	k.want(http.StatusForbidden, "HOME_DENIED", "POST", "/api/devpods", tok, yaml("th-alice-home", "", ""))
 	k.want(http.StatusForbidden, "PRIVILEGE_DENIED", "POST", "/api/devpods", tok, yaml("th-alice-priv", "  home: none\n", "        securityContext: {privileged: true}\n"))
+	// what the baseline forbids beside: a host port, /proc unmasked, AppArmor unconfined by annotation
+	k.want(http.StatusForbidden, "PRIVILEGE_DENIED", "POST", "/api/devpods", tok, yaml("th-alice-port", "  home: none\n", "        ports: [{containerPort: 80, hostPort: 18080}]\n"))
+	k.want(http.StatusForbidden, "PRIVILEGE_DENIED", "POST", "/api/devpods", tok, yaml("th-alice-proc", "  home: none\n", "        securityContext: {procMount: Unmasked}\n"))
+	aa, _ := json.Marshal(map[string]any{"yaml": "apiVersion: devpod.io/v1alpha1\nkind: DevPod\nmetadata:\n  name: th-alice-aa\nspec:\n  running: true\n  home: none\n  pod:\n    metadata:\n      annotations:\n        container.apparmor.security.beta.kubernetes.io/main: unconfined\n    spec:\n      containers:\n      - name: main\n        image: ubuntu:24.04\n        resources:\n          limits: {cpu: \"2\", memory: 4Gi}\n"})
+	k.want(http.StatusForbidden, "PRIVILEGE_DENIED", "POST", "/api/devpods", tok, string(aa))
 	k.want(http.StatusCreated, "", "POST", "/api/devpods", tok, yaml("th-alice-ok", "  home: none\n", ""))
+	// nor by an edit of its YAML that asks for the home again, while it runs
+	// (the Pod is remade with it, though its pod spec is as it was)
+	waitDevPod(t, "th-alice-ok")
+	text := k.want(http.StatusOK, "", "GET", "/api/devpods/th-alice-ok/yaml", tok, "")["yaml"].(string)
+	if !strings.Contains(text, "  home: none\n") {
+		t.Fatalf("its YAML says no home: %s", text)
+	}
+	b, _ := json.Marshal(map[string]string{"yaml": strings.Replace(text, "  home: none\n", "", 1)})
+	k.want(http.StatusForbidden, "HOME_DENIED", "PUT", "/api/devpods/th-alice-ok/yaml", tok, string(b))
+	if dp := waitDevPod(t, "th-alice-ok"); dp.Spec.Home != devpodv1alpha1.HomeNone {
+		t.Fatalf("refused, and yet its home is %q", dp.Spec.Home)
+	}
 	// the owner, signed in: the home and privileges as their own rules say
 	k.want(http.StatusCreated, "", "POST", "/api/devpods", k.as("th-alice"), yaml("th-alice-mine", "", "        securityContext: {privileged: true}\n"))
 }
@@ -308,6 +379,26 @@ func TestTokenPreview(t *testing.T) {
 			t.Errorf("%s: %q — want no (no rule holds)", name, u)
 		}
 	}
+	// a rule naming a group the user is in: previewed as the token would
+	// be judged (with the groups there are), not as naming no group
+	ctx := context.Background()
+	g := &devpodv1alpha1.UserGroup{ObjectMeta: metav1.ObjectMeta{Name: "tp-team"}, Spec: devpodv1alpha1.UserGroupSpec{Members: []string{"tp-alice"}}}
+	if err := k8sClient.Create(ctx, g); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = k8sClient.Delete(ctx, g) })
+	b, _ = json.Marshal(map[string]any{"rules": []devpodv1alpha1.AccessRule{allowOn("group = tp-team and machine = "+k.n2, devpodv1alpha1.AccessEffect{})}})
+	waitFor(t, func() bool {
+		out := k.want(http.StatusOK, "", "POST", "/api/me/tokens:preview", k.as("tp-alice"), string(b))
+		for _, c := range out["clusters"].([]any) {
+			for _, m := range c.(map[string]any)["machines"].([]any) {
+				if mm := m.(map[string]any); mm["name"] == k.n2 && mm["use"] == "ok" {
+					return true
+				}
+			}
+		}
+		return false
+	})
 	// a rule that cannot be read is said, by its place
 	out = k.want(http.StatusOK, "", "POST", "/api/me/tokens:preview", k.as("tp-alice"), `{"rules":[{"match":"machine = a","effect":{"allow":true}},{"match":"where = x","effect":{"allow":true}}]}`)
 	ps := out["problems"].([]any)

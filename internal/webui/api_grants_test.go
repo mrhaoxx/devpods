@@ -88,6 +88,7 @@ func TestGrantsValidation(t *testing.T) {
 		"twice":                   `{"name":"ac-v","match":"user = a","permissions":["viewAudit","viewAudit"]}`,
 		"disconnect without view": `{"name":"ac-v","match":"user = a","permissions":["disconnectSessions"]}`,
 		"an unknown cluster":      `{"name":"ac-v","match":"cluster = nope","permissions":["viewAudit"]}`,
+		"an unknown partition":    `{"name":"ac-v","match":"partition = nopart","permissions":["viewAudit"]}`,
 		"an unknown group":        `{"name":"ac-v","match":"group = ac-nogroup","permissions":["viewAudit"]}`,
 	} {
 		if rec := call("ac-root", true, "POST", "/api/admin/grants", b); rec.Code != http.StatusBadRequest {

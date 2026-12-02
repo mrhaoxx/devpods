@@ -503,3 +503,17 @@ func TestStats_RoundTripBytesAndStreams(t *testing.T) {
 		t.Fatalf("streams after close: %d", p.Streams)
 	}
 }
+
+// How many idle data connections an instance holds for a peer is the
+// instance's to bound, not the peer's: one that keeps opening them (each
+// a connection and a heartbeat here) is held to MaxIdle.
+func TestIdlePool_BoundedByTheServer(t *testing.T) {
+	ctx, s := setup(t)
+	srv := s.add(t, "i0", nil, nil)
+	_, _ = newClient(t, ctx, s, "greedy", 3*tunnel.DefaultMaxIdle)
+	eventually(t, "connected", func() bool { return srv.Peers()["greedy"].Idle > 0 })
+	time.Sleep(500 * time.Millisecond) // (it keeps asking)
+	if n := srv.Peers()["greedy"].Idle; n > tunnel.DefaultMaxIdle {
+		t.Fatalf("%d idle connections held for one peer — want at most %d", n, tunnel.DefaultMaxIdle)
+	}
+}

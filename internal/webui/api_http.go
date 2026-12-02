@@ -212,6 +212,10 @@ func (s *Server) handlePutHTTP(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
+	if e := boundMayChange(sess, dp, "change the ports of"); e != nil {
+		s.writeServerErr(w, e)
+		return
+	}
 	var req struct {
 		PublicPorts *[]int `json:"publicPorts"`
 		UserPorts   *[]int `json:"userPorts"`
@@ -320,6 +324,12 @@ func (s *Server) handleHTTPTicket(w http.ResponseWriter, r *http.Request) {
 	// one answer for "no such address" and "not yours": ids stay unguessable
 	if dp == nil || !httpauth.MayOpen(dp, port, sess.User, sess.Admin) {
 		s.writeErr(w, http.StatusForbidden, "FORBIDDEN", "this address does not exist or you have no access to it", nil)
+		return
+	}
+	// a port is a way in to what runs there: a token with rules reaches the
+	// ports only of what it made
+	if e := boundMayChange(sess, dp, "reach the ports of"); e != nil {
+		s.writeServerErr(w, e)
 		return
 	}
 	rd := httpauth.SafeReturn(req.RD) // the port's own host, never another

@@ -5,6 +5,7 @@
 package tunnel
 
 import (
+	"cmp"
 	"context"
 	"crypto/rand"
 	"errors"
@@ -40,7 +41,14 @@ type ServerOptions struct {
 	OnPeer func(peer string, connected bool)
 	// Heartbeat and Dead: a control connection silent for Dead is dropped.
 	Heartbeat, Dead time.Duration
+	// MaxIdle: the idle data connections held for one peer (0:
+	// DefaultMaxIdle) — the peer's to ask for, this instance's to bound.
+	MaxIdle int
 }
+
+// DefaultMaxIdle: the idle data connections an instance holds for one
+// peer when ServerOptions.MaxIdle is not said.
+const DefaultMaxIdle = 64
 
 // PeerStatus is what an instance knows of a connected peer.
 type PeerStatus struct {
@@ -356,6 +364,10 @@ func (s *Server) data(ctx context.Context, name string, nc net.Conn, ok result) 
 	if s.peers[name] != p { // the peer went meanwhile
 		s.mu.Unlock()
 		return
+	}
+	if max := cmp.Or(s.o.MaxIdle, DefaultMaxIdle); len(p.idle) >= max {
+		s.mu.Unlock()
+		return // (the deferred Close in Accept ends it)
 	}
 	p.idle = append(p.idle, c)
 	s.mu.Unlock()

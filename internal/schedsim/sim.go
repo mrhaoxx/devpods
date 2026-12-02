@@ -258,9 +258,27 @@ func (s *Sim) overlay(add []*corev1.Pod, gone map[types.UID]bool) *overlay {
 		if ni := clone(p.Spec.NodeName); ni != nil {
 			ni.AddPod(p)
 		}
-		for _, v := range p.Spec.Volumes {
-			if v.PersistentVolumeClaim != nil {
-				o.pvcs[p.Namespace+"/"+v.PersistentVolumeClaim.ClaimName] = true
+		for _, k := range claimsOf(p) {
+			o.pvcs[k] = true
+		}
+	}
+	// a claim whose every Pod is taken is used by none of the base's
+	for u := range gone {
+		if p := byUID[u]; p != nil {
+			for _, k := range claimsOf(p) {
+				if o.freed == nil {
+					o.freed = map[string]bool{}
+				}
+				o.freed[k] = true
+			}
+		}
+	}
+	if len(o.freed) > 0 {
+		for u, p := range byUID {
+			if !gone[u] {
+				for _, k := range claimsOf(p) {
+					delete(o.freed, k)
+				}
 			}
 		}
 	}
@@ -289,6 +307,18 @@ type overlay struct {
 	affinity []fwk.NodeInfo
 	anti     []fwk.NodeInfo
 	pvcs     map[string]bool // claims of the Pods placed
+	freed    map[string]bool // claims of the base's whose every Pod is taken
+}
+
+// claimsOf: the claims p uses, as namespace/name.
+func claimsOf(p *corev1.Pod) []string {
+	var out []string
+	for _, v := range p.Spec.Volumes {
+		if v.PersistentVolumeClaim != nil {
+			out = append(out, p.Namespace+"/"+v.PersistentVolumeClaim.ClaimName)
+		}
+	}
+	return out
 }
 
 func (o *overlay) NodeInfos() fwk.NodeInfoLister           { return o }
@@ -310,7 +340,7 @@ func (o *overlay) Get(name string) (fwk.NodeInfo, error) {
 }
 
 func (o *overlay) IsPVCUsedByPods(key string) bool {
-	return o.pvcs[key] || o.base.IsPVCUsedByPods(key)
+	return o.pvcs[key] || (!o.freed[key] && o.base.IsPVCUsedByPods(key))
 }
 
 func (sh *shared) newFramework(p *config.KubeSchedulerProfile, lister fwk.SharedLister) (framework.Framework, error) {

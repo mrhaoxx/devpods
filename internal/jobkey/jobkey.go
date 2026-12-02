@@ -40,11 +40,22 @@ const SeedSecret = "devpod-job-key-seed"
 // job: every rank's Secret gets the same one. The private half is written
 // byte for byte the same each time (a Secret compared with what it should
 // hold is not rewritten for nothing).
-func Key(clusterSeed []byte, job string) (privPEM, authorizedLine []byte, err error) {
+//
+// It is of the job itself, not of its id alone: a job's id is short and is
+// used again once the job is gone, and whoever kept the key of the job
+// that had it before (root in its rank) must hold nothing of the next one.
+// So its owner and UID go in. A rank made before its job's UID was said
+// (uid ""): the key it had, from the id alone — a job running through an
+// upgrade is not given another.
+func Key(clusterSeed []byte, job, owner, uid string) (privPEM, authorizedLine []byte, err error) {
 	if len(clusterSeed) == 0 || job == "" {
 		return nil, nil, errors.New("job key: no cluster seed, or no job")
 	}
-	return ed25519Pair(derive(clusterSeed, "devpod-job-key\x00"+job), "devpod-job:"+job)
+	what := "devpod-job-key\x00" + job
+	if uid != "" {
+		what = "devpod-job-key-v2\x00" + owner + "\x00" + uid + "\x00" + job
+	}
+	return ed25519Pair(derive(clusterSeed, what), "devpod-job:"+job)
 }
 
 // RankHostKey is the host key of the rank (its DevPod's name) of the job

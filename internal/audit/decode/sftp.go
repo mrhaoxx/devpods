@@ -8,6 +8,7 @@ import (
 	"encoding/binary"
 	"errors"
 	"fmt"
+	"math"
 	"sync"
 
 	"github.com/mrhaoxx/devpod/internal/audit/policy"
@@ -17,6 +18,10 @@ import (
 // OpenSSH caps packets at 256 KiB; anything larger disables the decoder
 // for the rest of the channel.
 const MaxSFTPPacket = 1 << 20
+
+// maxSFTPTracked bounds each of the open files and the pending requests
+// the decoder keeps (a file it captures is a file open on the gateway).
+const maxSFTPTracked = 1024
 
 // SFTP v3 constants (draft-ietf-secsh-filexfer-02).
 const (
@@ -100,6 +105,9 @@ func (d *sftpDecoder) Feed(dir Dir, p []byte) (res Result) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	if d.disabled {
+		if d.closes() {
+			return Result{CloseChannel: true}
+		}
 		return Result{Pass: p}
 	}
 	// Append in place (amortised O(1) per byte) and compact only after
@@ -113,8 +121,11 @@ func (d *sftpDecoder) Feed(dir Dir, p []byte) (res Result) {
 		n := binary.BigEndian.Uint32(rest)
 		if n > MaxSFTPPacket || n == 0 {
 			d.disable(fmt.Sprintf("sftp packet length %d out of range", n))
-			res.Pass = append(res.Pass, rest...)
 			d.buf[dir] = nil
+			if d.closes() {
+				return Result{CloseChannel: true}
+			}
+			res.Pass = append(res.Pass, rest...)
 			return res
 		}
 		if uint64(len(rest)) < 4+uint64(n) {
@@ -133,6 +144,10 @@ func (d *sftpDecoder) Feed(dir Dir, p []byte) (res Result) {
 	}
 	return res
 }
+
+// closes: a decoder that gave up closes the channel — under a fail-closed
+// policy with something to deny, nothing goes on unjudged.
+func (d *sftpDecoder) closes() bool { return d.pol.FailClosed && d.pol.HasDeny() }
 
 func (d *sftpDecoder) disable(why string) {
 	d.disabled = true
@@ -174,7 +189,9 @@ func (d *sftpDecoder) packet(dir Dir, body []byte) (pass bool, reply []byte) {
 		if req.upload && d.pol.DenyUpload {
 			return false, d.deny(id, fxPermissionDenied, MsgUploadDenied, "upload", "upload", path)
 		}
-		d.opens[id] = req
+		if len(d.opens) < maxSFTPTracked { // (past it: judged, not captured)
+			d.opens[id] = req
+		}
 	case fxpRead:
 		h := r.str()
 		off := r.u64()
@@ -186,13 +203,16 @@ func (d *sftpDecoder) packet(dir Dir, body []byte) (pass bool, reply []byte) {
 		if d.pol.DenyDownload {
 			return false, d.deny(id, fxPermissionDenied, MsgDownloadDenied, "download", "download", pathOf(f))
 		}
+		if off > math.MaxInt64 { // sftp-server cannot seek there either (a negative off_t)
+			return false, d.badOffset(id, pathOf(f))
+		}
 		// Only reads starting at or past the limit: clients read ahead
 		// past EOF, so a read that straddles the limit may still be
 		// within a file that fits.
 		if d.pol.MaxFileSize > 0 && int64(off) >= d.pol.MaxFileSize {
 			return false, d.deny(id, fxFailure, MsgFileTooLarge, "maxFileSize", "download", pathOf(f))
 		}
-		if f != nil {
+		if f != nil && len(d.reads) < maxSFTPTracked {
 			d.reads[id] = pendingRead{file: f, off: int64(off)}
 		}
 	case fxpWrite:
@@ -203,6 +223,9 @@ func (d *sftpDecoder) packet(dir Dir, body []byte) (pass bool, reply []byte) {
 			return true, nil
 		}
 		f := d.handles[h]
+		if off > math.MaxInt64-uint64(len(data)) { // sftp-server cannot seek there either (a negative off_t)
+			return false, d.badOffset(id, pathOf(f))
+		}
 		if d.pol.MaxFileSize > 0 && int64(off)+int64(len(data)) > d.pol.MaxFileSize {
 			return false, d.deny(id, fxFailure, MsgFileTooLarge, "maxFileSize", "upload", pathOf(f))
 		}
@@ -257,6 +280,9 @@ func (d *sftpDecoder) response(typ uint8, id uint32, r *reader) {
 		if r.err != nil {
 			return
 		}
+		if len(d.handles) >= maxSFTPTracked { // (past it: judged, not captured)
+			return
+		}
 		f := &sftpFile{path: req.path, download: req.download, upload: req.upload}
 		if f.upload {
 			f.ul = d.sink.OpenFile(FileMeta{Protocol: "sftp", Direction: "upload", Path: f.path, DeclaredSize: -1})
@@ -295,6 +321,13 @@ func (d *sftpDecoder) deny(id, code uint32, msg, rule, op, path string) []byte {
 	d.sink.Emit(Event{Kind: EventPolicy, Protocol: "sftp", Op: op, Path: path, Rule: rule, Action: "deny", Detail: msg})
 	d.notice = append(d.notice, msg+"\n"...)
 	return sftpStatus(id, code, msg)
+}
+
+// badOffset refuses a request at an offset past int64 (as sftp-server
+// does: it cannot seek there): nothing is judged or captured at it.
+func (d *sftpDecoder) badOffset(id uint32, path string) []byte {
+	d.sink.Emit(Event{Kind: EventDecoderError, Protocol: "sftp", Path: path, Detail: "offset past int64"})
+	return sftpStatus(id, fxFailure, "offset out of range")
 }
 
 func (d *sftpDecoder) finish(f *sftpFile, clean bool) {

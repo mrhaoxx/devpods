@@ -196,7 +196,8 @@ func (s *Server) handleTokenPreview(w http.ResponseWriter, r *http.Request) {
 		problems = []ruleProblem{}
 	}
 	ctx := r.Context()
-	_, groups, err := s.accessFor(ctx, sess.User)
+	// judged as the token would be: against the groups there are
+	all, groups, err := s.userGroups(ctx, sess.User)
 	if err != nil {
 		s.writeErr(w, http.StatusInternalServerError, "INTERNAL", err.Error(), nil)
 		return
@@ -204,7 +205,7 @@ func (s *Server) handleTokenPreview(w http.ResponseWriter, r *http.Request) {
 	parts := s.clusterPartitions(ctx)
 	var q *access.Policy
 	if len(rules) > 0 {
-		q = access.Compile(&devpodv1alpha1.AccessPolicySpec{Rules: rules}, nil)
+		q = access.Compile(&devpodv1alpha1.AccessPolicySpec{Rules: rules}, all)
 		q.Partitions = parts
 	}
 	shown := s.clusterGate(ctx, sess)

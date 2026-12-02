@@ -44,7 +44,10 @@ type AuditDeps struct {
 
 // freshSession is sessionFrom with the admin bit re-resolved from the
 // --admins allowlist and the cached User — never trusted from the
-// cookie, so revoking admin takes effect immediately.
+// cookie, so revoking admin takes effect immediately. A request not
+// signed in (a token, the CLI, dp) is only ever made less: one
+// sessionFrom made no admin's (a token without an admin scope, one bound
+// by its rules, dp asking to be none) stays so.
 func (s *Server) freshSession(w http.ResponseWriter, r *http.Request) (Session, bool) {
 	sess, ok := s.sessionFrom(w, r)
 	if !ok {
@@ -55,6 +58,10 @@ func (s *Server) freshSession(w http.ResponseWriter, r *http.Request) (Session, 
 	if err := s.Client.Get(r.Context(), types.NamespacedName{Name: sess.User}, &u); err != nil {
 		up = nil
 	}
-	sess.Admin = s.adminFor(sess.User, up)
+	if sess.Token == nil && sess.Via == "" {
+		sess.Admin = s.adminFor(sess.User, up) // signed in: as they stand now
+	} else {
+		sess.Admin = sess.Admin && s.adminFor(sess.User, up) // a token, the CLI, dp: only less
+	}
 	return sess, true
 }

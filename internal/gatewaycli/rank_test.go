@@ -30,7 +30,7 @@ func TestRankGate(t *testing.T) {
 
 	for _, line := range []string{
 		"job peers", "peers", "job wait build --timeout 20ms", "wait --running build", "job stop build/0", "job restart build/0",
-		"job show abc12", "job logs abc12", "job peers --job abc12",
+		"job show abc12", "job logs abc12", "job peers --job abc12", "peers abc12",
 		"snapshot alice-abc12-build-0 --name img --detach", "snapshot show own-1", "snapshot cancel own-1",
 		"whoami", "help",
 	} {
@@ -42,6 +42,11 @@ func TestRankGate(t *testing.T) {
 	f.routes["GET /api/jobs/abc12"] = map[string]any{"id": "abc12", "phase": "Running", "owner": "alice", "command": "x", "nodes": 1}
 	if code, out, errs := f.runFrom("job show", rank, nil); code != 0 || !strings.Contains(out, "abc12") {
 		t.Errorf("job show, its own: %d %q %q", code, out, errs)
+	}
+	for _, line := range []string{"job peers", "peers", "peers abc12"} {
+		if code, out, errs := f.runFrom(line, rank, nil); code != 0 || !strings.Contains(out, "alice-abc12-build-0") {
+			t.Errorf("%s, its own: %d %q %q", line, code, out, errs)
+		}
 	}
 	if code, out, errs := f.runFrom("job wait -h", rank, nil); code != 0 || !strings.Contains(out, "job wait") {
 		t.Errorf("job wait -h: %d %q %q", code, out, errs)
@@ -81,6 +86,7 @@ func TestRankGate(t *testing.T) {
 		"job submit -- x", "jobs submit -- x", "srun x", "sbatch f.sh", "scancel abc12", "squeue", "sinfo",
 		"job list", "job cancel abc12", "job priority abc12 5", "job hold abc12", "job resubmit abc12", "job ssh abc12", "job free",
 		"job show other", "job logs other", "job peers --job other", "job exec --job other build -- x", "job stop --job other build/0",
+		"peers other", "peers st/other", "job peers other",
 		"reserve", "reservations", "partitions",
 		"snapshot alice-dev --name x", "snapshot st/alice-dev --name x", "snapshot rm own-1", "snapshot retry own-1", "snapshots", "images",
 		// in a rank job exec is dp's own, straight to the peer: the console's way (through the

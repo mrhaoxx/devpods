@@ -113,6 +113,11 @@ func (s *Server) HandleDPPeer(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "ask the agent of your own cluster", http.StatusNotFound)
 		return
 	}
+	// who asks is the DevPod its dp credential says (a UID alone is anyone's
+	// to write); the peers are then of its job
+	if _, _, ok := s.dpCaller(w, r); !ok {
+		return
+	}
 	peers.Handler(s.Client, s.NS).ServeHTTP(w, r) // the cache: asked on every exec
 }
 

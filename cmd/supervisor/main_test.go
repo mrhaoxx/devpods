@@ -179,8 +179,9 @@ func TestSupervisor_Bootstrap_CopiesTree(t *testing.T) {
 }
 
 // TestSupervisor_ForwardsShellOverridesToSshd uses a fake sshd
-// (printenv-style) to assert the supervisor invokes sshd with the
-// -o SetEnv / ForceCommand flags computed from DEVPOD_SHELL.
+// (printenv-style) to assert the supervisor gives sshd the SetEnv
+// computed from DEVPOD_SHELL — in the file -f names, not on its command
+// line (every process's to read).
 func TestSupervisor_ForwardsShellOverridesToSshd(t *testing.T) {
 	sup := buildSupervisor(t)
 	// Fake sshd: print all our args to stdout and exit 0.
@@ -192,20 +193,26 @@ func TestSupervisor_ForwardsShellOverridesToSshd(t *testing.T) {
 		// the fake sshd binary so its stdout reveals what sshd would
 		// have received.
 		"SUPERVISOR_SSHD_PATH=/bin/sh",
-		`SUPERVISOR_SSHD_ARGS=-c;printf '%s\n' "$@";--`,
+		// (lines, not ';': the args are split at ';')
+		"SUPERVISOR_SSHD_ARGS=-c;printf '%s\\n' \"$@\"\necho ===FILE===\nwhile [ $# -gt 0 ]\ndo\n[ \"$1\" = -f ] && cat \"$2\"\nshift\ndone;--",
 	)
 	out, err := cmd.CombinedOutput()
 	if err != nil {
 		t.Fatalf("supervisor: %v: %s", err, out)
 	}
 	s := string(out)
+	argv, file, _ := strings.Cut(s, "===FILE===")
+	if strings.Contains(argv, "SetEnv") || strings.Contains(argv, "DEVPOD_ACTIVE_SHELL") || !strings.Contains(argv, "-f") {
+		t.Errorf("sshd's command line:\n%s", argv)
+	}
 	for _, want := range []string{
-		"-o",
+		"SetEnv ",
 		"DEVPOD_ACTIVE_SHELL=zsh",
 		":/opt/devpod/bin",
+		"Include ",
 	} {
-		if !strings.Contains(s, want) {
-			t.Errorf("stdout missing %q\nfull:\n%s", want, s)
+		if !strings.Contains(file, want) {
+			t.Errorf("sshd's config missing %q\nfull:\n%s", want, s)
 		}
 	}
 	if strings.Contains(s, "ForceCommand=") {
@@ -287,5 +294,33 @@ func TestSupervisor_NoConfigNoTelemetry(t *testing.T) {
 	_ = cmd.Run()
 	if strings.Contains(stderr.String(), "telemetry") {
 		t.Fatalf("telemetry started without a config:\n%s", stderr.String())
+	}
+}
+
+// Bootstrapping again into the same place (a Pod's init container run
+// once more over its volume) makes the same links — what was there
+// replaced, nothing said of it as an error.
+func TestSupervisor_BootstrapAgain(t *testing.T) {
+	sup := buildSupervisor(t)
+	src, dst := t.TempDir(), t.TempDir()
+	if err := os.MkdirAll(filepath.Join(src, "bin"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(dst, "bin"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink("../somewhere-old", filepath.Join(dst, "bin", "devpod-exec")); err != nil {
+		t.Fatal(err)
+	}
+	for range 2 {
+		cmd := exec.Command(sup, "bootstrap")
+		cmd.Env = append(cmd.Environ(), "SUPERVISOR_BOOTSTRAP_SRC="+src, "SUPERVISOR_BOOTSTRAP_DST="+dst)
+		b, err := cmd.CombinedOutput()
+		if err != nil || strings.Contains(string(b), "exists") {
+			t.Fatalf("bootstrap: %v: %s", err, b)
+		}
+	}
+	if link, err := os.Readlink(filepath.Join(dst, "bin", "devpod-exec")); err != nil || link != "../devpod-supervisor" {
+		t.Fatalf("devpod-exec: %q %v", link, err)
 	}
 }

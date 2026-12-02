@@ -115,7 +115,8 @@ func TestPodSpecHashIgnoresNarrowing(t *testing.T) {
 	if reflect.DeepEqual(pod.Spec.Affinity.PodAffinity, dp.Spec.Pod.Spec.Affinity.PodAffinity) {
 		t.Fatal("render did not narrow: the test would show nothing")
 	}
-	before := pod.DeepCopy() // as a controller before podrules made it
+	before := pod.DeepCopy()                       // as a controller before podrules made it
+	before.Spec.AutomountServiceAccountToken = nil // (nor did it say no token)
 	before.Spec.Affinity.PodAffinity = dp.Spec.Pod.Spec.Affinity.PodAffinity.DeepCopy()
 	before.Spec.TopologySpreadConstraints = slices.Clone(dp.Spec.Pod.Spec.TopologySpreadConstraints)
 	if driftHash(dp, pod) != podSpecHash(before) {
@@ -150,5 +151,27 @@ func TestKeepLiveSpec(t *testing.T) {
 	keepLiveSpec(pod, live)
 	if !reflect.DeepEqual(pod.Spec, live.Spec) {
 		t.Fatalf("applied spec differs from the live one:\n%+v\n%+v", pod.Spec, live.Spec)
+	}
+}
+
+// A DevPod is given no token of the namespace's service account (nothing
+// in it talks to the API as that account; with a token, its code could),
+// and that is no reason to make a running Pod again: the hash is of the
+// setting as written — what a controller before hashed.
+func TestNoServiceAccountTokenNotDrift(t *testing.T) {
+	dp := ruledDevPod()
+	pod, err := render.Pod(dp, renderCfg())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if t0 := pod.Spec.AutomountServiceAccountToken; t0 == nil || *t0 {
+		t.Fatalf("the Pod mounts the service account's token: %v", t0)
+	}
+	before := pod.DeepCopy() // as a controller before made it
+	before.Spec.AutomountServiceAccountToken = nil
+	before.Spec.Affinity.PodAffinity = dp.Spec.Pod.Spec.Affinity.PodAffinity.DeepCopy()
+	before.Spec.TopologySpreadConstraints = slices.Clone(dp.Spec.Pod.Spec.TopologySpreadConstraints)
+	if driftHash(dp, pod) != podSpecHash(before) {
+		t.Fatal("no token counts as drift: every running DevPod would be made again on upgrade")
 	}
 }

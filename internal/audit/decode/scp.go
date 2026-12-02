@@ -27,31 +27,48 @@ const (
 // maxSCPLine bounds a control line; longer means "not scp".
 const maxSCPLine = 8 << 10
 
+// scpValueOpts: the options of OpenSSH's scp that take a value (its
+// getopt string "12346ABCTdfOpqRrstvD:F:J:M:P:S:c:i:l:o:X:").
+const scpValueOpts = "cDFiJlMoPSX"
+
 // ParseSCPCommand recognises a legacy-protocol scp exec command and
-// returns its mode. Exactly one of -t / -f must be present among the
-// leading flags.
+// returns its mode, reading its leading options as scp does: -f (sends)
+// before -t (receives).
 func ParseSCPCommand(cmd string) (SCPMode, bool) {
 	args := strings.Fields(cmd)
 	if len(args) == 0 || path.Base(args[0]) != "scp" {
 		return 0, false
 	}
+	// read as scp's own getopt reads them (it does not permute): an
+	// option that takes a value takes the rest of its word or the next
 	var sink, source bool
-	for _, a := range args[1:] {
+opts:
+	for i := 1; i < len(args); i++ {
+		a := args[i]
 		if a == "--" || !strings.HasPrefix(a, "-") || a == "-" {
 			break
 		}
-		if strings.ContainsRune(a, 't') {
-			sink = true
-		}
-		if strings.ContainsRune(a, 'f') {
-			source = true
+		for j := 1; j < len(a); j++ {
+			switch c := a[j]; {
+			case c == 't':
+				sink = true
+			case c == 'f':
+				source = true
+			case strings.IndexByte(scpValueOpts, c) >= 0:
+				if j == len(a)-1 {
+					if i++; i == len(args) {
+						break opts // its value missing: scp refuses it
+					}
+				}
+				continue opts
+			}
 		}
 	}
 	switch {
-	case sink && !source:
-		return SCPSink, true
-	case source && !sink:
+	case source: // scp looks at -f first: with -t too it sends
 		return SCPSource, true
+	case sink:
+		return SCPSink, true
 	}
 	return 0, false
 }
@@ -99,6 +116,9 @@ func (d *scpDecoder) direction() string {
 func (d *scpDecoder) Feed(dir Dir, p []byte) Result {
 	d.mu.Lock()
 	defer d.mu.Unlock()
+	if d.disabled && d.closes() {
+		return Result{CloseChannel: true}
+	}
 	if d.disabled || dir != d.src {
 		return Result{Pass: p}
 	}
@@ -128,8 +148,12 @@ func (d *scpDecoder) Feed(dir Dir, p []byte) Result {
 				p = nil
 				if len(d.line) > maxSCPLine {
 					d.disable("scp control line too long")
-					res.Pass = append(res.Pass, d.line...)
+					line := d.line
 					d.line = nil
+					if d.closes() {
+						return Result{CloseChannel: true}
+					}
+					res.Pass = append(res.Pass, line...)
 				}
 				continue
 			}
@@ -157,6 +181,10 @@ func (d *scpDecoder) control(line []byte, res *Result) bool {
 		size, name, err := parseSCPFileLine(text)
 		if err != nil {
 			d.disable(err.Error())
+			if d.closes() {
+				*res = Result{CloseChannel: true}
+				return true
+			}
 			res.Pass = append(res.Pass, line...)
 			return false
 		}
@@ -192,6 +220,10 @@ func (d *scpDecoder) control(line []byte, res *Result) bool {
 	res.Pass = append(res.Pass, line...)
 	return false
 }
+
+// closes: a decoder that gave up closes the channel — under a fail-closed
+// policy with something to deny, nothing goes on unjudged.
+func (d *scpDecoder) closes() bool { return d.pol.FailClosed && d.pol.HasDeny() }
 
 func (d *scpDecoder) disable(why string) {
 	d.disabled = true

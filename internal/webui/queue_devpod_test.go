@@ -9,6 +9,8 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -636,5 +638,38 @@ func TestUnschedulableQueueOffPlacedAgain(t *testing.T) {
 	got := devPodWhen(t, p, name, "pinned again", func(dp *devpodv1alpha1.DevPod) bool { return pinnedOf(dp) != "" && pinnedOf(dp) != first })
 	if !got.Spec.Running || got.Annotations[devpodv1alpha1.AutoPinAnnotation] == "" {
 		t.Fatalf("running %v annotations %v", got.Spec.Running, got.Annotations)
+	}
+}
+
+// A priority rule naming a group that is not there gives nothing — under
+// "not" it would give everyone the most — and a group a priority rule
+// names is not deleted from under it.
+func TestPriorityRuleOfAGroupGone(t *testing.T) {
+	p := jobRig(t, "pg", "")
+	ctx := context.Background()
+	g := &devpodv1alpha1.UserGroup{ObjectMeta: metav1.ObjectMeta{Name: "pg-interns"}}
+	if err := k8sClient.Create(ctx, g); err != nil {
+		t.Fatal(err)
+	}
+	priorityRules(t, map[string]devpodv1alpha1.JobPriorityRuleSpec{"pg-rule": {Condition: "not group = pg-interns", MaxPriority: 50}})
+	p.s.Admins = map[string]bool{"pg-root": true}
+	root := forge(p.sm, "pg-root", true)
+	waitFor(t, func() bool {
+		rec := doJSON(t, p.s.HandleDeleteGroupForTest(), "DELETE", "/api/admin/groups/pg-interns", map[string]string{"name": "pg-interns"}, root, "")
+		return rec.Code == http.StatusConflict && strings.Contains(rec.Body.String(), "priority")
+	})
+	// gone all the same (deleted outside the console): the rule gives nothing
+	if err := k8sClient.Delete(ctx, g); err != nil {
+		t.Fatal(err)
+	}
+	name := p.create("pg-alice", http.StatusCreated)
+	patchAs(t, p, "pg-alice", name, `{"running":false}`)
+	devPodWhen(t, p, name, "out of line", func(dp *devpodv1alpha1.DevPod) bool { return !queuedNow(*dp) })
+	waitFor(t, func() bool {
+		var l devpodv1alpha1.UserGroupList
+		return k8sClient.List(ctx, &l) == nil && !slices.ContainsFunc(l.Items, func(x devpodv1alpha1.UserGroup) bool { return x.Name == "pg-interns" })
+	})
+	if code, _, ec := patchAs(t, p, "pg-alice", name, `{"running":true,"priority":50}`); code != http.StatusForbidden || ec != "PRIORITY_TOO_HIGH" {
+		t.Fatalf("priority 50 under a rule of a group gone: %d %q — want refused", code, ec)
 	}
 }

@@ -6,6 +6,7 @@ package webui_test
 
 import (
 	"context"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -18,6 +19,7 @@ import (
 	"k8s.io/apimachinery/pkg/types"
 
 	devpodv1alpha1 "github.com/mrhaoxx/devpod/api/v1alpha1"
+	"github.com/mrhaoxx/devpod/internal/render"
 	"github.com/mrhaoxx/devpod/internal/webui"
 )
 
@@ -334,5 +336,53 @@ func TestPodDetailAPI(t *testing.T) {
 	p, _ := out["pod"].(map[string]any)
 	if p == nil || p["name"] != "pd-alice-dev1" || p["ready"] != "0/1" || len(p["containers"].([]any)) != 1 {
 		t.Fatalf("pod: %v", out)
+	}
+}
+
+// A DevPod's disk is what it was made with, edited by the YAML tab or not
+// (a stopped one too): its size changed there would grow the disk past
+// what the storage quota judged.
+func TestYAMLPersistenceImmutable(t *testing.T) {
+	p := newPlaceRig(t, "yp")
+	t.Cleanup(func() { cleanupDevPods(t) })
+	body := `{"name":"disk","image":"ubuntu:24.04","cpu":"1","memory":"1Gi","persistence":{"size":"1Gi","mountPath":"/data"}}`
+	if rec := doJSON(t, p.s.HandleCreateDevPodForTest(), "POST", "/api/devpods", nil, p.as("yp-alice"), body); rec.Code != http.StatusCreated {
+		t.Fatalf("create: %d %s", rec.Code, rec.Body)
+	}
+	p.patch("yp-alice", "yp-alice-disk", `{"running":false}`, http.StatusOK)
+	waitFor(t, func() bool { return !p.get("yp-alice-disk").Spec.Running })
+	spec := p.get("yp-alice-disk").Spec
+	spec.Persistence.Size = resource.MustParse("500Gi")
+	if c := p.putYAML("yp-alice", "yp-alice-disk", spec, http.StatusBadRequest); c != "IMMUTABLE" {
+		t.Fatalf("the disk grown by the YAML tab: %s — want IMMUTABLE", c)
+	}
+}
+
+// A home kept after its DevPod was deleted counts toward its owner's
+// storage; making that DevPod again takes it back, not counted twice.
+func TestStorageQuotaCountsKeptHomes(t *testing.T) {
+	p := newPlaceRig(t, "yk")
+	t.Cleanup(func() { cleanupDevPods(t) })
+	ten := resource.MustParse("10Gi")
+	p.s.DefaultQuota.Storage = &ten
+	ctx := context.Background()
+	gone := &devpodv1alpha1.DevPod{ObjectMeta: metav1.ObjectMeta{Name: "yk-alice-old", Namespace: "devpods"}, Spec: devpodv1alpha1.DevPodSpec{Owner: "yk-alice"}}
+	pvc := &corev1.PersistentVolumeClaim{ObjectMeta: render.ObjectMeta(render.HomePVCName(gone), "devpods", gone),
+		Spec: corev1.PersistentVolumeClaimSpec{AccessModes: []corev1.PersistentVolumeAccessMode{corev1.ReadWriteOnce},
+			Resources: corev1.VolumeResourceRequirements{Requests: corev1.ResourceList{corev1.ResourceStorage: resource.MustParse("8Gi")}}}}
+	if err := k8sClient.Create(ctx, pvc); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = k8sClient.Delete(ctx, pvc) })
+	create := func(name, size string) *httptest.ResponseRecorder {
+		body := fmt.Sprintf(`{"name":%q,"image":"ubuntu:24.04","cpu":"1","memory":"1Gi","persistence":{"size":%q,"mountPath":"/data"}}`, name, size)
+		return doJSON(t, p.s.HandleCreateDevPodForTest(), "POST", "/api/devpods", nil, p.as("yk-alice"), body)
+	}
+	waitFor(t, func() bool {
+		rec := create("new", "5Gi")
+		return rec.Code == http.StatusConflict && strings.Contains(rec.Body.String(), "QUOTA_EXCEEDED")
+	})
+	if rec := create("old", "8Gi"); rec.Code != http.StatusCreated {
+		t.Fatalf("the DevPod of the kept home again: %d %s — want it to take its own disk back", rec.Code, rec.Body)
 	}
 }

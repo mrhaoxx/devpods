@@ -58,14 +58,24 @@ func jobInRank(e *Env, a *parsed, args []string) ([]string, error) {
 	if len(a.pos) == 0 || !slices.Contains([]string{"peers", "wait", "stop", "restart", "show", "logs"}, a.pos[0]) {
 		return nil, errNotTheJobs
 	}
-	if a.pos[0] == "show" || a.pos[0] == "logs" {
+	if a.pos[0] == "show" || a.pos[0] == "logs" || a.pos[0] == "peers" {
 		for _, id := range a.pos[1:] {
 			if !ownJob(e, id) {
 				return nil, errNotTheJobs
 			}
 		}
-		if len(a.pos) == 1 {
+		if len(a.pos) == 1 && a.pos[0] != "peers" { // (peers says its own job without being told)
 			return append(slices.Clone(args), e.Origin.Job), nil
+		}
+	}
+	return args, nil
+}
+
+// peersInRank: peers of the rank's own job only (a job named is its own).
+func peersInRank(e *Env, a *parsed, args []string) ([]string, error) {
+	for _, id := range a.pos {
+		if !ownJob(e, id) {
+			return nil, errNotTheJobs
 		}
 	}
 	return args, nil

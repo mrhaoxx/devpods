@@ -330,6 +330,8 @@ var errInterrupted = errors.New("interrupted")
 // so a larger one is still seen as too large rather than cut.
 const maxInput = maxConfigContent + 64<<10
 
+var errLineTooLong = fmt.Errorf("a line of input past %d bytes", maxInput)
+
 // input is a session's standard input and its interrupts. One goroutine
 // reads the channel for the whole session, so Ctrl-C is seen while a
 // command runs: on a terminal, a ^C byte arriving during a command
@@ -478,6 +480,9 @@ func (in *input) line(echo io.Writer) (string, error) {
 		default:
 			if b < 0x20 {
 				continue
+			}
+			if len(out) >= maxInput { // what a client streams is bounded by what a command takes
+				return "", errLineTooLong
 			}
 			out = append(out, b)
 			if echo != nil {

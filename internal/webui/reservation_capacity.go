@@ -16,6 +16,7 @@ import (
 
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/resource"
+	resourcehelper "k8s.io/component-helpers/resource"
 
 	devpodv1alpha1 "github.com/mrhaoxx/devpod/api/v1alpha1"
 	"github.com/mrhaoxx/devpod/internal/agent"
@@ -158,26 +159,34 @@ func restoreShare(nr *devpodv1alpha1.NodeReservation) bool {
 	return true
 }
 
-// askOfPod: what a Pod takes of a machine, as the scheduler counts it —
-// its containers' together, or its largest init container's if more.
-// GPUs by their limits; CPU by its requests (a limit with no request: the
-// API server makes the request the limit).
+// askOfPod: what a Pod takes of a machine, as the scheduler counts it
+// (resourcehelper.PodRequests): its containers' together with its native
+// sidecars, or an init container's if more; the Pod's own resources
+// where it says them. A limit with no request is the request, as the API
+// server makes it — GPUs are written as limits.
 func askOfPod(spec *corev1.PodSpec) amount {
-	one := func(c *corev1.Container) amount {
-		cpu, ok := c.Resources.Requests[corev1.ResourceCPU]
-		if !ok {
-			cpu = c.Resources.Limits[corev1.ResourceCPU]
+	p := &corev1.Pod{Spec: *spec.DeepCopy()}
+	requestsAsLimits := func(r *corev1.ResourceRequirements) {
+		for name, q := range r.Limits {
+			if _, ok := r.Requests[name]; !ok {
+				if r.Requests == nil {
+					r.Requests = corev1.ResourceList{}
+				}
+				r.Requests[name] = q
+			}
 		}
-		return amount{int64(gpures.Count(c.Resources.Limits)), cpu.MilliValue()}
 	}
-	var a amount
-	for i := range spec.Containers {
-		a = a.add(one(&spec.Containers[i]))
+	for _, cs := range [][]corev1.Container{p.Spec.Containers, p.Spec.InitContainers} {
+		for i := range cs {
+			requestsAsLimits(&cs[i].Resources)
+		}
 	}
-	for i := range spec.InitContainers {
-		a = higher(a, one(&spec.InitContainers[i]))
+	if p.Spec.Resources != nil {
+		requestsAsLimits(p.Spec.Resources)
 	}
-	return a
+	req := resourcehelper.PodRequests(p, resourcehelper.PodResourcesOptions{})
+	cpu := req[corev1.ResourceCPU]
+	return amount{int64(gpures.Count(req)), cpu.MilliValue()}
 }
 
 // inForce: nr holds its share at t.

@@ -102,3 +102,31 @@ func TestSpool_ContentFullBatchStillAccepted(t *testing.T) {
 		t.Fatalf("batch must use the reserve: %v", err)
 	}
 }
+
+// A write far past what a file holds would leave a hole — billed as if
+// written, and uploaded as zeros — at an offset the writer chose (an sftp
+// write at 60 GB): refused, the budget untouched. Writes a little out of
+// order (a client's pipelined requests) still land.
+func TestFile_FarHoleRefused(t *testing.T) {
+	s, err := Open(t.TempDir(), 1<<40)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f, err := s.Create("raw/k")
+	if err != nil {
+		t.Fatal(err)
+	}
+	before := s.Usage()
+	if _, err := f.WriteAt([]byte("x"), 60<<30); !errors.Is(err, ErrHole) {
+		t.Fatalf("a byte at 60 GiB: %v — want ErrHole", err)
+	}
+	if got := s.Usage(); got != before {
+		t.Fatalf("usage %d after the refused write — want %d", got, before)
+	}
+	if _, err := f.WriteAt(bytes.Repeat([]byte("y"), 10), 2<<20); err != nil {
+		t.Fatalf("a write 2 MiB ahead (pipelined): %v", err)
+	}
+	if _, err := f.WriteAt(bytes.Repeat([]byte("y"), 10), 0); err != nil {
+		t.Fatalf("filling in behind: %v", err)
+	}
+}

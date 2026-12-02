@@ -51,6 +51,21 @@ func TestClusterEnvInDevPods(t *testing.T) {
 	if _, has := envValue(bare.Spec.Pod.Spec.Containers[0], "MODELS"); has || bare.Spec.ClusterEnv != "none" {
 		t.Fatalf("declined, it has MODELS (clusterEnv %q): %v", bare.Spec.ClusterEnv, bare.Spec.Pod.Spec.Containers[0].Env)
 	}
+	// it takes the cluster's environment after all (its YAML edited while it
+	// runs): it has it — its Pod is remade with it
+	got := doJSON(t, p.s.HandleGetDevPodYAMLForTest(), "GET", "/api/devpods/ce-alice-bare/yaml", map[string]string{"name": "ce-alice-bare"}, p.as("ce-alice"), "")
+	var y struct{ YAML string }
+	if err := json.Unmarshal(got.Body.Bytes(), &y); err != nil || !strings.Contains(y.YAML, "  clusterEnv: none\n") {
+		t.Fatalf("its YAML: %d %s", got.Code, got.Body)
+	}
+	b, _ := json.Marshal(map[string]string{"yaml": strings.Replace(y.YAML, "  clusterEnv: none\n", "", 1)})
+	if rec := doJSON(t, p.s.HandlePutDevPodYAMLForTest(), "PUT", "/api/devpods/ce-alice-bare/yaml", map[string]string{"name": "ce-alice-bare"}, p.as("ce-alice"), string(b)); rec.Code != http.StatusOK {
+		t.Fatalf("take the cluster's environment: %d %s", rec.Code, rec.Body)
+	}
+	waitFor(t, func() bool {
+		_, has := envValue(p.get("ce-alice-bare").Spec.Pod.Spec.Containers[0], "MODELS")
+		return has
+	})
 	// the cluster's environment changes: a running DevPod keeps what it has; started again, it has the new
 	p.s.ClusterEnv = []corev1.EnvVar{{Name: "MODELS", Value: "/models-v2"}}
 	p.patch("ce-alice", "ce-alice-dev1", `{"running":false}`, http.StatusOK)

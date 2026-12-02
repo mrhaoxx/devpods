@@ -170,7 +170,7 @@ const maxMatch = 2000
 
 // matchChecker checks conditions against the clusters and groups there
 // are (design 2026-11-19 §5.4): rules and grants alike.
-type matchChecker struct{ clusters, groups map[string]bool }
+type matchChecker struct{ clusters, groups, partitions map[string]bool }
 
 func (s *Server) matchChecker(ctx context.Context) (*matchChecker, *serverErr) {
 	groups, err := s.groupNames(ctx)
@@ -184,11 +184,16 @@ func (s *Server) matchChecker(ctx context.Context) (*matchChecker, *serverErr) {
 			clusters[cl.Items[i].Name] = true
 		}
 	}
-	return &matchChecker{clusters: clusters, groups: groups}, nil
+	partitions := map[string]bool{}
+	for p := range s.partitionClusters(ctx) {
+		partitions[p] = true
+	}
+	return &matchChecker{clusters: clusters, groups: groups, partitions: partitions}, nil
 }
 
 // check: m as a condition — its length, its syntax, items that can match
-// nothing, clusters and groups (not globs) that are not there; where
+// nothing, clusters, groups and partitions (not globs) that are not
+// there; where
 // opens the message ("第 3 条", "授权 x 的条件").
 func (c *matchChecker) check(where, m string) *serverErr {
 	if utf8.RuneCountInString(m) > maxMatch {
@@ -198,7 +203,7 @@ func (c *matchChecker) check(where, m string) *serverErr {
 	if err != nil {
 		return badRequest("%s%s", where, err.Error())
 	}
-	for _, f := range []access.Field{access.FieldCluster, access.FieldMachine, access.FieldUser, access.FieldGroup} {
+	for _, f := range []access.Field{access.FieldCluster, access.FieldMachine, access.FieldUser, access.FieldGroup, access.FieldPartition} {
 		for _, it := range e.Items(f) {
 			if p := access.ItemProblem(f, it); p != "" {
 				return badRequest("%s：%s", where, p)
@@ -208,6 +213,8 @@ func (c *matchChecker) check(where, m string) *serverErr {
 				return badRequest("%s：没有集群 %s", where, it)
 			case f == access.FieldGroup && !access.HasGlob(it) && !c.groups[it]:
 				return badRequest("%s：没有用户组 %s", where, it)
+			case f == access.FieldPartition && !access.HasGlob(it) && !c.partitions[it]:
+				return badRequest("%s：没有分区 %s", where, it)
 			}
 		}
 	}
@@ -577,6 +584,21 @@ func (s *Server) handleDeleteGroup(w http.ResponseWriter, r *http.Request) {
 	}
 	if len(by) > 0 {
 		s.writeErr(w, http.StatusConflict, "IN_USE", "grant "+strings.Join(by, ", ")+" names this group", nil)
+		return
+	}
+	var prio devpodv1alpha1.JobPriorityRuleList
+	if err := s.Reader.List(r.Context(), &prio); err != nil {
+		s.writeErr(w, http.StatusInternalServerError, "INTERNAL", err.Error(), nil)
+		return
+	}
+	var rules []string
+	for i := range prio.Items {
+		if e, err := access.Parse(prio.Items[i].Spec.Condition); err == nil && slices.Contains(e.Items(access.FieldGroup), name) {
+			rules = append(rules, prio.Items[i].Name)
+		}
+	}
+	if len(rules) > 0 {
+		s.writeErr(w, http.StatusConflict, "IN_USE", "job priority rule "+strings.Join(rules, ", ")+" names this group", nil)
 		return
 	}
 	err = s.Client.Delete(r.Context(), &devpodv1alpha1.UserGroup{ObjectMeta: metav1.ObjectMeta{Name: name}})

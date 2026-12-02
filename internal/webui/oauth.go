@@ -65,10 +65,7 @@ func NewOAuth(ctx context.Context, cfg OAuthConfig, c client.Client, sm *Session
 	if err != nil {
 		return nil, fmt.Errorf("redirect url: %w", err)
 	}
-	admins := make(map[string]bool, len(cfg.Admins))
-	for _, a := range cfg.Admins {
-		admins[a] = true
-	}
+	admins := AdminSet(cfg.Admins, cfg.UserPrefix)
 	return &OAuth{
 		secure: redirect.Scheme == "https",
 		oauth2Cfg: oauth2.Config{
@@ -161,7 +158,7 @@ func (o *OAuth) HandleCallback(w http.ResponseWriter, r *http.Request) {
 
 	// Admin = the allowlist (keyed by GitLab username) OR the User's
 	// kubectl-managed spec.admin.
-	admin := o.admins[claims.PreferredUsername]
+	admin := o.admins[mapped] // (AdminSet: the GitLab name listed counts as this)
 	if !admin {
 		var u devpodv1alpha1.User
 		if err := o.client.Get(r.Context(), types.NamespacedName{Name: mapped}, &u); err == nil && u.Spec.Admin {

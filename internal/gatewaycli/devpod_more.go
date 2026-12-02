@@ -115,6 +115,9 @@ func readAll(e *Env) (string, error) {
 			b.WriteString(line)
 			b.WriteByte('\n')
 		}
+		if b.Len() > maxInput { // more than any command takes
+			return "", fmt.Errorf("standard input past %d bytes", maxInput)
+		}
 		if err != nil {
 			break
 		}

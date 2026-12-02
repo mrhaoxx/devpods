@@ -26,6 +26,7 @@ import (
 	"k8s.io/apimachinery/pkg/types"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/controller"
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 	"sigs.k8s.io/controller-runtime/pkg/handler"
 	"sigs.k8s.io/controller-runtime/pkg/log"
@@ -324,13 +325,19 @@ func (r *DevPodReconciler) applyAll(ctx context.Context, dp *devpodv1alpha1.DevP
 // intact so that flipping spec.running back to true is a cheap
 // re-create of just the Pod.
 func (r *DevPodReconciler) hibernate(ctx context.Context, dp *devpodv1alpha1.DevPod) error {
-	pod := &corev1.Pod{
-		ObjectMeta: metav1.ObjectMeta{
-			Name:      render.PodName(dp),
-			Namespace: r.GwConfig.Spec.DevPodNamespace,
-		},
+	var pod corev1.Pod
+	err := r.Get(ctx, types.NamespacedName{Name: render.PodName(dp), Namespace: r.GwConfig.Spec.DevPodNamespace}, &pod)
+	if apierrors.IsNotFound(err) {
+		return nil
 	}
-	if err := r.Delete(ctx, pod); err != nil && !apierrors.IsNotFound(err) {
+	if err != nil {
+		return fmt.Errorf("get pod: %w", err)
+	}
+	if !podIsOurs(&pod, dp) { // not its to delete
+		return nil
+	}
+	// the one read, not another of the name made since
+	if err := r.Delete(ctx, &pod, client.Preconditions{UID: &pod.UID}); err != nil && !apierrors.IsNotFound(err) && !apierrors.IsConflict(err) {
 		return fmt.Errorf("delete pod: %w", err)
 	}
 	return nil
@@ -451,9 +458,9 @@ func (r *DevPodReconciler) updateStatus(ctx context.Context, dp *devpodv1alpha1.
 			(pod.Status.Phase == corev1.PodFailed || pod.Status.Phase == corev1.PodSucceeded) {
 			return r.jobFinished(ctx, dp, &pod)
 		}
-		// a job rank's Pod is the one it made (one of a former start of
-		// its job is not)
-		if err == nil && (dp.Spec.Job == nil || metav1.IsControlledBy(&pod, dp)) {
+		// its Pod is the one it made (one of a former start of its job,
+		// or of a DevPod of this name gone, is not)
+		if err == nil && podIsOurs(&pod, dp) {
 			desired.WorkloadRef = &devpodv1alpha1.WorkloadRef{APIVersion: "v1", Kind: "Pod", Name: pod.Name}
 			switch {
 			case pod.Status.Phase == corev1.PodRunning && pod.Status.PodIP != "":
@@ -628,7 +635,7 @@ func (r *DevPodReconciler) rankJobKey(ctx context.Context, dp *devpodv1alpha1.De
 	if err != nil {
 		return nil, nil, err
 	}
-	return jobkey.Key(seed, dp.Spec.Job.Name)
+	return jobkey.Key(seed, dp.Spec.Job.Name, dp.Spec.Owner, dp.Annotations[devpodv1alpha1.JobUIDAnnotation])
 }
 
 // jobKeySeed: this cluster's seed for its jobs' keys — a Secret of the
@@ -809,14 +816,14 @@ func (r *DevPodReconciler) applyPodWithDriftRecreate(ctx context.Context, dp *de
 	err := r.Get(ctx, key, &live)
 	switch {
 	case err == nil:
+		// a Pod of this name that is not its own — a former start's of a
+		// job's rank, a DevPod of this name deleted a moment ago — is not
+		// taken for it, deleted or applied over: it waits for it to go
+		if !podIsOurs(&live, dp) {
+			r.requeueAfter = 5 * time.Second
+			return nil
+		}
 		if dp.Spec.Job != nil {
-			// a Pod of this name that is not this rank's — a former start's
-			// of the job, still in its grace — is not taken for it: the
-			// rank waits for it to go
-			if !metav1.IsControlledBy(&live, dp) {
-				r.requeueAfter = 5 * time.Second
-				return nil
-			}
 			// a job rank runs once: its Pod ending ends it; nor is it made
 			// again for a changed spec
 			if live.Status.Phase == corev1.PodSucceeded || live.Status.Phase == corev1.PodFailed {
@@ -878,6 +885,17 @@ func (r *DevPodReconciler) applyPodWithDriftRecreate(ctx context.Context, dp *de
 	return r.serverSideApply(ctx, pod)
 }
 
+// podIsOurs: pod is dp's own — controlled by it; for a DevPod that is no
+// job's rank, also one with no controller at all (as an older controller
+// may have left it). One another object controls is not.
+func podIsOurs(pod *corev1.Pod, dp *devpodv1alpha1.DevPod) bool {
+	c := metav1.GetControllerOf(pod)
+	if c == nil {
+		return dp.Spec.Job == nil
+	}
+	return c.UID == dp.UID
+}
+
 // driftHash: podSpecHash of pod (dp's, rendered) with its rules about
 // other Pods as dp wrote them — the narrowing to its owner's Pods
 // (podrules) is the controller's doing, and a controller that came to do
@@ -890,6 +908,7 @@ func driftHash(dp *devpodv1alpha1.DevPod, pod *corev1.Pod) string {
 	written := &dp.Spec.Pod.Spec
 	p := &corev1.Pod{Spec: *pod.Spec.DeepCopy()}
 	p.Spec.TopologySpreadConstraints = written.TopologySpreadConstraints
+	p.Spec.AutomountServiceAccountToken = written.AutomountServiceAccountToken // (render says false where it is not said)
 	if a := p.Spec.Affinity; a != nil {
 		a.PodAffinity, a.PodAntiAffinity = nil, nil
 		if w := written.Affinity; w != nil {
@@ -1157,7 +1176,9 @@ func (r *DevPodReconciler) SetupWithManager(mgr ctrl.Manager) error {
 	}
 	// the gateways' keys changed: every DevPod of the namespace follows
 	b = b.Watches(&corev1.ConfigMap{}, handler.EnqueueRequestsFromMapFunc(r.gatewayKeysDevPods))
-	return b.Complete(r)
+	// one at a time: a reconcile keeps what it found in r (requeueAfter,
+	// excluded) — not to be raised by a manager-wide default
+	return b.WithOptions(controller.Options{MaxConcurrentReconciles: 1}).Complete(r)
 }
 
 // gatewayKeysDevPods: the DevPods to reconcile when the published gateway

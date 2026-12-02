@@ -13,6 +13,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/util/retry"
+	"k8s.io/utils/ptr"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	devpodv1alpha1 "github.com/mrhaoxx/devpod/api/v1alpha1"
@@ -296,4 +297,46 @@ func TestJobRankDeadlineExceeded(t *testing.T) {
 	devPodBecomes(t, env, dp, "Failed at its deadline", func(d *devpodv1alpha1.DevPod) bool {
 		return d.Status.Phase == devpodv1alpha1.DevPodFailed && strings.HasPrefix(d.Status.Message, devpodv1alpha1.RankDeadlineMessage)
 	})
+}
+
+// A Pod of a DevPod's name that something else controls (the Pod of a
+// DevPod of that name deleted a moment ago, still going) is not taken
+// for its own: not deleted for a spec of its, not applied over, its
+// address not the DevPod's — the DevPod waits for it to go.
+func TestDevPodWaitsForAPodNotItsOwn(t *testing.T) {
+	setupSuite(t)
+	env := newTestEnv(t)
+	other := &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Name: "fp-owner", Namespace: "devpods"}}
+	if err := env.Client.Create(env.Ctx, other); err != nil {
+		t.Fatal(err)
+	}
+	foreign := &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: "fp-dev", Namespace: "devpods",
+		OwnerReferences: []metav1.OwnerReference{{APIVersion: "v1", Kind: "ConfigMap", Name: other.Name, UID: other.UID, Controller: ptr.To(true)}}},
+		Spec: corev1.PodSpec{Containers: []corev1.Container{{Name: "c", Image: "other:1"}}}}
+	if err := env.Client.Create(env.Ctx, foreign); err != nil {
+		t.Fatal(err)
+	}
+	foreign.Status.Phase, foreign.Status.PodIP = corev1.PodRunning, "10.7.7.7"
+	if err := env.Client.Status().Update(env.Ctx, foreign); err != nil {
+		t.Fatal(err)
+	}
+	dp := &devpodv1alpha1.DevPod{ObjectMeta: metav1.ObjectMeta{Name: "fp-dev", Namespace: "devpods"},
+		Spec: devpodv1alpha1.DevPodSpec{Owner: "fp", Running: true,
+			Pod: &devpodv1alpha1.PodWorkloadSpec{Spec: corev1.PodSpec{Containers: []corev1.Container{{Name: "dev", Image: "x"}}}}}}
+	if err := env.Client.Create(env.Ctx, dp); err != nil {
+		t.Fatal(err)
+	}
+	time.Sleep(3 * time.Second)
+	var now corev1.Pod
+	if err := env.Client.Get(env.Ctx, client.ObjectKeyFromObject(foreign), &now); err != nil || now.UID != foreign.UID {
+		t.Fatalf("the Pod not its own: %v (uid %s, was %s) — want it left alone", err, now.UID, foreign.UID)
+	}
+	if len(now.OwnerReferences) != 1 || now.OwnerReferences[0].UID != other.UID {
+		t.Fatalf("owners %+v — want only its own", now.OwnerReferences)
+	}
+	var got devpodv1alpha1.DevPod
+	_ = env.Client.Get(env.Ctx, client.ObjectKeyFromObject(dp), &got)
+	if got.Status.Endpoint == "10.7.7.7:2222" || got.Status.Phase == devpodv1alpha1.DevPodRunning {
+		t.Fatalf("status %+v — the other Pod taken for its own", got.Status)
+	}
 }

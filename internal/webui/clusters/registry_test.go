@@ -7,6 +7,7 @@ package clusters_test
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"net"
 	"net/http"
@@ -95,14 +96,24 @@ func newIdentity(t *testing.T) *agent.Identity {
 // function stops it.
 func runAgent(t *testing.T, ctx context.Context, r *clusters.Registry, name string, id *agent.Identity) context.CancelFunc {
 	t.Helper()
+	return runAgentWith(t, ctx, r, name, id, nil)
+}
+
+// runAgentWith: runAgent with its options changed by opts.
+func runAgentWith(t *testing.T, ctx context.Context, r *clusters.Registry, name string, id *agent.Identity, opts func(*agent.Options)) context.CancelFunc {
+	t.Helper()
 	api := httptest.NewServer(http.NotFoundHandler())
 	t.Cleanup(api.Close)
-	a, err := agent.New(agent.Options{
+	o := agent.Options{
 		Cluster: name, Identity: id, API: &rest.Config{Host: api.URL},
 		Info: func(context.Context) agent.Info {
 			return agent.Info{AgentVersion: "v1.2.3", ControllerVersion: "v1.2.0", KubernetesVersion: "v1.36.4", Capabilities: []string{"snapshots"}}
 		},
-	})
+	}
+	if opts != nil {
+		opts(&o)
+	}
+	a, err := agent.New(o)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -503,4 +514,37 @@ func TestRegistry_TelemetryOverTheLink(t *testing.T) {
 	// no longer leading: its streams are closed, no new ones are opened
 	leading.Store(false)
 	eventually(t, "not leading, it keeps no streams", func() bool { return post("after") == http.StatusBadGateway })
+}
+
+// What an agent says on its info stream is its own to say, but not as
+// often as it likes: the Cluster's status is written for a change, at
+// most about once a second (the sweep writes what holds after), not for
+// every word.
+func TestRegistry_InfoFloodBounded(t *testing.T) {
+	h := startHub(t)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	r := newRegistry(t, ctx, h)
+	token := register(t, ctx, h, "floods")
+	id := newIdentity(t)
+	if err := r.Join(ctx, "floods", token, id.PublicKey()); err != nil {
+		t.Fatal(err)
+	}
+	var n atomic.Int64
+	stop := runAgentWith(t, ctx, r, "floods", id, func(o *agent.Options) {
+		o.InfoInterval = time.Millisecond
+		o.Info = func(context.Context) agent.Info { return agent.Info{AgentVersion: fmt.Sprintf("v0.0.%d", n.Add(1))} }
+	})
+	defer stop()
+	eventually(t, "connected", func() bool { return get(t, ctx, h, "floods").Status.Connected })
+	versions := map[string]bool{}
+	for end := time.Now().Add(2 * time.Second); time.Now().Before(end); time.Sleep(5 * time.Millisecond) {
+		versions[get(t, ctx, h, "floods").ResourceVersion] = true
+	}
+	if n.Load() < 100 {
+		t.Fatalf("the agent said only %d things: the test would show nothing", n.Load())
+	}
+	if len(versions) > 6 {
+		t.Fatalf("%d status writes in 2 s for %d words of the agent — want about one a second", len(versions), n.Load())
+	}
 }

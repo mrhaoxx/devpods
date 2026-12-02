@@ -121,6 +121,36 @@ func (s *Server) ksc(ctx context.Context) []*clusters.ClusterClients {
 	return all
 }
 
+// reaches: the request's token, where it names its clusters, names one
+// of clusters — what is of none it names is, to it, not there (jobs, which
+// live in the console's own cluster, are of the clusters they run in).
+func (s *Server) reaches(ctx context.Context, clusters ...string) bool {
+	sc, _ := ctx.Value(scopeKey{}).(*reqScope)
+	if sc == nil || len(sc.only) == 0 {
+		return true
+	}
+	return slices.ContainsFunc(clusters, func(c string) bool { return slices.Contains(sc.only, c) })
+}
+
+// tokenOnly: the clusters the request's token names (nil: it names none,
+// or there is no token) — narrowing clusters to them (nil: any).
+func (s *Server) tokenOnly(ctx context.Context, clusters []string) []string {
+	sc, _ := ctx.Value(scopeKey{}).(*reqScope)
+	if sc == nil || len(sc.only) == 0 {
+		return clusters
+	}
+	if clusters == nil {
+		return slices.Clone(sc.only)
+	}
+	out := []string{}
+	for _, c := range clusters {
+		if slices.Contains(sc.only, c) {
+			out = append(out, c)
+		}
+	}
+	return out
+}
+
 // limitClusters holds a request to the clusters its token names: one
 // that is about another cluster is answered as if that cluster did not
 // exist, and what covers every cluster covers these.

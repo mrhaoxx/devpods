@@ -48,6 +48,36 @@ func TestJobFromConfigGuarded(t *testing.T) {
 	}
 }
 
+// A config with no container makes no job: refused for it, not a panic
+// in the console (the privileges the form asks for go on a container).
+func TestJobFromConfigWithoutContainer(t *testing.T) {
+	p := jobRig(t, "jn", "jn-alice")
+	ctx := context.Background()
+	content := "apiVersion: devpod.io/v1alpha1\nkind: DevPod\nmetadata:\n  name: jn-alice-cj\nspec:\n  pod:\n    spec:\n      containers: []\n"
+	cfg := &devpodv1alpha1.DevPodConfig{ObjectMeta: metav1.ObjectMeta{Name: "jn-alice-empty", Namespace: "devpods"},
+		Spec: devpodv1alpha1.DevPodConfigSpec{Owner: "jn-alice", Title: "empty", Content: content}}
+	if err := k8sClient.Create(ctx, cfg); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = k8sClient.Delete(ctx, cfg) })
+	var code int
+	var v struct{ Code, Message string }
+	func() {
+		defer func() {
+			if r := recover(); r != nil {
+				t.Fatalf("the console panicked: %v", r)
+			}
+		}()
+		b, _ := json.Marshal(map[string]any{"from": map[string]any{"config": "jn-alice-empty"}, "nodes": 1, "gpus": 1, "command": "true", "privileges": map[string]any{"privileged": true}})
+		rec := doJSON(t, p.s.HandleSubmitJobForTest(), "POST", "/api/jobs", nil, p.as("jn-alice"), string(b))
+		code = rec.Code
+		_ = json.Unmarshal(rec.Body.Bytes(), &v)
+	}()
+	if code != http.StatusBadRequest || !strings.Contains(v.Message, "container") {
+		t.Fatalf("a config with no container: %d %+v", code, v)
+	}
+}
+
 // What makes a DevPod a job's rank — spec.job, the job labels — is the
 // queue's: a user may not write it, made new or by the YAML editor.
 func TestJobFieldsRefusedFromUsers(t *testing.T) {

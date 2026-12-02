@@ -135,7 +135,7 @@ func TestDevPodReconciler_RankTrustsItsJob(t *testing.T) {
 	if err := env.Client.Get(env.Ctx, types.NamespacedName{Name: jobkey.SeedSecret, Namespace: "devpods"}, &seed); err != nil || len(seed.Data["seed"]) != 32 {
 		t.Fatalf("the cluster's seed for job keys: %v, %d bytes", err, len(seed.Data["seed"]))
 	}
-	wantPriv, wantLine, _ := jobkey.Key(seed.Data["seed"], "k3f9a")
+	wantPriv, wantLine, _ := jobkey.Key(seed.Data["seed"], "k3f9a", "jk", "")
 	if !bytes.Equal(sec.Data[jobkey.SecretKey], wantPriv) {
 		t.Fatal("the rank's job-key is not its job's, from this cluster's seed")
 	}
@@ -173,5 +173,30 @@ func TestDevPodReconciler_RankTrustsItsJob(t *testing.T) {
 	})
 	if !bytes.Equal(fixed.Data["ssh_host_ed25519_key"], hostPriv) {
 		t.Fatal("bringing the Secret up to date changed the host key")
+	}
+}
+
+// A rank whose DevPod says its job's UID (the console writes it) holds the
+// key of that job — its owner and UID — not of its id alone.
+func TestDevPodReconciler_RankKeyOfItsJob(t *testing.T) {
+	setupSuiteWith(t, func(r *controllers.DevPodReconciler) { r.Telemetry = nil })
+	env := newTestEnv(t)
+	rank := &devpodv1alpha1.DevPod{
+		ObjectMeta: metav1.ObjectMeta{Name: "jv-q2w3e-0", Namespace: "devpods", Annotations: map[string]string{devpodv1alpha1.JobUIDAnnotation: "uid-77"}},
+		Spec: devpodv1alpha1.DevPodSpec{Owner: "jv", Running: true, Job: &devpodv1alpha1.DevPodJob{Name: "q2w3e", Rank: 0},
+			Pod: &devpodv1alpha1.PodWorkloadSpec{Spec: corev1.PodSpec{Containers: []corev1.Container{{Name: "dev", Image: "x"}}}}},
+	}
+	if err := env.Client.Create(env.Ctx, rank); err != nil {
+		t.Fatal(err)
+	}
+	sec := waitSecret(t, env, rank.Name, func(s *corev1.Secret) bool { return len(s.Data[jobkey.SecretKey]) > 0 })
+	var seed corev1.Secret
+	if err := env.Client.Get(env.Ctx, types.NamespacedName{Name: jobkey.SeedSecret, Namespace: "devpods"}, &seed); err != nil {
+		t.Fatal(err)
+	}
+	want, _, _ := jobkey.Key(seed.Data["seed"], "q2w3e", "jv", "uid-77")
+	idOnly, _, _ := jobkey.Key(seed.Data["seed"], "q2w3e", "jv", "")
+	if !bytes.Equal(sec.Data[jobkey.SecretKey], want) || bytes.Equal(want, idOnly) {
+		t.Fatal("the rank's job-key is not its job's (owner and UID)")
 	}
 }

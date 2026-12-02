@@ -12,6 +12,7 @@ import (
 	"io"
 	"log/slog"
 	"net/http"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -19,6 +20,7 @@ import (
 	"golang.org/x/time/rate"
 
 	"github.com/mrhaoxx/devpod/internal/telemetry/wire"
+	"github.com/mrhaoxx/devpod/internal/webui/clusters"
 	"github.com/mrhaoxx/devpod/internal/webui/live"
 )
 
@@ -59,13 +61,30 @@ type Handler struct {
 	mu       sync.Mutex
 	inflight int64
 	decoding chan struct{}
-	written  map[stream]uint64
-	known    map[string]knownDevPod // DevPod UID → its cluster, valid until
-	limiters map[string]*rate.Limiter
-	evented  map[[2]string]time.Time
+	// written: per DevPod, the last seq written of each of its last
+	// maxBoots boots (a boot is the DevPod's to name: not one entry each)
+	written   map[string][]bootSeq
+	known     map[string]knownDevPod // DevPod UID → its cluster, valid until
+	limiters  map[string]*rate.Limiter
+	evented   map[[2]string]time.Time
+	lastSweep time.Time
 }
 
-type stream struct{ uid, boot string }
+type bootSeq struct {
+	boot string
+	seq  uint64
+}
+
+const (
+	// maxBoots: the boots of a DevPod whose last batch is remembered.
+	maxBoots = 8
+	// sweepEvery: how often what is kept of DevPods gone is dropped.
+	sweepEvery = 10 * time.Minute
+)
+
+// knownAlerts: the alert kinds that are events of their own; any other
+// a DevPod says shares one ("other") — a kind is the DevPod's to make up.
+var knownAlerts = map[string]bool{"gap": true, "untracked_entry": true}
 
 // countingReader stops after max+1 bytes and remembers it went over.
 type countingReader struct {
@@ -101,6 +120,7 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, ErrNotLeader.Error(), http.StatusServiceUnavailable)
 		return
 	}
+	h.maybeSweep(time.Now())
 	if r.ContentLength > MaxBody {
 		http.Error(w, errTooLarge.Error(), http.StatusRequestEntityTooLarge)
 		return
@@ -115,6 +135,12 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	cluster, ok := h.knownDevPod(uid)
 	if !ok {
 		http.Error(w, "unknown DevPod", http.StatusUnauthorized)
+		return
+	}
+	// over a cluster's link, only that cluster's DevPods: every cluster's
+	// DevPods hold the same key, and one cluster speaks for no other's
+	if link, over := clusters.LinkCluster(r.Context()); over && link != cluster {
+		http.Error(w, "not a DevPod of this cluster", http.StatusUnauthorized)
 		return
 	}
 	if !h.limiter(uid).Allow() {
@@ -145,8 +171,7 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, fmt.Sprintf("unsupported version %d", hd.V), http.StatusBadRequest)
 		return
 	}
-	st := stream{uid, hd.BootID}
-	if hd.Seq <= h.writtenSeq(st) {
+	if hd.Seq <= h.writtenSeq(uid, hd.BootID) {
 		writeAck(w, hd.Seq) // already durable: acknowledge, do not rewrite
 		return
 	}
@@ -172,7 +197,7 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	h.markWritten(st, hd.Seq)
+	h.markWritten(uid, hd.BootID, hd.Seq)
 	for _, a := range b.Alerts {
 		h.event(uid, a.Kind, a.Detail)
 	}
@@ -273,28 +298,45 @@ func (h *Handler) limiter(uid string) *rate.Limiter {
 	return l
 }
 
-func (h *Handler) writtenSeq(s stream) uint64 {
+func (h *Handler) writtenSeq(uid, boot string) uint64 {
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	return h.written[s]
+	for _, b := range h.written[uid] {
+		if b.boot == boot {
+			return b.seq
+		}
+	}
+	return 0
 }
 
-func (h *Handler) markWritten(s stream, seq uint64) {
+func (h *Handler) markWritten(uid, boot string, seq uint64) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	if h.written == nil {
-		h.written = map[stream]uint64{}
+		h.written = map[string][]bootSeq{}
 	}
-	if seq > h.written[s] {
-		h.written[s] = seq
+	list := h.written[uid]
+	for i := range list {
+		if list[i].boot == boot {
+			list[i].seq = max(list[i].seq, seq)
+			return
+		}
 	}
+	list = append(list, bootSeq{boot, seq})
+	if len(list) > maxBoots {
+		list = slices.Delete(list, 0, len(list)-maxBoots) // the oldest
+	}
+	h.written[uid] = list
 }
 
 func (h *Handler) event(uid, kind, detail string) {
 	if h.Events == nil {
 		return
 	}
-	k := [2]string{uid, kind}
+	k := [2]string{uid, "other"}
+	if knownAlerts[kind] {
+		k[1] = kind
+	}
 	now := time.Now()
 	h.mu.Lock()
 	if h.evented == nil {
@@ -309,15 +351,56 @@ func (h *Handler) event(uid, kind, detail string) {
 	h.Events(uid, kind, detail)
 }
 
+// maybeSweep sweeps when sweepEvery has passed since the last one.
+func (h *Handler) maybeSweep(now time.Time) {
+	h.mu.Lock()
+	due := now.Sub(h.lastSweep) >= sweepEvery
+	if due {
+		h.lastSweep = now
+	}
+	h.mu.Unlock()
+	if due {
+		h.sweep(now)
+	}
+}
+
+// sweep forgets the DevPods that are gone — here and in the live state —
+// and the events too old to hold another back.
+func (h *Handler) sweep(now time.Time) {
+	h.mu.Lock()
+	uids := map[string]bool{}
+	for u := range h.written {
+		uids[u] = true
+	}
+	for u := range h.known {
+		uids[u] = true
+	}
+	for u := range h.limiters {
+		uids[u] = true
+	}
+	for k, at := range h.evented {
+		uids[k[0]] = true
+		if now.Sub(at) >= EventEvery {
+			delete(h.evented, k)
+		}
+	}
+	h.mu.Unlock()
+	there := func(uid string) bool { _, _, _, ok := h.DevPods(uid); return ok }
+	for u := range uids {
+		if !there(u) {
+			h.Forget(u)
+		}
+	}
+	if h.State != nil {
+		h.State.Retain(there)
+	}
+}
+
 // Forget drops a deleted DevPod's ingest state.
 func (h *Handler) Forget(uid string) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	for s := range h.written {
-		if s.uid == uid {
-			delete(h.written, s)
-		}
-	}
+	delete(h.written, uid)
 	delete(h.limiters, uid)
 	delete(h.known, uid)
 	for k := range h.evented {

@@ -129,7 +129,19 @@ func main() {
 			fmt.Fprintf(os.Stderr, "supervisor: install profile scripts: %v\n", err)
 		}
 	}
-	sshdArgs = append(sshdArgs, shellArgsForChosen(chosen, containerEnvForSetEnv(os.Environ()), filepath.Glob)...)
+	// the environment for sessions: in a file only root reads, not on
+	// sshd's command line (every process's to read, and the process
+	// scan's to send on)
+	confDir := run
+	if confDir == "" {
+		confDir, _ = os.MkdirTemp("", "devpod-sshd-")
+	}
+	withEnv, err := sshdEnvConfig(sshdArgs, sshdSetEnv(chosen, containerEnvForSetEnv(os.Environ()), filepath.Glob), confDir)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "supervisor: write sshd's environment: %v\n", err)
+		os.Exit(1)
+	}
+	sshdArgs = withEnv
 	// jobMode: this DevPod is a queue job's rank (the controller sets it
 	// with spec.job) — its command is the point, and sshd ending does
 	// not end it. Its output is the command's alone: what sshd and the
@@ -428,6 +440,7 @@ func runBootstrap() int {
 		fmt.Fprintf(os.Stderr, "supervisor bootstrap: devpod-login: %v\n", err)
 	}
 	for _, name := range append([]string{"devpod-exec"}, dpclient.Names...) {
+		_ = os.Remove(filepath.Join(dst, "bin", name)) // (bootstrapped again over the same volume)
 		if err := os.Symlink("../devpod-supervisor", filepath.Join(dst, "bin", name)); err != nil {
 			fmt.Fprintf(os.Stderr, "supervisor bootstrap: %s: %v\n", name, err)
 		}

@@ -26,6 +26,18 @@ type GrantProblem struct {
 // GrantSet is the AccessGrants compiled.
 type GrantSet struct {
 	list []compiledGrant
+	// Partitions: the partitions each cluster is in (for conditions that
+	// name one), as a Policy's
+	Partitions map[string][]string
+}
+
+// in: the partitions cluster is in.
+func (g *GrantSet) in(cluster string) map[string]bool {
+	out := map[string]bool{}
+	for _, p := range g.Partitions[cluster] {
+		out[p] = true
+	}
+	return out
 }
 
 type compiledGrant struct {
@@ -68,7 +80,7 @@ func (g *GrantSet) Problems() []GrantProblem {
 // cluster; node nil = the machine is not known, and then only a grant
 // that holds whatever the machine counts.
 func (g *GrantSet) Has(p v1.GrantPermission, user string, groups map[string]bool, cluster string, node *Node) bool {
-	return g.any(p, Facts{Cluster: &cluster, Node: node, User: &user, Groups: groups}, func(t Tri) bool { return t == True })
+	return g.any(p, Facts{Cluster: &cluster, Partitions: g.in(cluster), Node: node, User: &user, Groups: groups}, func(t Tri) bool { return t == True })
 }
 
 // Possible: some grant giving p may hold for user somewhere — what a
@@ -80,7 +92,7 @@ func (g *GrantSet) Possible(p v1.GrantPermission, user string, groups map[string
 // PossibleIn: some grant giving p may hold for user somewhere in cluster
 // (the machine not known) — whether that cluster is shown to them at all.
 func (g *GrantSet) PossibleIn(p v1.GrantPermission, user string, groups map[string]bool, cluster string) bool {
-	return g.any(p, Facts{Cluster: &cluster, User: &user, Groups: groups}, func(t Tri) bool { return t != False })
+	return g.any(p, Facts{Cluster: &cluster, Partitions: g.in(cluster), User: &user, Groups: groups}, func(t Tri) bool { return t != False })
 }
 
 func (g *GrantSet) any(p v1.GrantPermission, f Facts, ok func(Tri) bool) bool {

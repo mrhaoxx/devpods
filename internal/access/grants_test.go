@@ -115,3 +115,31 @@ func TestGrantSetPossibleIn(t *testing.T) {
 		}
 	}
 }
+
+// A grant's partition condition reads the partitions each cluster is in,
+// as a rule's does: one kept from a partition holds nowhere in it.
+func TestGrantsPartitions(t *testing.T) {
+	gs := CompileGrants([]v1.AccessGrant{
+		grant("not-prod", "group = ops and not partition = prod", v1.PermViewAudit),
+		grant("in-gpu", "group = ops and partition = gpu", v1.PermSetReservable),
+	}, map[string]bool{"ops": true})
+	gs.Partitions = map[string][]string{"p1": {"prod"}, "g1": {"gpu"}, "x1": nil}
+	ops := map[string]bool{"ops": true}
+	for _, c := range []struct {
+		perm    v1.GrantPermission
+		cluster string
+		want    bool
+	}{
+		{v1.PermViewAudit, "p1", false},
+		{v1.PermViewAudit, "x1", true},
+		{v1.PermSetReservable, "g1", true},
+		{v1.PermSetReservable, "x1", false},
+	} {
+		if got := gs.Has(c.perm, "alice", ops, c.cluster, nil); got != c.want {
+			t.Errorf("%s in %s: %v, want %v", c.perm, c.cluster, got, c.want)
+		}
+		if got := gs.PossibleIn(c.perm, "alice", ops, c.cluster); got != c.want {
+			t.Errorf("%s possible in %s: %v, want %v", c.perm, c.cluster, got, c.want)
+		}
+	}
+}

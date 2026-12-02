@@ -111,7 +111,7 @@ func (a *usageAgg) add(dp *devpodv1alpha1.DevPod) {
 	}
 	if dp.Spec.Running && dp.Spec.Pod != nil {
 		a.running++
-		for name, qty := range PodLimits(&dp.Spec.Pod.Spec) {
+		for name, qty := range QuotaCompute(&dp.Spec.Pod.Spec) {
 			cur := a.compute[name]
 			cur.Add(qty)
 			a.compute[name] = cur

@@ -8,6 +8,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/sha256"
+	"encoding/binary"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -582,4 +583,29 @@ func TestSession_RecordsTheMachine(t *testing.T) {
 			t.Fatalf("session row %+v", r)
 		}
 	}
+}
+
+// sftp run as a command (sftp -s /path/sftp-server execs it) is sftp all
+// the same: decoded and judged as the subsystem is.
+func TestSession_ExecSFTPServerDecoded(t *testing.T) {
+	g := newRig(t, 64<<20)
+	s := g.start(policy.Effective{DenyUpload: true})
+	ch, _ := s.OpenChannel(ClientToBackend, "session", nil)
+	if err := req(t, ch, ClientToBackend, "exec", str("/usr/lib/openssh/sftp-server -e")); err != nil {
+		t.Fatal(err)
+	}
+	// SSH_FXP_OPEN id 1 "/tmp/up" WRITE|CREAT, no attributes
+	body := []byte{3, 0, 0, 0, 1}
+	body = binary.BigEndian.AppendUint32(body, uint32(len("/tmp/up")))
+	body = append(body, "/tmp/up"...)
+	body = binary.BigEndian.AppendUint32(body, 0x02|0x08)
+	body = binary.BigEndian.AppendUint32(body, 0)
+	open := binary.BigEndian.AppendUint32(nil, uint32(len(body)))
+	open = append(open, body...)
+	res := ch.Data(ClientToBackend, false, open)
+	if len(res.Pass) != 0 || len(res.Reply) == 0 {
+		t.Fatalf("an upload through an exec'd sftp-server: passed %d bytes, reply %d", len(res.Pass), len(res.Reply))
+	}
+	ch.Close()
+	s.Close("x", 0, 0)
 }

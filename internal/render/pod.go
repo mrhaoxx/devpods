@@ -5,12 +5,15 @@
 package render
 
 import (
+	"cmp"
 	"errors"
 	"fmt"
 	"strconv"
+	"strings"
 
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/resource"
+	"k8s.io/apimachinery/pkg/util/validation"
 	"k8s.io/utils/ptr"
 
 	devpodv1alpha1 "github.com/mrhaoxx/devpod/api/v1alpha1"
@@ -39,8 +42,20 @@ func Pod(dp *devpodv1alpha1.DevPod, cfg *devpodv1alpha1.GatewayConfig) (*corev1.
 	if len(dp.Spec.Pod.Spec.Containers) == 0 {
 		return nil, errors.New("spec.pod.spec.containers must be non-empty")
 	}
+	// the owner names a directory on the machine (its home): a user's name
+	// only — the API says so too, but not to a DevPod written before it did
+	if errs := validation.IsDNS1123Label(dp.Spec.Owner); len(errs) > 0 {
+		return nil, fmt.Errorf("spec.owner %q is not a user's name: %s", dp.Spec.Owner, strings.Join(errs, "; "))
+	}
 
 	user := dp.Spec.Pod.Spec.DeepCopy()
+	// no token of the namespace's default service account: nothing in a
+	// DevPod talks to the API as it, and its code would (an admin's
+	// template that names another account, or asks for the token, keeps
+	// what it says)
+	if sa := cmp.Or(user.ServiceAccountName, user.DeprecatedServiceAccount); user.AutomountServiceAccountToken == nil && (sa == "" || sa == "default") {
+		user.AutomountServiceAccountToken = ptr.To(false)
+	}
 	// $(NAME) in what it mounts: its cluster's variable, as the console
 	// said them when it placed the DevPod
 	clusterenv.ExpandMounts(user, clusterenv.Vars(dp.Annotations))

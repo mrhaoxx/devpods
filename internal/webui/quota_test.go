@@ -149,3 +149,69 @@ func TestEffectiveQuota(t *testing.T) {
 		t.Fatalf("unset compute should fall back, got %s", got.Compute.Cpu())
 	}
 }
+
+// What a container requests is reserved for it on the machine, limits or
+// none: counted — the larger of the two; and resources said for the whole
+// Pod count where they say more than its containers.
+func TestCheckQuota_RequestsAndPodLevel(t *testing.T) {
+	req := mkDevPod(true, "1", "1Gi", "")
+	req.Spec.Pod.Spec.Containers[0].Resources = corev1.ResourceRequirements{Requests: corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("8")}}
+	if err := webui.CheckQuota(quota(10, "4", "", ""), nil, &req); err == nil {
+		t.Fatal("8 CPUs requested, no limits, under a quota of 4: taken")
+	}
+	small := mkDevPod(true, "1", "1Gi", "")
+	if err := webui.CheckQuota(quota(10, "4", "", ""), []devpodv1alpha1.DevPod{req}, &small); err == nil {
+		t.Fatal("beside a DevPod requesting 8 CPUs: taken")
+	}
+	pl := mkDevPod(true, "1", "1Gi", "")
+	pl.Spec.Pod.Spec.Containers[0].Resources = corev1.ResourceRequirements{}
+	pl.Spec.Pod.Spec.Resources = &corev1.ResourceRequirements{Limits: corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("8")}}
+	if err := webui.CheckQuota(quota(10, "4", "", ""), nil, &pl); err == nil {
+		t.Fatal("8 CPUs for the whole Pod under a quota of 4: taken")
+	}
+	if err := webui.CheckQuota(quota(10, "4", "", ""), nil, &small); err != nil {
+		t.Fatalf("1 CPU under 4: %v", err)
+	}
+}
+
+// A disk kept after its DevPod was deleted (the home survives it) is the
+// owner's storage still.
+func TestCheckQuota_DetachedDisks(t *testing.T) {
+	p := mkDevPod(false, "1", "1Gi", "5Gi")
+	if err := webui.CheckQuotaDetached(quota(10, "", "", "10Gi"), nil, &p, resource.MustParse("8Gi")); err == nil {
+		t.Fatal("5Gi beside a kept disk of 8Gi under 10Gi: taken")
+	}
+	if err := webui.CheckQuotaDetached(quota(10, "", "", "10Gi"), nil, &p, resource.MustParse("4Gi")); err != nil {
+		t.Fatalf("5Gi beside 4Gi under 10Gi: %v", err)
+	}
+}
+
+// What a Pod takes of a machine for the reservations' arithmetic is what
+// the scheduler counts: native sidecars (init containers that keep
+// running) beside its containers, not instead of them; a plain init
+// container only when it is more; the Pod's own resources where it says
+// them; GPUs as written (limits).
+func TestAskOfPodAsTheScheduler(t *testing.T) {
+	always := corev1.ContainerRestartPolicyAlways
+	cpu := func(n string) corev1.ResourceRequirements {
+		return corev1.ResourceRequirements{Requests: corev1.ResourceList{corev1.ResourceCPU: resource.MustParse(n)}}
+	}
+	for name, c := range map[string]struct {
+		spec       corev1.PodSpec
+		gpus, mcpu int64
+	}{
+		"a sidecar beside": {spec: corev1.PodSpec{Containers: []corev1.Container{{Name: "c", Resources: cpu("2")}},
+			InitContainers: []corev1.Container{{Name: "s", Resources: cpu("1"), RestartPolicy: &always}}}, mcpu: 3000},
+		"a plain init container, more": {spec: corev1.PodSpec{Containers: []corev1.Container{{Name: "c", Resources: cpu("2")}},
+			InitContainers: []corev1.Container{{Name: "i", Resources: cpu("4")}}}, mcpu: 4000},
+		"the Pod's own resources": {spec: corev1.PodSpec{Containers: []corev1.Container{{Name: "c", Resources: cpu("2")}},
+			Resources: &corev1.ResourceRequirements{Limits: corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("6")}}}, mcpu: 6000},
+		"GPUs by limits": {spec: corev1.PodSpec{Containers: []corev1.Container{{Name: "c", Resources: corev1.ResourceRequirements{
+			Limits: corev1.ResourceList{"nvidia.com/gpu": resource.MustParse("2"), corev1.ResourceCPU: resource.MustParse("3")}}}}}, gpus: 2, mcpu: 3000},
+	} {
+		g, m := webui.AskOfPodForTest(&c.spec)
+		if g != c.gpus || m != c.mcpu {
+			t.Errorf("%s: %d GPUs, %dm CPU — want %d, %dm", name, g, m, c.gpus, c.mcpu)
+		}
+	}
+}

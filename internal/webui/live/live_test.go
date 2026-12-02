@@ -242,3 +242,20 @@ func TestSnapshotIdle(t *testing.T) {
 		t.Fatalf("json: %s", b)
 	}
 }
+
+// The sessions a DevPod says are open are bounded: opens never closed do
+// not grow the console's memory without end.
+func TestState_SessionsBounded(t *testing.T) {
+	s := NewState(nil)
+	var recs []wire.Record
+	for i := range maxConns + 500 {
+		recs = append(recs, wire.Record{K: wire.KSSHConn, SC: &wire.SSHConn{Pid: i + 1, Start: 1, Peer: "10.0.0.1:1"}})
+	}
+	s.Apply("u1", recs)
+	s.mu.RLock()
+	n := len(s.pods["u1"].conns)
+	s.mu.RUnlock()
+	if n > maxConns {
+		t.Fatalf("%d sessions kept — want at most %d", n, maxConns)
+	}
+}

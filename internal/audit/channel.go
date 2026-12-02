@@ -11,6 +11,7 @@ import (
 	"io"
 	"net"
 	"os"
+	"path"
 	"strconv"
 	"strings"
 	"sync"
@@ -112,6 +113,9 @@ func (c *channel) Request(dir Dir, typ string, want bool, payload []byte) error 
 					return deny("upload", decode.MsgUploadDenied)
 				}
 				c.dec = newSCP(mode, pol, &chanSink{c: c})
+			} else if isSFTPServer(cmd) {
+				// sftp run as a command (sftp -s PATH): sftp all the same
+				c.dec = newSFTP(pol, &chanSink{c: c})
 			} else if IsOpaqueTransfer(cmd) {
 				c.s.fileEvent(store.FileEventRow{ChannelID: c.id, Protocol: "opaque", Op: "suspected_transfer", Path: cmd})
 			}
@@ -249,6 +253,12 @@ func (c *channel) Close() {
 			b.Commands = append(b.Commands, *cmd)
 		}
 	})
+}
+
+// isSFTPServer: cmd runs sftp-server itself.
+func isSFTPServer(cmd string) bool {
+	f := strings.Fields(cmd)
+	return len(f) > 0 && path.Base(f[0]) == "sftp-server"
 }
 
 func lastArg(cmd string) string {

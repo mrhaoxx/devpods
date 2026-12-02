@@ -347,9 +347,14 @@ func TestHandleDPPeer(t *testing.T) {
 		return dp
 	}
 	ci, build := mk("dpa-p3er1-ci-0", 0), mk("dpa-p3er1-build-0", 1)
-	ask := func(link string) (int, string) {
+	var askAs func(link, token string) (int, string)
+	ask := func(link string) (int, string) { return askAs(link, wire.DPToken(s.IngestKey, string(ci.UID))) }
+	askAs = func(link, token string) (int, string) {
 		r := httptest.NewRequest(http.MethodGet, "/dp/v1/peer?rank=1", nil)
 		r.Header.Set("X-DevPod-UID", string(ci.UID))
+		if token != "" {
+			r.Header.Set("Authorization", "Bearer "+token)
+		}
 		if link != "" {
 			r = r.WithContext(clusters.WithLinkCluster(r.Context(), link))
 		}
@@ -366,5 +371,12 @@ func TestHandleDPPeer(t *testing.T) {
 	}
 	if code, _ := ask("st2"); code != http.StatusNotFound {
 		t.Fatalf("over another cluster's link: %d, want 404", code)
+	}
+	// a rank says who it is with its dp credential: a UID alone is no one's
+	if code, _ := askAs("", ""); code != http.StatusUnauthorized {
+		t.Fatalf("a UID without its credential: %d, want 401", code)
+	}
+	if code, _ := askAs("", "forged"); code != http.StatusUnauthorized {
+		t.Fatalf("a UID with a forged credential: %d, want 401", code)
 	}
 }

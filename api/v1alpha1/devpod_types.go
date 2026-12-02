@@ -135,9 +135,13 @@ type VMWorkloadSpec struct {
 //
 // +kubebuilder:validation:XValidation:rule="!has(self.pod) || size(self.pod.spec.containers) > 0",message="spec.pod.spec.containers must contain at least one container"
 type DevPodSpec struct {
-	// Owner names the User that owns this DevPod. Immutable.
+	// Owner names the User that owns this DevPod. Immutable. A user's
+	// name (a DNS-1123 label), never a path: it names a directory on the
+	// machines too (the shared home, <prefix>/<owner>).
 	//
 	// +kubebuilder:validation:MinLength=1
+	// +kubebuilder:validation:MaxLength=63
+	// +kubebuilder:validation:Pattern=`^[a-z0-9]([-a-z0-9]*[a-z0-9])?$`
 	// +kubebuilder:validation:XValidation:rule="self == oldSelf",message="owner is immutable"
 	Owner string `json:"owner"`
 

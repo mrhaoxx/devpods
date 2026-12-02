@@ -54,7 +54,7 @@ var peerWaitPoll = 2 * time.Second
 
 func peersCommands() []*command {
 	return []*command{
-		{group: "Queue", name: "peers", origin: true, rank: anyArgs, brief: "[--json]", args: "[--json]",
+		{group: "Queue", name: "peers", origin: true, rank: peersInRank, brief: "[--json]", args: "[--json]",
 			short: "inside a job of roles or a launched group: the other replicas, their addresses and states",
 			long:  "peers lists the replicas of the set this DevPod is one of — a job's ranks (as `job peers`), or the DevPods launched together under a prefix: role, index, address, state.",
 			run:   func(e *Env, a *parsed) int { return runPeers(e, a, find("peers"), "") }},

@@ -138,6 +138,8 @@ func TestAccessValidation(t *testing.T) {
 	}{
 		"syntax":                     {rule("cluster in st"), "第 1 条第 12 个字符："},
 		"unknown cluster":            {rule("cluster = nope"), "nope"},
+		"unknown partition":          {rule("partition = nopart"), "nopart"},
+		"a bad partition glob":       {rule("partition = p["), "p["},
 		"unknown group":              {rule("user = ac-bob or group = ac-nogroup"), "ac-nogroup"},
 		"a bad machine":              {rule(`machine = "["`), "["},
 		"a blank user":               {rule(`user = " "`), ""},

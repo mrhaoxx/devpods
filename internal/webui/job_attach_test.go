@@ -235,3 +235,42 @@ func TestDPAttach(t *testing.T) {
 		t.Fatalf("another's job: %v %v", err, resp)
 	}
 }
+
+// dp in a DevPod a token with rules made is bound as that token: it
+// attaches only to a job that token made, not to one its owner submitted
+// otherwise.
+func TestDPAttachBound(t *testing.T) {
+	p := jobRig(t, "jb", "jb-alice")
+	p.s.IngestKey = []byte("ingest-key-for-tests-0123456789ab")
+	api := newV5Echo()
+	apiSrv := httptest.NewServer(api)
+	defer apiSrv.Close()
+	attachThrough(p.s, apiSrv)
+	id := submit(t, p, "jb-alice", 1, 1, nil) // its owner's, made without a token
+	roundUntil(t, p, id, devpodv1alpha1.JobStarting)
+	runRankPod(t, ranksBecome(t, id, 1)[0], "dev")
+	// the DevPod dp is in: made with a token with rules
+	src := p.get("jb-alice-dev1")
+	if src.Annotations == nil {
+		src.Annotations = map[string]string{}
+	}
+	src.Annotations[devpodv1alpha1.BoundTokenAnnotation] = "tok1"
+	if err := k8sClient.Update(context.Background(), &src); err != nil {
+		t.Fatal(err)
+	}
+	dpSrv := httptest.NewServer(http.HandlerFunc(p.s.HandleDPAttach))
+	defer dpSrv.Close()
+	hdr := http.Header{"Authorization": {"Bearer " + wire.DPToken(p.s.IngestKey, string(src.UID))}, "X-Devpod-Uid": {string(src.UID)}}
+	waitFor(t, func() bool { // the console's cache has the DevPod with its mark
+		var d devpodv1alpha1.DevPod
+		return k8sManager.GetClient().Get(context.Background(), types.NamespacedName{Namespace: src.Namespace, Name: src.Name}, &d) == nil && d.Annotations[devpodv1alpha1.BoundTokenAnnotation] == "tok1"
+	})
+	c, resp, err := websocket.Dial(context.Background(), dpSrv.URL+"/dp/v1/attach?job="+id+"&rank=0", &websocket.DialOptions{HTTPHeader: hdr})
+	if err == nil {
+		c.CloseNow()
+		t.Fatal("attached to a job the token did not make")
+	}
+	if resp == nil || resp.StatusCode != http.StatusForbidden {
+		t.Fatalf("refused with %v %v — want 403", err, resp)
+	}
+}

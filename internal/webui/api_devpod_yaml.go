@@ -115,6 +115,11 @@ func (s *Server) replaceDevPodSpec(r *http.Request, sess Session, dp *devpodv1al
 	dp = dp.DeepCopy()
 	dp.Spec = in.Spec
 	dp.Spec.Owner = before.Spec.Owner
+	// its disk is what it was made with (as PATCH says): grown here, it
+	// would pass what the storage quota judged
+	if !equality.Semantic.DeepEqual(before.Spec.Persistence, dp.Spec.Persistence) {
+		return PatchResponse{}, &serverErr{http.StatusBadRequest, "IMMUTABLE", "persistence cannot change after creation", nil}
+	}
 	if apiErr := jobFieldsErr(before, dp); apiErr != nil {
 		return PatchResponse{}, apiErr
 	}
@@ -192,8 +197,7 @@ func (s *Server) replaceDevPodSpec(r *http.Request, sess Session, dp *devpodv1al
 		}
 	}
 	// the Pod is recreated when its rendered spec changes while running
-	rebuild := before.Spec.Running && dp.Spec.Running &&
-		(!equality.Semantic.DeepEqual(before.Spec.Pod, dp.Spec.Pod) || before.Spec.Shell != dp.Spec.Shell)
+	rebuild := before.Spec.Running && dp.Spec.Running && remakesPod(before, dp)
 	if err := s.k(r).Client.Update(r.Context(), dp); err != nil {
 		if apierrors.IsConflict(err) {
 			return PatchResponse{}, &serverErr{http.StatusConflict, "CONFLICT", "the DevPod changed meanwhile: reload and try again", err.Error()}

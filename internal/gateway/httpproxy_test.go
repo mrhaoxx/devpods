@@ -398,6 +398,11 @@ func TestHTTPProxy_Audit(t *testing.T) {
 	if r := rows[1]; r.User != "bob" || r.Path != httpauth.AuthPath || r.Status != http.StatusFound {
 		t.Fatalf("sign-in: %+v", r)
 	}
+	// the ticket (a minute's key to the port, as bob) is not kept: what
+	// reads the audit does not sign in with it
+	if r := rows[1]; strings.Contains(r.Query, tk) || r.Query != "rd=%2F" {
+		t.Fatalf("sign-in recorded with query %q — want the ticket left out", r.Query)
+	}
 	if r := rows[2]; r.User != "bob" || r.Status != 200 || r.Path != "/x" || r.Query != "a=1&token=t" ||
 		r.BytesOut != uint64(len("hello from the devpod")) || r.Websocket || r.Port == 0 || r.RequestID == "" {
 		t.Fatalf("served: %+v", r)
@@ -520,5 +525,36 @@ func TestHTTPProxy_HTTPSPort(t *testing.T) {
 	// plain HTTP to a TLS server: it says so (400), the request did not get through
 	if code, body := get("8080"); code == http.StatusOK {
 		t.Fatalf("an http port was reached over TLS: %q", body)
+	}
+}
+
+// In a console of one cluster the proxy dials the DevPod itself (no
+// tunnel): a port marked HTTPS is reached over TLS whatever its
+// certificate there too, not refused for it.
+func TestHTTPProxy_HTTPSPortDirect(t *testing.T) {
+	backend := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = io.WriteString(w, "tls")
+	}))
+	defer backend.Close()
+	_, bport, _ := net.SplitHostPort(strings.TrimPrefix(backend.URL, "https://"))
+	dp := &devpodv1alpha1.DevPod{
+		ObjectMeta: metav1.ObjectMeta{Name: "alice-dev", Namespace: "devpods", UID: "uid-alice-dev", Annotations: map[string]string{
+			httpauth.IDAnnotation: idA, httpauth.PublicPortsAnnotation: bport, httpauth.HTTPSPortsAnnotation: bport}},
+		Spec:   devpodv1alpha1.DevPodSpec{Owner: "alice", Running: true},
+		Status: devpodv1alpha1.DevPodStatus{Phase: devpodv1alpha1.DevPodRunning, Endpoint: "127.0.0.1:22"},
+	}
+	p := NewHTTPProxyWith(oneDevPod{cluster: "c", dp: dp}, "apps.test", "")
+	srv := httptest.NewServer(p)
+	defer srv.Close()
+	req, _ := http.NewRequest("GET", srv.URL+"/", nil)
+	req.Host = idA + "-" + bport + ".apps.test"
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	b, _ := io.ReadAll(resp.Body)
+	if resp.StatusCode != http.StatusOK || string(b) != "tls" {
+		t.Fatalf("https port, dialed straight: %d %q", resp.StatusCode, b)
 	}
 }

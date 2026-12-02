@@ -66,7 +66,7 @@ func (s *Server) handleMe(w http.ResponseWriter, r *http.Request) {
 				continue
 			}
 			usage.Running++
-			for name, qty := range PodLimits(&dp.Spec.Pod.Spec) {
+			for name, qty := range QuotaCompute(&dp.Spec.Pod.Spec) {
 				cur := compute[name]
 				cur.Add(qty)
 				compute[name] = cur

@@ -219,3 +219,35 @@ func TestBlind(t *testing.T) {
 		t.Errorf("Blind of a plain Pod: %v", got)
 	}
 }
+
+// A claim only one Pod may use (ReadWriteOncePod) is free in a copy that
+// takes away the Pod using it — preempting it frees the claim — and used
+// in one that places a Pod with it; the copy says what a Sim made anew
+// would.
+func TestCopyClaimInUse(t *testing.T) {
+	pv := &corev1.PersistentVolume{ObjectMeta: metav1.ObjectMeta{Name: "pv1"},
+		Spec: corev1.PersistentVolumeSpec{Capacity: corev1.ResourceList{corev1.ResourceStorage: resource.MustParse("1Gi")},
+			AccessModes:            []corev1.PersistentVolumeAccessMode{corev1.ReadWriteOncePod},
+			PersistentVolumeSource: corev1.PersistentVolumeSource{NFS: &corev1.NFSVolumeSource{Server: "x", Path: "/"}},
+			ClaimRef:               &corev1.ObjectReference{Namespace: "devpods", Name: "d"}},
+		Status: corev1.PersistentVolumeStatus{Phase: corev1.VolumeBound}}
+	pvc := &corev1.PersistentVolumeClaim{ObjectMeta: metav1.ObjectMeta{Name: "d", Namespace: "devpods",
+		Annotations: map[string]string{"pv.kubernetes.io/bind-completed": "yes"}},
+		Spec:   corev1.PersistentVolumeClaimSpec{VolumeName: "pv1", AccessModes: []corev1.PersistentVolumeAccessMode{corev1.ReadWriteOncePod}},
+		Status: corev1.PersistentVolumeClaimStatus{Phase: corev1.ClaimBound}}
+	claim := func(p *corev1.Pod) {
+		p.Spec.Volumes = []corev1.Volume{{Name: "d", VolumeSource: corev1.VolumeSource{PersistentVolumeClaim: &corev1.PersistentVolumeClaimVolumeSource{ClaimName: "d"}}}}
+	}
+	holder := pod("holder", "n1", nil, claim)
+	s := sim(t, State{Pods: []*corev1.Pod{holder}, PVs: []*corev1.PersistentVolume{pv}, PVCs: []*corev1.PersistentVolumeClaim{pvc}})
+	wants := pod("wants", "", nil, claim)
+	if ok, _ := fits(s, wants); ok["n1"] || ok["n2"] {
+		t.Fatalf("the claim in use: fits %v", ok)
+	}
+	if ok, why := fits(s.With(nil, []types.UID{holder.UID}), wants); !ok["n1"] || !ok["n2"] {
+		t.Fatalf("its holder taken away: fits %v (%v) — want the claim free", ok, why)
+	}
+	if ok, _ := fits(s.With(nil, []types.UID{holder.UID}).With([]*corev1.Pod{pod("again", "n2", nil, claim)}, nil), wants); ok["n1"] || ok["n2"] {
+		t.Fatalf("placed again in the copy: fits %v — want it in use", ok)
+	}
+}

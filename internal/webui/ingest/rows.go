@@ -17,8 +17,16 @@ const sourceSupervisor = "supervisor"
 
 func ver(t time.Time) uint64 { return uint64(t.UnixMilli()) }
 
+// maxPast, maxFuture: how far from now a time a DevPod says is taken as
+// said. Further (each day of it a partition of its own, and a batch's
+// spread past what one insert may make), it is taken as fallback.
+const (
+	maxPast   = 30 * 24 * time.Hour
+	maxFuture = 10 * time.Minute
+)
+
 func at(ts, fallback time.Time) time.Time {
-	if ts.IsZero() {
+	if now := time.Now(); ts.IsZero() || ts.Before(now.Add(-maxPast)) || ts.After(now.Add(maxFuture)) {
 		return fallback
 	}
 	return ts.UTC()

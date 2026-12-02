@@ -9,6 +9,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -17,6 +18,7 @@ import (
 	"testing"
 	"time"
 
+	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
@@ -546,4 +548,38 @@ func TestSnapshotAPI(t *testing.T) {
 		}
 		setPhase("sn-alice-dev1", devpodv1alpha1.DevPodRunning)
 	})
+}
+
+// A save's progress reads its job's log where the job runs: the cluster
+// the snapshot is in, through PodLogs (a console of several clusters reads
+// a member's Pods there, not in its own cluster).
+func TestSnapshotLogInItsCluster(t *testing.T) {
+	p := newPlaceRig(t, "sl")
+	ctx := context.Background()
+	pod := &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: "snapshot-sl-1-abcde", Namespace: "devpods", Labels: map[string]string{"job-name": "snapshot-sl-1"}},
+		Spec: corev1.PodSpec{Containers: []corev1.Container{{Name: "snapshot", Image: "x"}}}}
+	if err := k8sClient.Create(ctx, pod); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = k8sClient.Delete(ctx, pod) })
+	pod.Status.Phase = corev1.PodRunning
+	if err := k8sClient.Status().Update(ctx, pod); err != nil {
+		t.Fatal(err)
+	}
+	var asked []string
+	p.s.PodLogs = func(_ context.Context, cluster, ns, name, container string, follow bool) (io.ReadCloser, error) {
+		asked = append(asked, fmt.Sprintf("%q %s/%s %s %v", cluster, ns, name, container, follow))
+		return io.NopCloser(strings.NewReader("")), nil
+	}
+	open := p.s.SnapshotLogsForTest(ctx, "sl-1")
+	waitFor(t, func() bool {
+		rc, err := open(ctx)
+		if err == nil {
+			_ = rc.Close()
+		}
+		return err == nil
+	})
+	if len(asked) == 0 || asked[len(asked)-1] != `"" devpods/snapshot-sl-1-abcde snapshot true` {
+		t.Fatalf("asked %v", asked)
+	}
 }

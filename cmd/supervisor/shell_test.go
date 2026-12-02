@@ -5,9 +5,12 @@
 package main
 
 import (
+	"fmt"
 	"io/fs"
 	"os"
 	"path/filepath"
+	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -68,7 +71,6 @@ func TestPrepareShellArgs_ExplicitShell_SetsActiveShell(t *testing.T) {
 		nil,
 		fakeStat(map[string]os.FileMode{}),
 	)
-	mustContain(t, args, "-o")
 	mustNotContainSubstr(t, args, "ForceCommand=")
 	mustContain(t, args, "DEVPOD_ACTIVE_SHELL=fish")
 	mustContain(t, args, "PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:/opt/devpod/bin")
@@ -306,7 +308,7 @@ func TestContainerEnvForSetEnv_EmptyEnv(t *testing.T) {
 }
 
 func TestShellArgsForChosen_WithContainerEnv(t *testing.T) {
-	args := shellArgsForChosen("bash", []string{"DOCKER_HOST=tcp://localhost:2375"}, noZshBundle)
+	args := []string{sshdSetEnv("bash", []string{"DOCKER_HOST=tcp://localhost:2375"}, noZshBundle)}
 	mustContain(t, args, "DOCKER_HOST=tcp://localhost:2375")
 	mustContain(t, args, "DEVPOD_ACTIVE_SHELL=bash")
 	mustContain(t, args, "PATH=/usr/local/sbin:")
@@ -323,7 +325,7 @@ func TestShellArgsForChosen_FPATHUsesBundledZshFunctionsDir(t *testing.T) {
 	glob := func(string) ([]string, error) {
 		return []string{"/opt/devpod/share/zsh/5.9.1/functions"}, nil
 	}
-	args := shellArgsForChosen("zsh", nil, glob)
+	args := []string{sshdSetEnv("zsh", nil, glob)}
 	mustContain(t, args, "FPATH=/opt/devpod/share/zsh/5.9.1/functions:/usr/share/zsh/functions")
 }
 
@@ -331,7 +333,7 @@ func TestShellArgsForChosen_FPATHUsesBundledZshFunctionsDir(t *testing.T) {
 // it without the bundled dir would still override zsh's correct
 // compiled-in fpath and break autoload.
 func TestShellArgsForChosen_FPATHOmittedWhenBundleMissing(t *testing.T) {
-	args := shellArgsForChosen("zsh", nil, noZshBundle)
+	args := []string{sshdSetEnv("zsh", nil, noZshBundle)}
 	mustNotContainSubstr(t, args, "FPATH=")
 }
 
@@ -346,7 +348,7 @@ func TestShellArgsForChosen_FPATHPickIsDeterministicWhenMultiple(t *testing.T) {
 			"/opt/devpod/share/zsh/5.9.1/functions",
 		}, nil
 	}
-	args := shellArgsForChosen("zsh", nil, glob)
+	args := []string{sshdSetEnv("zsh", nil, glob)}
 	mustContain(t, args, "FPATH=/opt/devpod/share/zsh/5.9.1/functions:")
 }
 
@@ -601,5 +603,91 @@ func TestProfileScriptsDoNothingWithoutTheBundle(t *testing.T) {
 		if !strings.Contains(first, "/opt/devpod/bin") || !(strings.Contains(first, "return") || strings.Contains(first, "exit")) {
 			t.Errorf("%s: the first thing it does is %q — want it to leave where /opt/devpod/bin is not", name, first)
 		}
+	}
+}
+
+// The container's environment reaches sshd through a file only root reads,
+// never its command line: /proc/<pid>/cmdline is every process's to read,
+// and the telemetry's process scan sends it on.
+func TestSshdEnvConfig_NotOnTheCommandLine(t *testing.T) {
+	dir := t.TempDir()
+	setEnv := sshdSetEnv("bash", []string{`API_KEY="s3cr3t"`}, noZshBundle)
+	args, err := sshdEnvConfig([]string{"-D", "-e", "-f", "/opt/devpod/etc/sshd_config", "-o", "PidFile=none"}, setEnv, dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, a := range args {
+		if strings.Contains(a, "s3cr3t") || strings.Contains(a, "SetEnv") {
+			t.Fatalf("on the command line: %v", args)
+		}
+	}
+	conf := filepath.Join(dir, "sshd_config")
+	if i := slices.Index(args, "-f"); i < 0 || args[i+1] != conf || slices.Contains(args, "/opt/devpod/etc/sshd_config") {
+		t.Fatalf("args %v — want -f %s in place of the image's", args, conf)
+	}
+	b, err := os.ReadFile(conf)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.HasPrefix(string(b), "SetEnv ") || !strings.Contains(string(b), `API_KEY="s3cr3t"`) || !strings.Contains(string(b), "DEVPOD_ACTIVE_SHELL=bash") ||
+		!strings.Contains(string(b), "\nInclude /opt/devpod/etc/sshd_config\n") {
+		t.Fatalf("the file says %q", b)
+	}
+	if st, _ := os.Stat(conf); st.Mode().Perm() != 0o600 {
+		t.Fatalf("mode %v — want 0600", st.Mode().Perm())
+	}
+	// no -f: sshd's own (this build's) config, included
+	args, _ = sshdEnvConfig([]string{"-D"}, setEnv, dir)
+	b, _ = os.ReadFile(conf)
+	if !slices.Contains(args, conf) || !strings.Contains(string(b), "Include /opt/devpod/etc/sshd_config") {
+		t.Fatalf("without -f: %v %q", args, b)
+	}
+}
+
+// sshd reads its config as OpenSSH's argv_split does: an unquoted ' opens
+// a quote. A value with one is quoted, so the line is not misread.
+func TestQuoteSetEnvPair_SingleQuote(t *testing.T) {
+	if got := quoteSetEnvPair("MSG", "it's"); got != `MSG="it's"` {
+		t.Fatalf("%s — want the value double-quoted", got)
+	}
+	if got := quoteSetEnvPair("A", "plain"); got != "A=plain" {
+		t.Fatalf("%s", got)
+	}
+}
+
+// A HOME that would break /etc/passwd's lines (a colon, a newline) is not
+// written into root's entry.
+func TestRewriteRootPasswd_HomeThatBreaksLines(t *testing.T) {
+	data := []byte("root:x:0:0:root:/root:/bin/sh\nbob:x:1000:1000::/home/bob:/bin/sh\n")
+	for _, home := range []string{"/x:/y", "/x\nevil:x:0:0::/:/bin/sh"} {
+		out, _ := rewriteRootPasswd(data, "", home)
+		if strings.Count(string(out), "\n") != 2 || strings.Contains(string(out), "evil") || strings.Contains(string(out), "/x:/y") {
+			t.Fatalf("home %q: %q", home, out)
+		}
+	}
+}
+
+// The shell a session asked for, when sshd did not pass it, is the
+// supervisor's — found up the session's parents, not taken from PID 1
+// (the node's own init in a DevPod sharing the host's PIDs).
+func TestSupervisorEnv_UpTheParents(t *testing.T) {
+	proc := t.TempDir()
+	mk := func(pid int, comm string, ppid int, env string) {
+		d := filepath.Join(proc, strconv.Itoa(pid))
+		_ = os.MkdirAll(d, 0o755)
+		_ = os.WriteFile(filepath.Join(d, "comm"), []byte(comm+"\n"), 0o644)
+		_ = os.WriteFile(filepath.Join(d, "stat"), []byte(fmt.Sprintf("%d (%s) S %d 1 1 0 -1", pid, comm, ppid)), 0o644)
+		_ = os.WriteFile(filepath.Join(d, "environ"), []byte(env), 0o644)
+	}
+	mk(1, "systemd", 0, "DEVPOD_SHELL=the-node\x00")
+	mk(5, "devpod-supervis", 1, "HOME=/root\x00DEVPOD_SHELL=zsh\x00")
+	mk(7, "sshd", 5, "")
+	mk(9, "sshd", 7, "")
+	mk(12, "devpod-login", 9, "")
+	if got := supervisorEnv(proc, 12, "DEVPOD_SHELL"); got != "zsh" {
+		t.Fatalf("got %q — want the supervisor's (zsh)", got)
+	}
+	if got := supervisorEnv(proc, 1, "DEVPOD_SHELL"); got != "" {
+		t.Fatalf("no supervisor up the parents: %q — want none", got)
 	}
 }

@@ -140,6 +140,10 @@ func ItemProblem(f Field, item string) string {
 	return ""
 }
 
+// Unsound: unsound, for conditions read outside a Policy (job priority
+// rules): "" when e may be taken as written against groups.
+func Unsound(e *Expr, groups map[string]bool) string { return unsound(e, groups) }
+
 // unsound: why a condition must not be taken as written — an item that
 // can match nothing, a group (not a glob) that is not there — or "".
 func unsound(e *Expr, groups map[string]bool) string {

@@ -8,6 +8,7 @@ import (
 	"bufio"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -19,6 +20,7 @@ import (
 	"sync"
 	"time"
 
+	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
@@ -307,6 +309,10 @@ func (s *Server) handleRetrySnapshot(w http.ResponseWriter, r *http.Request) {
 		s.writeErr(w, http.StatusConflict, "NOT_RUNNING", fmt.Sprintf("the DevPod %s is gone", old.Spec.DevPodName), nil)
 		return
 	}
+	if e := boundMayChange(sess, &dp, "save"); e != nil {
+		s.writeServerErr(w, e)
+		return
+	}
 	if apiErr := s.mayStartSave(r, cfg, &dp, old.Spec.Image); apiErr != nil {
 		s.writeServerErr(w, apiErr)
 		return
@@ -340,6 +346,10 @@ func (s *Server) handleCreateSnapshot(w http.ResponseWriter, r *http.Request) {
 	}
 	dp, ok := s.getOwned(w, r, sess, r.PathValue("name"))
 	if !ok {
+		return
+	}
+	if e := boundMayChange(sess, dp, "save"); e != nil {
+		s.writeServerErr(w, e)
 		return
 	}
 	var req struct {
@@ -637,12 +647,9 @@ func progressOf(sn *devpodv1alpha1.DevPodSnapshot, f *logFold, now time.Time) Sn
 
 // followLog feeds the Job's output into f until the stream ends or ctx
 // is done; it retries while the Pod has not started.
-func (sn *Snapshots) followLog(ctx context.Context, namespace, name string, mu *sync.Mutex, f *logFold) {
-	if sn.Logs == nil {
-		return
-	}
+func followLog(ctx context.Context, open func(context.Context) (io.ReadCloser, error), mu *sync.Mutex, f *logFold) {
 	for ctx.Err() == nil {
-		rc, err := sn.Logs(ctx, namespace, name)
+		rc, err := open(ctx)
 		if err != nil {
 			select {
 			case <-ctx.Done():
@@ -660,6 +667,34 @@ func (sn *Snapshots) followLog(ctx context.Context, namespace, name string, mu *
 		}
 		_ = rc.Close()
 		return // the container ended (or the stream broke: the object's phase carries the outcome)
+	}
+}
+
+// snapshotLogs: how to open the log of snapshot name's job — in the
+// cluster of ctx, the one the snapshot is in (its job's Pod is there),
+// through PodLogs; the console's own reader where PodLogs is not set.
+func (s *Server) snapshotLogs(ctx context.Context, name string) func(context.Context) (io.ReadCloser, error) {
+	if s.PodLogs == nil {
+		return func(ctx context.Context) (io.ReadCloser, error) {
+			if s.Snapshots == nil || s.Snapshots.Logs == nil {
+				return nil, errors.New("no snapshot log reader")
+			}
+			return s.Snapshots.Logs(ctx, s.NS, name)
+		}
+	}
+	cl, cluster := s.kc(ctx), s.resCluster(ctx)
+	return func(ctx context.Context) (io.ReadCloser, error) {
+		var pods corev1.PodList
+		if err := cl.Reader.List(ctx, &pods, client.InNamespace(s.NS), client.MatchingLabels{"job-name": "snapshot-" + name}); err != nil {
+			return nil, err
+		}
+		for _, p := range pods.Items {
+			if p.Status.Phase == corev1.PodPending {
+				continue // no log yet
+			}
+			return s.PodLogs(ctx, cluster, s.NS, p.Name, render.SnapshotContainer, true)
+		}
+		return nil, errors.New("the snapshot job has not started")
 	}
 }
 
@@ -702,7 +737,7 @@ func (s *Server) handleSnapshotProgress(w http.ResponseWriter, r *http.Request) 
 	name := sn.Name // sn is read again below: the log follows this one
 	go func() {
 		defer close(logDone)
-		cfg.followLog(ctx, s.NS, name, &mu, fold)
+		followLog(ctx, s.snapshotLogs(ctx, name), &mu, fold)
 	}()
 
 	var last string

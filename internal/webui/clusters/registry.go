@@ -8,6 +8,8 @@
 package clusters
 
 import (
+	"bufio"
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -15,6 +17,7 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
+	"reflect"
 	"slices"
 	"strings"
 	"sync"
@@ -233,6 +236,9 @@ func (r *Registry) onPeer(cluster string, up bool) {
 	go r.writeStatus(cluster)
 }
 
+// maxInfoLine bounds one message of an agent's info stream.
+const maxInfoLine = 1 << 20
+
 // watchInfo keeps an info stream to the cluster and records what it says.
 func (r *Registry) watchInfo(ctx context.Context, cluster string) {
 	for ctx.Err() == nil {
@@ -241,16 +247,31 @@ func (r *Registry) watchInfo(ctx context.Context, cluster string) {
 			return // offline: onPeer starts a new watcher when it is back
 		}
 		stop := context.AfterFunc(ctx, func() { _ = conn.Close() })
-		dec := json.NewDecoder(conn)
-		for {
+		// a line of JSON each (blank ones keep the stream alive), of at
+		// most maxInfoLine; the status written for a change, at most once
+		// a second (the sweep writes what holds after) — what an agent
+		// says is its own, how often it says it is not
+		sc := bufio.NewScanner(conn)
+		sc.Buffer(make([]byte, 0, 64<<10), maxInfoLine)
+		var last agent.Info
+		var wrote time.Time
+		for sc.Scan() {
+			line := bytes.TrimSpace(sc.Bytes())
+			if len(line) == 0 {
+				continue
+			}
 			var in agent.Info
-			if err := dec.Decode(&in); err != nil {
+			if json.Unmarshal(line, &in) != nil {
 				break
 			}
 			in.Cluster = cluster // the name it authenticated as, whatever it says
 			r.mu.Lock()
 			r.info[cluster] = in
 			r.mu.Unlock()
+			if reflect.DeepEqual(in, last) || time.Since(wrote) < time.Second {
+				continue
+			}
+			last, wrote = in, time.Now()
 			r.writeStatus(cluster)
 		}
 		stop()

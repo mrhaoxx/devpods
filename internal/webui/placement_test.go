@@ -656,3 +656,18 @@ func (p *placeRig) createGPUCode(user, name string, gpus int, node string) int {
 	body := fmt.Sprintf(`{"name":%q,"image":"ubuntu:24.04","cpu":"2","memory":"4Gi","gpu":"%d","node":%q}`, name, gpus, node)
 	return doJSON(p.t, p.s.HandleCreateDevPodForTest(), "POST", "/api/devpods", nil, p.as(user), body).Code
 }
+
+// Several kinds of GPU at once (gpus) is an edit of the spec like any:
+// applied — not dropped for want of a cpu, memory or gpu beside it.
+func TestPatchGPUsApplied(t *testing.T) {
+	p := newPlaceRig(t, "pg")
+	t.Cleanup(func() { cleanupDevPods(t) })
+	p.create("pg-alice", http.StatusCreated)
+	p.patch("pg-alice", "pg-alice-dev1", `{"running":false}`, http.StatusOK)
+	waitFor(t, func() bool { return !p.get("pg-alice-dev1").Spec.Running })
+	p.patch("pg-alice", "pg-alice-dev1", `{"gpus":{"nvidia.com/gpu":"2"}}`, http.StatusOK)
+	waitFor(t, func() bool {
+		q := p.get("pg-alice-dev1").Spec.Pod.Spec.Containers[0].Resources.Limits["nvidia.com/gpu"]
+		return q.Value() == 2
+	})
+}

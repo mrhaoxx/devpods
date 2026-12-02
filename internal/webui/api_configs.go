@@ -391,7 +391,7 @@ func (s *Server) handleCreateConfig(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	c := &devpodv1alpha1.DevPodConfig{
-		ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: s.NS},
+		ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: s.NS, Annotations: boundMark(sess)},
 		Spec: devpodv1alpha1.DevPodConfigSpec{
 			Owner:            sess.User,
 			Title:            req.Title,
@@ -451,6 +451,12 @@ func (s *Server) handlePatchConfig(w http.ResponseWriter, r *http.Request) {
 	}
 	if req.Official != nil && !sess.Admin {
 		s.writeErr(w, http.StatusForbidden, "FORBIDDEN", "only an admin marks a config official", nil)
+		return
+	}
+	// made with a token with rules: what that token may change; its owner
+	// launches it later as themselves
+	if e := boundMayChange(sess, c, "change"); e != nil {
+		s.writeServerErr(w, e)
 		return
 	}
 	if c.Spec.Owner != sess.User {
@@ -558,6 +564,10 @@ func (s *Server) handleDeleteConfig(w http.ResponseWriter, r *http.Request) {
 	}
 	if c.Spec.Owner != sess.User && !sess.Admin {
 		s.writeErr(w, http.StatusForbidden, "FORBIDDEN", "only the owner may delete a config", nil)
+		return
+	}
+	if e := boundMayChange(sess, c, "delete"); e != nil {
+		s.writeServerErr(w, e)
 		return
 	}
 	if err := s.Client.Delete(r.Context(), c); err != nil && !apierrors.IsNotFound(err) {

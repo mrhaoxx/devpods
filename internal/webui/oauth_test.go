@@ -184,6 +184,26 @@ func TestOAuth(t *testing.T) {
 		}
 	})
 
+	// one list, one meaning: a name listed counts as written and, lacking
+	// the prefix, with it — so a session is the same admin at sign-in as
+	// at every check after (which reads the name the console knows)
+	t.Run("admin list read as the console's names too", func(t *testing.T) {
+		o, sm := newOAuthForTest(t, f, "gl-", []string{"gl-alice"})
+		rec := loginThenCallback(t, o)
+		if sess, _ := sm.Verify(sessionCookie(rec).Value, time.Now()); !sess.Admin {
+			t.Fatal("listed as the console's name: not admin at sign-in")
+		}
+		set := webui.AdminSet([]string{"alice", "gl-bob", "root"}, "gl-")
+		for _, name := range []string{"alice", "gl-alice", "gl-bob", "root", "gl-root"} {
+			if !set[name] {
+				t.Errorf("%s: not admin", name)
+			}
+		}
+		if set["bob"] || set["gl-gl-bob"] {
+			t.Errorf("more than listed: %v", set)
+		}
+	})
+
 	t.Run("unmappable username refused", func(t *testing.T) {
 		f.username = "Bad.Name"
 		defer func() { f.username = "alice" }()

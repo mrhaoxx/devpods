@@ -79,6 +79,12 @@ func (s *Server) HandleDPAttach(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "no such job of this DevPod's owner", http.StatusNotFound)
 		return
 	}
+	// dp in what a token with rules made is bound as that token: it
+	// attaches only to a job the token made
+	if b := boundOf(dp); b != "" && boundOf(j) != b {
+		http.Error(w, "a DevPod a token with rules made attaches only to a job that token made", http.StatusForbidden)
+		return
+	}
 	ev := store.EventRow{Actor: dp.Spec.Owner, Via: "dp", Origin: cluster + "/" + dp.Name}
 	s.attachRank(w, r, j, ev)
 }
@@ -100,6 +106,10 @@ func (s *Server) attachRank(w http.ResponseWriter, r *http.Request, j *devpodv1a
 		return
 	}
 	ctx := r.Context()
+	if !s.reaches(ctx, rankCluster(j, int32(rank))) {
+		http.Error(w, "no such rank", http.StatusNotFound)
+		return
+	}
 	cc := s.clientsOf(rankCluster(j, int32(rank)))
 	if cc == nil {
 		http.Error(w, "the job's cluster is away", http.StatusServiceUnavailable)
@@ -144,7 +154,7 @@ func (s *Server) attachRank(w http.ResponseWriter, r *http.Request, j *devpodv1a
 				return
 			}
 			if typ == websocket.MessageBinary {
-				if kc.Stdin(msg) != nil {
+				if kc.Stdin(ctx, msg) != nil {
 					return
 				}
 				continue
@@ -158,9 +168,9 @@ func (s *Server) attachRank(w http.ResponseWriter, r *http.Request, j *devpodv1a
 			}
 			switch {
 			case c.Type == "resize" && c.Cols > 0 && c.Rows > 0:
-				_ = kc.Resize(c.Cols, c.Rows)
+				_ = kc.Resize(ctx, c.Cols, c.Rows)
 			case c.Type == "eof":
-				_ = kc.CloseStdin()
+				_ = kc.CloseStdin(ctx)
 			}
 		}
 	}()

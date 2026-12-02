@@ -42,17 +42,9 @@ func (s *Server) accessFor(ctx context.Context, user string) (*access.Policy, ma
 	if err != nil {
 		return nil, nil, err
 	}
-	var list devpodv1alpha1.UserGroupList
-	if err := s.Client.List(ctx, &list); err != nil {
+	all, mine, err := s.userGroups(ctx, user)
+	if err != nil {
 		return nil, nil, err
-	}
-	all, mine := map[string]bool{}, map[string]bool{}
-	for i := range list.Items {
-		g := &list.Items[i]
-		all[g.Name] = true
-		if slices.Contains(g.Spec.Members, user) {
-			mine[g.Name] = true
-		}
 	}
 	// one bound by a token's rules: their own decision (an admin's:
 	// everything) and each token's, both
@@ -74,6 +66,23 @@ func (s *Server) accessFor(ctx context.Context, user string) (*access.Policy, ma
 		}
 	}
 	return p, mine, nil
+}
+
+// userGroups: the UserGroups there are, and those user is in.
+func (s *Server) userGroups(ctx context.Context, user string) (all, mine map[string]bool, err error) {
+	var list devpodv1alpha1.UserGroupList
+	if err := s.Client.List(ctx, &list); err != nil {
+		return nil, nil, err
+	}
+	all, mine = map[string]bool{}, map[string]bool{}
+	for i := range list.Items {
+		g := &list.Items[i]
+		all[g.Name] = true
+		if slices.Contains(g.Spec.Members, user) {
+			mine[g.Name] = true
+		}
+	}
+	return all, mine, nil
 }
 
 // grantsFor: the management grants compiled against the groups there
@@ -101,6 +110,7 @@ func (s *Server) grantsFor(ctx context.Context, user string) (*access.GrantSet, 
 		}
 	}
 	gs := access.CompileGrants(gl.Items, all)
+	gs.Partitions = s.clusterPartitions(ctx)
 	rv := map[string]string{}
 	for i := range gl.Items {
 		rv[gl.Items[i].Name] = gl.Items[i].ResourceVersion
@@ -115,17 +125,8 @@ func (s *Server) grantsFor(ctx context.Context, user string) (*access.GrantSet, 
 
 // groupsOf: the groups user is in.
 func (s *Server) groupsOf(ctx context.Context, user string) (map[string]bool, error) {
-	var list devpodv1alpha1.UserGroupList
-	if err := s.Client.List(ctx, &list); err != nil {
-		return nil, err
-	}
-	in := map[string]bool{}
-	for i := range list.Items {
-		if slices.Contains(list.Items[i].Spec.Members, user) {
-			in[list.Items[i].Name] = true
-		}
-	}
-	return in, nil
+	_, mine, err := s.userGroups(ctx, user)
+	return mine, err
 }
 
 // clusterGate says which clusters the session's user is shown: those the

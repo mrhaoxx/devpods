@@ -257,6 +257,14 @@ func (j *judge) accessOf(n *corev1.Node) (string, access.Decision) {
 	return "ok", d
 }
 
+// remakesPod: after's Pod is made anew from what it says — its pod spec,
+// shell, home, or the cluster's environment (which fills what it mounts) —
+// so it is judged, and its cluster's environment put in, again.
+func remakesPod(before, after *devpodv1alpha1.DevPod) bool {
+	return !equality.Semantic.DeepEqual(before.Spec.Pod, after.Spec.Pod) || before.Spec.Shell != after.Spec.Shell ||
+		before.Spec.Home != after.Spec.Home || before.Spec.ClusterEnv != after.Spec.ClusterEnv
+}
+
 // placeOnChange applies the access rules to a change of a DevPod: running
 // and started, moved, or with its Pod's spec changed → placeDevPod;
 // stopped and moved to a machine → nodeErr (no reservation needed yet).
@@ -265,7 +273,7 @@ func (j *judge) accessOf(n *corev1.Node) (string, access.Decision) {
 func (s *Server) placeOnChange(ctx context.Context, before, dp *devpodv1alpha1.DevPod) *serverErr {
 	ctx = boundCtx(ctx, dp)
 	moved := pinnedNode(dp) != pinnedNode(before)
-	remade := !equality.Semantic.DeepEqual(before.Spec.Pod, dp.Spec.Pod) || before.Spec.Shell != dp.Spec.Shell
+	remade := remakesPod(before, dp)
 	switch {
 	case dp.Spec.Running && before.Spec.Running && remade && !moved:
 		if e := s.fitsWhereItIs(ctx, before, dp); e != nil {

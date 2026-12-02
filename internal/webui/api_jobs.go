@@ -363,6 +363,9 @@ func (s *Server) resolveTemplate(ctx context.Context, sess Session, from devpodv
 	if src.Spec.Pod == nil {
 		return devpodv1alpha1.PodWorkloadSpec{}, "", "", "", badRequest("a job's ranks are Pods: %s is a VM", src.Name)
 	}
+	if len(src.Spec.Pod.Spec.Containers) == 0 {
+		return devpodv1alpha1.PodWorkloadSpec{}, "", "", "", badRequest("%s has no container to run the job in", src.Name)
+	}
 	// the ranks are the console's writing of what the submitter wrote:
 	// the same guards as a DevPod of theirs (no Secrets, no service
 	// account, no admin's annotations)
@@ -1012,7 +1015,7 @@ func (s *Server) handleListJobs(w http.ResponseWriter, r *http.Request) {
 		if cursor != "" {
 			items = items[:0]
 		}
-		f := store.JobFilter{Cursor: cursor, Limit: queryLimit(r)}
+		f := store.JobFilter{Cursor: cursor, Limit: queryLimit(r), Clusters: s.tokenOnly(r.Context(), nil)}
 		if mine {
 			f.Owner = sess.User
 		}
@@ -1137,6 +1140,11 @@ func (s *Server) jobFor(w http.ResponseWriter, r *http.Request, sess Session, ma
 		s.writeErr(w, http.StatusNotFound, "NOT_FOUND", "no such job", nil)
 		return nil, false
 	}
+	// a token that names its clusters: a job of none of them is not there
+	if !s.reaches(r.Context(), jobClustersOf(j, s.partitionClusters(r.Context()))...) {
+		s.writeErr(w, http.StatusNotFound, "NOT_FOUND", "no such job", nil)
+		return nil, false
+	}
 	own := j.Spec.Owner == sess.User || sess.Admin
 	if manage && !own {
 		s.writeErr(w, http.StatusForbidden, "FORBIDDEN", "this is someone else's job", nil)
@@ -1175,6 +1183,10 @@ func (s *Server) handleCancelJob(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
+	if e := boundMayChange(sess, j, "change"); e != nil {
+		s.writeServerErr(w, e)
+		return
+	}
 	if jobEnded(j.Status.Phase) {
 		s.writeErr(w, http.StatusConflict, "JOB_ENDED", "this job has ended already", nil)
 		return
@@ -1210,6 +1222,10 @@ func (s *Server) handleResubmitJob(w http.ResponseWriter, r *http.Request) {
 	}
 	j, ok := s.jobFor(w, r, sess, true)
 	if !ok {
+		return
+	}
+	if e := boundMayChange(sess, j, "change"); e != nil {
+		s.writeServerErr(w, e)
 		return
 	}
 	judged := s.judgedIn(r.Context(), j)
@@ -1272,6 +1288,10 @@ func (s *Server) handlePatchJob(w http.ResponseWriter, r *http.Request) {
 	}
 	j, ok := s.jobFor(w, r, sess, true)
 	if !ok {
+		return
+	}
+	if e := boundMayChange(sess, j, "change"); e != nil {
+		s.writeServerErr(w, e)
 		return
 	}
 	var req jobPatch
@@ -1454,9 +1474,21 @@ func (s *Server) handlePutPriorityRules(w http.ResponseWriter, r *http.Request) 
 		s.writeErr(w, http.StatusBadRequest, "BAD_REQUEST", "send {items: [{condition, maxPriority, maxJobs}]}", nil)
 		return
 	}
+	// a condition is read as an access rule's: groups, clusters and
+	// partitions that are not there are refused
+	mc, apiErr := s.matchChecker(r.Context())
+	if apiErr != nil {
+		s.writeServerErr(w, apiErr)
+		return
+	}
 	for i, it := range req.Items {
 		if _, err := access.Parse(it.Condition); err != nil {
 			s.writeErr(w, http.StatusBadRequest, "BAD_CONDITION", fmt.Sprintf("rule %d: %v", i+1, err), map[string]any{"index": i})
+			return
+		}
+		if apiErr := mc.check(fmt.Sprintf("rule %d", i+1), it.Condition); apiErr != nil {
+			apiErr.Code, apiErr.Detail = "BAD_CONDITION", map[string]any{"index": i}
+			s.writeServerErr(w, apiErr)
 			return
 		}
 		if it.MaxJobs != nil && *it.MaxJobs < 1 {

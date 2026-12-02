@@ -161,7 +161,7 @@ func needsOf(dp *devpodv1alpha1.DevPod) access.Needs {
 		// controller will fill them
 		spec := dp.Spec.Pod.Spec.DeepCopy()
 		clusterenv.ExpandMounts(spec, clusterenv.Vars(dp.Annotations))
-		n = access.NeedsOf(spec)
+		n = access.NeedsOfPod(dp.Spec.Pod.Metadata.Annotations, spec)
 	}
 	n.Home = dp.Spec.Home != devpodv1alpha1.HomeNone
 	return n
@@ -173,7 +173,7 @@ func needsOf(dp *devpodv1alpha1.DevPod) access.Needs {
 func needsOfRank(tmpl *devpodv1alpha1.PodWorkloadSpec, home string, clusterVars []corev1.EnvVar) access.Needs {
 	spec := tmpl.Spec.DeepCopy()
 	clusterenv.ExpandMounts(spec, clusterenv.Vars(map[string]string{clusterenv.VarsAnnotation: clusterenv.Annotation(clusterVars)}))
-	n := access.NeedsOf(spec)
+	n := access.NeedsOfPod(tmpl.Metadata.Annotations, spec)
 	n.Home = home != devpodv1alpha1.HomeNone
 	return n
 }
@@ -193,6 +193,16 @@ func boundMayChange(sess Session, o metav1.Object, what string) *serverErr {
 		return nil
 	}
 	return errTokenRules(fmt.Sprintf("may %s only what it made itself", what))
+}
+
+// boundMark: what a session bound by a token's rules stamps on what it
+// makes (nil: none) — the token whose rules bind it, and what it may
+// change later (boundMayChange).
+func boundMark(sess Session) map[string]string {
+	if sess.Bound == "" {
+		return nil
+	}
+	return map[string]string{devpodv1alpha1.BoundTokenAnnotation: sess.Bound}
 }
 
 // boundRefused: the endpoints no bound session reaches — those that

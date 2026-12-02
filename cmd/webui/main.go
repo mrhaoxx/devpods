@@ -225,10 +225,7 @@ func main() {
 	if origin == "" {
 		origin = originOf(redirectURL)
 	}
-	adminSet := map[string]bool{}
-	for _, a := range splitNonEmpty(admins) {
-		adminSet[a] = true
-	}
+	adminSet := webui.AdminSet(splitNonEmpty(admins), userPrefix)
 
 	sm := webui.NewSessionManager(sessionKey, 24*time.Hour)
 	srv := &webui.Server{

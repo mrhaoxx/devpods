@@ -367,6 +367,11 @@ func (s JobSpec) RoleOf(rank int32) (*JobRole, int32) {
 	return nil, 0
 }
 
+// JobUIDAnnotation, on a job's rank: the UID of its job (the console
+// writes it) — its job's SSH key is of that job, not of its id alone,
+// which is used again once a job is gone (jobkey.Key).
+const JobUIDAnnotation = "devpod.io/job-uid"
+
 // MasterRole: the role whose end ends the job (nil: none is).
 func (s JobSpec) MasterRole() *JobRole {
 	for i := range s.Roles {

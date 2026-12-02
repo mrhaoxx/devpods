@@ -10,6 +10,7 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/utils/ptr"
 
 	devpodv1alpha1 "github.com/mrhaoxx/devpod/api/v1alpha1"
 	"github.com/mrhaoxx/devpod/internal/render"
@@ -381,4 +382,28 @@ func TestRenderPod_SupervisorBinVolumeHasSizeLimit(t *testing.T) {
 		return
 	}
 	t.Fatalf("volume %q not found", render.VolumeSupervisorBin)
+}
+
+// A DevPod's Pod mounts no token of the namespace's default service
+// account (its code would talk to the API as that account). What an
+// admin's template says of it — another account, or the token asked for —
+// stands.
+func TestPodNoServiceAccountToken(t *testing.T) {
+	pod, err := render.Pod(minimalDevPod(), cfg())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if a := pod.Spec.AutomountServiceAccountToken; a == nil || *a {
+		t.Fatalf("automountServiceAccountToken %v — want false", a)
+	}
+	other := minimalDevPod()
+	other.Spec.Pod.Spec.ServiceAccountName = "builder"
+	if pod, _ := render.Pod(other, cfg()); pod.Spec.AutomountServiceAccountToken != nil {
+		t.Fatalf("another account (an admin's template): %v — want as written", *pod.Spec.AutomountServiceAccountToken)
+	}
+	asked := minimalDevPod()
+	asked.Spec.Pod.Spec.AutomountServiceAccountToken = ptr.To(true)
+	if pod, _ := render.Pod(asked, cfg()); pod.Spec.AutomountServiceAccountToken == nil || !*pod.Spec.AutomountServiceAccountToken {
+		t.Fatal("the token asked for (an admin's template): dropped")
+	}
 }

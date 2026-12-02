@@ -14,7 +14,6 @@ import (
 	"sort"
 	"strings"
 
-	"k8s.io/apimachinery/pkg/api/equality"
 	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/yaml"
 
@@ -142,6 +141,10 @@ func (s *Server) handleRebuildFromConfig(w http.ResponseWriter, r *http.Request)
 	if !ok {
 		return
 	}
+	if e := boundMayChange(sess, dp, "rebuild"); e != nil {
+		s.writeServerErr(w, e)
+		return
+	}
 	var req struct {
 		DryRun bool `json:"dryRun"`
 	}
@@ -165,7 +168,7 @@ func (s *Server) handleRebuildFromConfig(w http.ResponseWriter, r *http.Request)
 		var in devpodv1alpha1.DevPod
 		rebuild := false
 		if yaml.Unmarshal([]byte(text), &in) == nil {
-			rebuild = dp.Spec.Running && (!equality.Semantic.DeepEqual(in.Spec.Pod, dp.Spec.Pod) || in.Spec.Shell != dp.Spec.Shell)
+			rebuild = dp.Spec.Running && remakesPod(dp, &in)
 		}
 		s.writeJSON(w, http.StatusOK, map[string]any{"yaml": text, "rebuild": rebuild})
 		return

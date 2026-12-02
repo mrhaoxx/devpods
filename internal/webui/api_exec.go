@@ -80,6 +80,10 @@ func (s *Server) handleJobExec(w http.ResponseWriter, r *http.Request) {
 		s.writeErr(w, http.StatusBadRequest, "BAD_REQUEST", fmt.Sprintf("a rank of this job is 0 to %d", j.Spec.Ranks()-1), nil)
 		return
 	}
+	if !s.reaches(r.Context(), rankCluster(j, int32(rank))) {
+		s.writeErr(w, http.StatusNotFound, "NOT_FOUND", "no such rank", nil)
+		return
+	}
 	cc := s.clientsOf(rankCluster(j, int32(rank)))
 	if cc == nil {
 		s.writeErr(w, http.StatusServiceUnavailable, "CLUSTER_AWAY", "the job's cluster is away", nil)

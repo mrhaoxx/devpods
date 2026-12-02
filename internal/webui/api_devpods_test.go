@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -468,4 +469,26 @@ func TestDevPodNameOfFortyCharacters(t *testing.T) {
 			t.Fatalf("%q is %d characters", derived, len(derived))
 		}
 	}
+}
+
+// A DevPod's owner names a user — and a directory on the machines (its
+// home: <prefix>/<owner>): the API takes only a user's name there, never a
+// path, whoever writes the DevPod (kubectl as much as the console).
+func TestDevPodOwnerIsAName(t *testing.T) {
+	setupSuite(t)
+	ctx := context.Background()
+	for i, owner := range []string{"../../etc", "a/b", "Alice", "a.b", "-a", strings.Repeat("a", 64)} {
+		dp := &devpodv1alpha1.DevPod{ObjectMeta: metav1.ObjectMeta{Name: "on-bad-" + strconv.Itoa(i), Namespace: "devpods"}, Spec: devpodv1alpha1.DevPodSpec{Owner: owner, Running: true,
+			Pod: &devpodv1alpha1.PodWorkloadSpec{Spec: corev1.PodSpec{Containers: []corev1.Container{{Name: "dev", Image: "ubuntu:24.04"}}}}}}
+		if err := k8sClient.Create(ctx, dp); err == nil {
+			_ = k8sClient.Delete(ctx, dp)
+			t.Errorf("owner %q was taken", owner)
+		}
+	}
+	ok := &devpodv1alpha1.DevPod{ObjectMeta: metav1.ObjectMeta{Name: "on-alice-1", Namespace: "devpods"}, Spec: devpodv1alpha1.DevPodSpec{Owner: "on-alice", Running: true,
+		Pod: &devpodv1alpha1.PodWorkloadSpec{Spec: corev1.PodSpec{Containers: []corev1.Container{{Name: "dev", Image: "ubuntu:24.04"}}}}}}
+	if err := k8sClient.Create(ctx, ok); err != nil {
+		t.Fatalf("a user's name: %v", err)
+	}
+	_ = k8sClient.Delete(ctx, ok)
 }
