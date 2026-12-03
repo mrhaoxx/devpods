@@ -326,7 +326,7 @@ func (s *Server) SchedNodeFixForTest(fix func(*corev1.Node) *corev1.Node) { s.sc
 func (s *Server) HandleDeleteGroupForTest() http.HandlerFunc              { return s.handleDeleteGroup }
 
 func (s *Server) SnapshotLogsForTest(ctx context.Context, name string) func(context.Context) (io.ReadCloser, error) {
-	return s.snapshotLogs(ctx, name)
+	return s.snapshotLogs(ctx, s.Snapshots, name)
 }
 
 func AskOfPodForTest(spec *corev1.PodSpec) (gpus, milliCPU int64) {

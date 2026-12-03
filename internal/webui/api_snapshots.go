@@ -662,14 +662,16 @@ func followLog(ctx context.Context, open func(context.Context) (io.ReadCloser, e
 
 // snapshotLogs: how to open the log of snapshot name's job — in the
 // cluster of ctx, the one the snapshot is in (its job's Pod is there),
-// through PodLogs; the console's own reader where PodLogs is not set.
-func (s *Server) snapshotLogs(ctx context.Context, name string) func(context.Context) (io.ReadCloser, error) {
+// through PodLogs; cfg's own reader (the request's settings, read once)
+// where PodLogs is not set.
+func (s *Server) snapshotLogs(ctx context.Context, cfg *Snapshots, name string) func(context.Context) (io.ReadCloser, error) {
 	if s.PodLogs == nil {
+		logs := cfg.Logs
 		return func(ctx context.Context) (io.ReadCloser, error) {
-			if s.Snapshots == nil || s.Snapshots.Logs == nil {
+			if logs == nil {
 				return nil, errors.New("no snapshot log reader")
 			}
-			return s.Snapshots.Logs(ctx, s.NS, name)
+			return logs(ctx, s.NS, name)
 		}
 	}
 	cl, cluster := s.kc(ctx), s.resCluster(ctx)
@@ -727,7 +729,7 @@ func (s *Server) handleSnapshotProgress(w http.ResponseWriter, r *http.Request) 
 	name := sn.Name // sn is read again below: the log follows this one
 	go func() {
 		defer close(logDone)
-		followLog(ctx, s.snapshotLogs(ctx, name), &mu, fold)
+		followLog(ctx, s.snapshotLogs(ctx, cfg, name), &mu, fold)
 	}()
 
 	var last string
