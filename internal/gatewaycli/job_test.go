@@ -67,6 +67,15 @@ func TestJobSubmit(t *testing.T) {
 		b["timeLimitSeconds"] != float64(86400) || b["priority"] != float64(5) || b["preemptible"] != true || b["command"] != "torchrun t.py" {
 		t.Fatalf("body %v", b)
 	}
+	// --keep: its ranks outlive their command (to look round in)
+	f.runFrom("job submit -d --gpus 1 --keep -- python t.py", origin, nil)
+	if b := lastBody(t, f, "POST", "/api/clusters/st/jobs"); b["keep"] != true {
+		t.Fatalf("--keep: body %v", b)
+	}
+	f.runFrom("job submit -d --gpus 1 -- python t.py", origin, nil)
+	if b := lastBody(t, f, "POST", "/api/clusters/st/jobs"); b["keep"] != nil {
+		t.Fatalf("no --keep: body %v", b)
+	}
 	// a script named on the command line goes with it
 	f.runFrom("job submit -d --gpus 1 --script train.sh", origin, map[string]string{"train.sh": "#!/bin/bash\necho hi\n"})
 	if b := lastBody(t, f, "POST", "/api/clusters/st/jobs"); b["script"] != "#!/bin/bash\necho hi\n" || b["title"] != "train.sh" {

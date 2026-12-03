@@ -148,6 +148,13 @@ type JobSpec struct {
 	//
 	// +optional
 	Preemptible bool `json:"preemptible,omitempty"`
+	// Keep: its ranks outlive their command — each command's end leaves its
+	// DevPod running (sshd up, to look round in), holding its machine,
+	// until the job is cancelled or its time limit ends it. Its commands'
+	// exit codes are not the job's then (each is in its rank's output).
+	//
+	// +optional
+	Keep bool `json:"keep,omitempty"`
 	// Requeue: stopped by the system through no doing of its own — for a
 	// job of higher priority, a reservation's start, its machine closed —
 	// it waits in line again (unset or true), or ends (false).

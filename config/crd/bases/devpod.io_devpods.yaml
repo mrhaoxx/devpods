@@ -126,6 +126,10 @@ spec:
                   Job, if set, makes this DevPod one rank of a queue job (see
                   DevPodJob). It never changes.
                 properties:
+                  keep:
+                    description: 'Keep: its command''s end does not end it (its job''s
+                      Keep).'
+                    type: boolean
                   name:
                     description: 'Name: the job (the console''s Job object).'
                     minLength: 1

@@ -123,7 +123,17 @@ export function freeIn(blocks: Reservation[], from: number, to: number, cap: Amo
   return { gpu: Math.max(0, cap.gpu - peak.gpu), cpu: Math.max(0, cap.cpu - peak.cpu) };
 }
 
-/** stackBand: where each block sits in a band of cap units (pick: its units) — from the bottom, by start, at the lowest place free all its time; with none, at the top, over. */
+/** peakIn: the most of blocks' amounts (pick) booked at once in [s, e). */
+function peakIn(blocks: Reservation[], s: number, e: number, pick: (b: Reservation) => number): number {
+  const at = (t: number) => blocks.reduce((sum, b) => {
+    const [bs, be] = span(b);
+    return bs <= t && t < be && pick(b) > 0 ? sum + pick(b) : sum;
+  }, 0);
+  const points = [s, ...blocks.map((b) => span(b)[0]).filter((t) => s < t && t < e)];
+  return Math.max(...points.map(at));
+}
+
+/** stackBand: where each block sits in a band of cap units (pick: its units) — from the bottom, by start, at the lowest place free all its time within cap; with none, above the rest (y1 past cap: the band grows), never on top of another; over when more than cap is booked at some time of it. */
 export function stackBand(blocks: Reservation[], cap: number, pick: (b: Reservation) => number): Map<string, { y0: number; y1: number; over: boolean }> {
   const out = new Map<string, { y0: number; y1: number; over: boolean }>();
   const placed: { s: number; e: number; y0: number; y1: number }[] = [];
@@ -136,9 +146,12 @@ export function stackBand(blocks: Reservation[], cap: number, pick: (b: Reservat
       continue;
     }
     const busy = placed.filter((p) => p.s < e && s < p.e);
-    const fits = (y: number) => y + a <= cap && busy.every((p) => y + a <= p.y0 || p.y1 <= y);
-    const y = [0, ...busy.map((p) => p.y1)].sort((m, n) => m - n).find(fits);
-    const pos = y === undefined ? { y0: Math.max(0, cap - a), y1: Math.max(0, cap - a) + a, over: true } : { y0: y, y1: y + a, over: false };
+    const clear = (y: number) => busy.every((p) => y + a <= p.y0 || p.y1 <= y);
+    const ys = [0, ...busy.map((p) => p.y1)].sort((m, n) => m - n);
+    // within the machine if it can be, else above the rest — never on top of another
+    const y = ys.find((y) => y + a <= cap && clear(y)) ?? ys.find(clear) ?? 0;
+    // over: more is booked than the machine has at some time of it (not only not together)
+    const pos = { y0: y, y1: y + a, over: y + a > cap && peakIn(blocks, s, e, pick) > cap };
     out.set(b.id, pos);
     placed.push({ s, e, y0: pos.y0, y1: pos.y1 });
   }

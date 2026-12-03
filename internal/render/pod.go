@@ -162,7 +162,9 @@ func wrapTargetWithSupervisor(spec *corev1.PodSpec, dp *devpodv1alpha1.DevPod, c
 		c.Env = append(c.Env,
 			corev1.EnvVar{Name: "SUPERVISOR_SSHD_PORT", Value: strconv.Itoa(int(port))},
 		)
-		if dp.Spec.ExitOnUserCommandExit || dp.Spec.Job != nil {
+		// a job's rank ends with its command — unless its job keeps its
+		// ranks (to look round in after)
+		if dp.Spec.ExitOnUserCommandExit || (dp.Spec.Job != nil && !dp.Spec.Job.Keep) {
 			c.Env = append(c.Env,
 				corev1.EnvVar{Name: "SUPERVISOR_EXIT_ON_USER_CMD", Value: "true"},
 			)

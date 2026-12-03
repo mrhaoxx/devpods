@@ -72,3 +72,23 @@ func TestOwnerPolicyEgressToOwnPods(t *testing.T) {
 	}
 	t.Fatalf("no egress to the owner's pods: %+v", np.Spec.Egress)
 }
+
+// A rank of a job that keeps its ranks: its command's end does not end
+// it — the supervisor keeps sshd up to look round in (the job's end ends
+// it). Still a job's rank otherwise.
+func TestPodJobRankKept(t *testing.T) {
+	dp := minimalDevPod()
+	dp.Spec.Job = &devpodv1alpha1.DevPodJob{Name: "a1b2c", Rank: 0, Keep: true}
+	dp.Spec.Pod.Spec.Containers[0].Command = []string{"python", "t.py"}
+	pod, err := render.Pod(dp, cfg())
+	if err != nil {
+		t.Fatal(err)
+	}
+	c := pod.Spec.Containers[0]
+	if v := jobEnv(c, "SUPERVISOR_EXIT_ON_USER_CMD"); v != "" {
+		t.Errorf("SUPERVISOR_EXIT_ON_USER_CMD=%q — want it not said: the rank outlives its command", v)
+	}
+	if v := jobEnv(c, "SUPERVISOR_JOB"); v != "true" || pod.Spec.RestartPolicy != corev1.RestartPolicyNever {
+		t.Errorf("still a job's rank: SUPERVISOR_JOB=%q restartPolicy %q", v, pod.Spec.RestartPolicy)
+	}
+}

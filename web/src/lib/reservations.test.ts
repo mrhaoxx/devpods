@@ -69,7 +69,7 @@ describe("reservation amounts", () => {
     expect(freeIn([whole, half], t("02:30"), t("03:30"), cap, "w")).toEqual({ gpu: 4, cpu: 96 }); // the one being edited left out
   });
 
-  it("stacks a band from the bottom, first fit; without room, over", () => {
+  it("stacks a band from the bottom, first fit; what does not fit goes above, never on top of another", () => {
     const a = r("a", "02:00", "04:00", { gpu: 4, cpu: 96 });
     const b = r("b", "02:00", "03:00", { gpu: 2, cpu: 48 });
     const c = r("c", "02:30", "04:00", { gpu: 2, cpu: 48 });
@@ -78,9 +78,17 @@ describe("reservation amounts", () => {
     expect(st.get("a")).toEqual({ y0: 0, y1: 4, over: false });
     expect(st.get("b")).toEqual({ y0: 4, y1: 6, over: false });
     expect(st.get("c")).toEqual({ y0: 6, y1: 8, over: false });
-    // 2 at the bottom all along, 2 above it till 03:00, 2 above that all along: at 03:00-04:00 the free 4 cards are not together
+    // 2 at the bottom all along, 2 above it till 03:00, 2 above that all along: at 03:00-04:00 the free 4 cards are not together —
+    // drawn above the rest, not on any of them; not over: the machine has those 4 cards then
     const f = stackBand([r("p", "02:00", "04:00", { gpu: 2 }), r("q", "02:00", "03:00", { gpu: 2 }), r("s", "02:00", "04:00", { gpu: 2 }), r("u", "03:00", "04:00", { gpu: 4 })], 8, gpu);
-    expect(f.get("u")).toEqual({ y0: 4, y1: 8, over: true });
+    expect(f.get("u")).toEqual({ y0: 6, y1: 10, over: false });
+    // reservations may overlap: two whole machines at once are both drawn, the later above, and over (16 of 8 cards)
+    const w = stackBand([r("w1", "02:00", "04:00", {}), r("w2", "03:00", "05:00", {})], 8, gpu);
+    expect(w.get("w1")).toEqual({ y0: 0, y1: 8, over: false });
+    expect(w.get("w2")).toEqual({ y0: 8, y1: 16, over: true });
+    // one after the other: each fills the machine in its time
+    const n = stackBand([r("n1", "02:00", "03:00", {}), r("n2", "03:00", "04:00", {})], 8, gpu);
+    expect(n.get("n2")).toEqual({ y0: 0, y1: 8, over: false });
   });
 
   it("presets: the whole machine, then halves down to one card; a CPU machine by cores", () => {

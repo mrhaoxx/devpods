@@ -80,6 +80,9 @@ submit options:
   --priority p      higher runs first (at most your cap: job submit --dry-run says)
   --preemptible     may be stopped (and queued again) for higher jobs or a
                     reservation; starts sooner
+  --keep            its ranks outlive their command: each stays up to ssh
+                    into, holding its machine, until the job is cancelled or
+                    out of time (the commands' exit codes are in the output)
   --no-requeue      stopped for another (preempted, a reservation, its
                     machine closed), it ends instead of waiting again
                     (--requeue, the default, waits again)
@@ -114,7 +117,7 @@ func jobCommands() []*command {
 		short: "the queue: submit jobs, see the queue, cancel, read a job's output",
 		long:  jobLong,
 		vals:  []string{"title", "from-devpod", "from-config", "var", "N", "nodes", "n", "ntasks", "ntasks-per-node", "gpus", "gpus-per-task", "cpus", "t", "time", "priority", "cap-add", "env", "workdir", "script", "rank", "attempt", "export", "p", "partition", "file", "role-command", "job", "timeout", "port"},
-		bools: []string{"preemptible", "allow-cross-cluster", "host-network", "privileged", "dry-run", "mine", "ended", "f", "follow", "d", "detach", "requeue", "no-requeue", "no-workdir-warning", "no-cluster-env", "pty", "running", "i", "stdin", "addrs"}, run: runJob}}
+		bools: []string{"preemptible", "keep", "allow-cross-cluster", "host-network", "privileged", "dry-run", "mine", "ended", "f", "follow", "d", "detach", "requeue", "no-requeue", "no-workdir-warning", "no-cluster-env", "pty", "running", "i", "stdin", "addrs"}, run: runJob}}
 }
 
 type jobView struct {
@@ -144,6 +147,7 @@ type jobView struct {
 	TimeLimitSeconds int64             `json:"timeLimitSeconds"`
 	Priority         int               `json:"priority"`
 	Preemptible      bool              `json:"preemptible"`
+	Keep             bool              `json:"keep"`
 	Mine             bool              `json:"mine"`
 	Submitted        time.Time         `json:"submitted"`
 	ExpectedStart    *time.Time        `json:"expectedStart"`
@@ -282,6 +286,7 @@ type submitOpts struct {
 	cpus                                           *float64
 	limit                                          time.Duration
 	preemptible, hostNetwork, privileged, dryRun   bool
+	keep                                           bool // its ranks outlive their command
 	noWorkdirWarning                               bool
 	noClusterEnv                                   bool // decline the cluster's environment
 	pty                                            bool // srun --pty: rank 0 on a terminal, attached
@@ -432,6 +437,7 @@ func submitOptsOf(a *parsed) (submitOpts, error) {
 		return o, errors.New("--export takes ALL or NONE")
 	}
 	o.preemptible, o.hostNetwork, o.privileged, o.dryRun = a.has["preemptible"], a.has["host-network"], a.has["privileged"], a.has["dry-run"]
+	o.keep = a.has["keep"]
 	o.partition, o.allowCross = a.val["partition"], a.has["allow-cross-cluster"]
 	if v := a.val["p"]; v != "" {
 		o.partition = v
@@ -533,6 +539,9 @@ func submitBody(e *Env, o submitOpts) (string, map[string]any, error) {
 	}
 	if o.preemptible {
 		body["preemptible"] = true
+	}
+	if o.keep {
+		body["keep"] = true
 	}
 	if o.noClusterEnv {
 		body["clusterEnv"] = "none"
@@ -1205,6 +1214,9 @@ func jobShow(e *Env, a *parsed, c *command) int {
 		fmtDur(time.Duration(j.TimeLimitSeconds)*time.Second), jobState(j, e.Now()))
 	if j.Partition != "" {
 		fmt.Fprintf(e.Out, "partition: %s%s\n", j.Partition, map[bool]string{true: " (across clusters)"}[j.CrossCluster])
+	}
+	if j.Keep {
+		fmt.Fprintf(e.Out, "keep:      its ranks outlive their command (cancel the job to end them)\n")
 	}
 	if j.Command != "" {
 		fmt.Fprintf(e.Out, "command:   %s\n", j.Command)

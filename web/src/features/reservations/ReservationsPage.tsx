@@ -576,7 +576,9 @@ function Row({
   const pct = (t: number) => `${Math.min(100, Math.max(0, ((t - from) / (to - from)) * 100))}%`;
   const cap = capOf(node);
   // each machine is a GPU band (when it has cards) and a CPU band: a
-  // reservation is in each at its share of it, stacked from the bottom
+  // reservation is in each at its share of it, stacked from the bottom;
+  // reservations may overlap past what the machine has: the band grows to
+  // hold them all (top: its units, past cap), a line where the machine ends
   const bands = useMemo(() => {
     const out: { key: "gpu" | "cpu"; label: string; h: number; cap: number; pick: (b: Reservation) => number }[] = [];
     if (cap.gpu > 0) out.push({ key: "gpu", label: "GPU", h: Math.min(64, Math.max(24, 6 * cap.gpu)), cap: cap.gpu, pick: (b) => amountOf(b, cap).gpu });
@@ -590,7 +592,11 @@ function Row({
       // a queue job of cores and no cards on a machine of cards: its CPU band shows it
       (cap.gpu > 0 && blocks.some((b) => !!b.job && !((b.gpu ?? 0) > 0)));
     const shown = split ? out : out.slice(0, 1).map((band) => ({ ...band, h: Math.max(band.h, 36) }));
-    return shown.map((band) => ({ ...band, stack: band.cap > 0 ? stackBand(blocks, band.cap, band.pick) : null }));
+    return shown.map((band) => {
+      const stack = band.cap > 0 ? stackBand(blocks, band.cap, band.pick) : null;
+      const top = stack ? Math.max(band.cap, ...[...stack.values()].map((v) => v.y1)) : band.cap;
+      return { ...band, stack, top, h: band.cap > 0 ? (band.h * top) / band.cap : band.h };
+    });
   }, [blocks, cap.gpu, cap.cpu, partial, from]); // eslint-disable-line react-hooks/exhaustive-deps
   // the band a reservation is said (and picked) in: the first it shows in
   const primary = (b: Reservation) => bands.find((band) => band.cap <= 0 || band.pick(b) > 0)?.key ?? "cpu";
@@ -634,18 +640,22 @@ function Row({
           const top = 4 + bands.slice(0, bi).reduce((h, x) => h + x.h + 2, 0);
           return (
             <div key={band.key} data-band={band.key} className="pointer-events-none absolute inset-x-0 border-y border-line/40" style={{ top, height: band.h }}>
+              {band.top > band.cap && (
+                <div data-cap title="机器容量" className="absolute inset-x-0 border-t border-dashed border-fail" style={{ bottom: (band.cap / band.top) * band.h }} />
+              )}
               {blocks.map((b) => {
                 const units = band.pick(b);
                 const at = band.stack?.get(b.id);
                 // a machine whose capacity is not known: every one fills the band
-                const [y0, y1, over] = band.cap > 0 && at ? [at.y0 / band.cap, at.y1 / band.cap, at.over] : [0, 1, false];
+                const [y0, y1, over] = band.cap > 0 && at ? [at.y0 / band.top, at.y1 / band.top, at.over] : [0, 1, false];
                 if (band.cap > 0 && !(units > 0)) return null;
                 const h = Math.max(2, (y1 - y0) * band.h);
                 const bad = over || b.overbooked;
                 // a queue job's rank: light, striped, dashed (lighter still when it may be stopped)
                 const cls = b.job
                   ? `border-dashed bg-surface ${b.job.preemptible ? "border-line text-faint" : "border-line-strong text-muted"} ${hot === b.id ? "ring-2 ring-accent" : ""}`
-                  : `${b.mine ? "border-accent bg-accent-soft text-accent" : "border-line-strong bg-sunk text-muted"} ${bad ? "border-fail" : ""} ${hot === b.id ? "ring-2 ring-accent" : ""}`;
+                  : // over the machine: its border alone (another border class beside it would win)
+                    `${b.mine ? "bg-accent-soft text-accent" : "bg-sunk text-muted"} ${bad ? "border-fail" : b.mine ? "border-accent" : "border-line-strong"} ${hot === b.id ? "ring-2 ring-accent" : ""}`;
                 const style = {
                   left: pct(Date.parse(b.start)),
                   width: `calc(${pct(Date.parse(b.end))} - ${pct(Date.parse(b.start))})`,

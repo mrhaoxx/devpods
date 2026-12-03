@@ -317,6 +317,9 @@ func waitForChildren(children []*child, shuttingDown *atomic.Bool, exitOnUserCmd
 			}
 			drainReapsBlocking(children)
 			return code
+		case hit.name == "user" && jobMode:
+			// a job that keeps its ranks: this one stays to be looked round in
+			fmt.Fprintf(os.Stderr, "supervisor: user command exited with %d; the job keeps this rank (ssh in to look round; it ends with the job)\n", code)
 		default:
 			// User cmd died but follow-user-cmd is off: keep waiting
 			// for sshd so debugging stays possible.

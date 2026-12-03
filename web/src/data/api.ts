@@ -818,6 +818,7 @@ export type Job = {
   timeLimitSeconds: number;
   priority: number;
   preemptible?: boolean;
+  keep?: boolean; // its ranks outlive their command (until the job is cancelled or out of time)
   requeue?: boolean; // stopped for another, it waits again (false: it ends)
   /** held back by its owner or an admin: out of the queue's order while it waits */
   held?: boolean;

@@ -27,7 +27,9 @@ const (
 
 // DevPodJob makes a DevPod one rank of a queue job: its command runs
 // once, the DevPod records how it ended (Succeeded or Failed, and the
-// exit code), and it is never started again.
+// exit code), and it is never started again — unless its job keeps its
+// ranks (Keep): then its command's end leaves it running, to look round
+// in, until the job ends.
 type DevPodJob struct {
 	// Name: the job (the console's Job object).
 	//
@@ -37,6 +39,10 @@ type DevPodJob struct {
 	//
 	// +kubebuilder:validation:Minimum=0
 	Rank int32 `json:"rank"`
+	// Keep: its command's end does not end it (its job's Keep).
+	//
+	// +optional
+	Keep bool `json:"keep,omitempty"`
 }
 
 // HomeNone: spec.home's "none".

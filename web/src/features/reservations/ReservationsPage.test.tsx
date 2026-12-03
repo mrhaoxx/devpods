@@ -550,11 +550,41 @@ describe("ReservationsPage", () => {
       const b = el.querySelector('[data-res="w"]') as HTMLElement;
       expect(parseFloat(b.style.height)).toBeCloseTo(parseFloat(el.style.height), 1);
       expect(b.className).toMatch(/border-fail/);
+      expect(b.className).not.toMatch(/border-line-strong/); // another's border would win over it
     }
     const c101 = screen.getByRole("group", { name: "c101 的预约" });
     expect(c101.querySelector('[data-band="gpu"]')).toBeNull();
     expect(within(c101).getByRole("button", { name: /carol/ })).toBeTruthy();
     expect(within(c101.parentElement as HTMLElement).queryByText(/^GPU/)).toBeNull();
+  });
+
+  it("reservations that overlap are both drawn, the later above the other: the band grows, a line where the machine ends", async () => {
+    at();
+    stubFetch({
+      "/api/reservations/rules": rules,
+      "/api/nodes": { items: [node("g206")] },
+      "/api/reservations": {
+        items: [
+          block({ id: "w1", user: "bob", mine: false, start: "2026-11-12T02:00:00Z", end: "2026-11-12T04:00:00Z" }),
+          block({ id: "w2", user: "carol", mine: false, start: "2026-11-12T03:00:00Z", end: "2026-11-12T05:00:00Z" }),
+        ],
+      },
+    });
+    renderWithProviders(<ReservationsPage />, { me: me() });
+    const g206 = await screen.findByRole("group", { name: "g206 的预约" });
+    await within(g206).findByRole("button", { name: /carol/ });
+    const band = g206.querySelector('[data-band="gpu"]') as HTMLElement;
+    const w1 = band.querySelector('[data-res="w1"]') as HTMLElement;
+    const w2 = band.querySelector('[data-res="w2"]') as HTMLElement;
+    const px = (el: HTMLElement, k: "bottom" | "height") => parseFloat(el.style[k]);
+    expect(px(w1, "bottom")).toBe(0);
+    expect(px(w2, "bottom")).toBeGreaterThanOrEqual(px(w1, "bottom") + px(w1, "height")); // not on top of it
+    expect(px(w1, "height") + px(w2, "height")).toBeCloseTo(px(band, "height"), 1); // the band holds both
+    expect(w2.className).toMatch(/border-fail/); // past what the machine has — only that border: another's would hide it
+    expect(w2.className).not.toMatch(/border-line-strong/);
+    const line = band.querySelector("[data-cap]") as HTMLElement;
+    expect(line).toBeTruthy();
+    expect(px(line, "bottom")).toBeCloseTo(px(band, "height") / 2, 1); // where the machine's 8 cards end
   });
 
   it("a machine whose capacity is not known draws without NaN", async () => {

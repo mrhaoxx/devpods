@@ -105,6 +105,7 @@ export function JobPage() {
       ["用户", j.owner],
       ["来源", j.source ? (j.source.devpod ? `DevPod ${j.source.devpod}` : `配置 ${j.source.config ?? ""}`) : ""],
       ["被停时", j.requeue === false ? "直接结束" : "重新排队"],
+      ["命令结束后", j.keep ? "保留 DevPod（取消任务或到时限才结束）" : ""],
       ["提交于", fmtTime(j.submitted)],
     ] as [string, string][]
   ).filter(([, v]) => v !== "");

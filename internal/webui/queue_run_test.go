@@ -507,3 +507,21 @@ func TestQueueInvalidImageNameFailsAtOnce(t *testing.T) {
 		t.Fatalf("%+v", j.Status)
 	}
 }
+
+// A job asked to keep its ranks says so, and so does each rank: its
+// command's end leaves its DevPod running (until the job ends).
+func TestJobKeepsItsRanks(t *testing.T) {
+	p, _ := queueRig(t, "qk", "qk-alice")
+	id := submit(t, p, "qk-alice", 1, 1, map[string]any{"keep": true})
+	if j := jobNow(t, id); !j.Spec.Keep {
+		t.Fatalf("job spec keep %v", j.Spec.Keep)
+	}
+	roundUntil(t, p, id, devpodv1alpha1.JobStarting)
+	if d := ranksBecome(t, id, 1)[0]; d.Spec.Job == nil || !d.Spec.Job.Keep {
+		t.Fatalf("rank %s job %+v — want it kept", d.Name, d.Spec.Job)
+	}
+	plain := submit(t, p, "qk-alice", 1, 1, nil)
+	if j := jobNow(t, plain); j.Spec.Keep {
+		t.Fatal("a job not asked to keep its ranks keeps them")
+	}
+}

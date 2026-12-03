@@ -301,6 +301,13 @@ spec:
                 enum:
                 - none
                 type: string
+              keep:
+                description: |-
+                  Keep: its ranks outlive their command — each command's end leaves its
+                  DevPod running (sshd up, to look round in), holding its machine,
+                  until the job is cancelled or its time limit ends it. Its commands'
+                  exit codes are not the job's then (each is in its rank's output).
+                type: boolean
               nodes:
                 description: |-
                   Nodes: how many machines — TasksPerNode ranks on each (one when

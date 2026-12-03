@@ -65,6 +65,7 @@ type JobRequest struct {
 	TimeLimitSeconds  int64                    `json:"timeLimitSeconds"`
 	Priority          int32                    `json:"priority"`
 	Preemptible       bool                     `json:"preemptible"`
+	Keep              bool                     `json:"keep"` // its ranks outlive their command
 	Requeue           *bool                    `json:"requeue"`
 	Privileges        *JobPrivileges           `json:"privileges"`
 	Env               map[string]string        `json:"env"`
@@ -120,6 +121,7 @@ type jobView struct {
 	TimeLimitSeconds int64                   `json:"timeLimitSeconds"`
 	Priority         int32                   `json:"priority"`
 	Preemptible      bool                    `json:"preemptible,omitempty"`
+	Keep             bool                    `json:"keep,omitempty"`
 	Requeue          bool                    `json:"requeue"`
 	Held             bool                    `json:"held,omitempty"`
 	// Warnings: what the submitter should know of what they submitted (a
@@ -171,7 +173,7 @@ func viewOfJob(j *devpodv1alpha1.Job, me string, admin bool, sees func(cluster, 
 	v := jobView{
 		ID: j.Name, Title: j.Spec.Title, Owner: j.Spec.Owner, Phase: j.Status.Phase, Reason: j.Status.Reason, Detail: j.Status.Detail,
 		Position: j.Status.Position, Nodes: j.Spec.Nodes, Tasks: j.Spec.Ranks(), TasksPerNode: j.Spec.TasksPerNode, GPUModel: j.Spec.GPUModel, GPUs: j.Spec.GPUsPerNode, CPUs: float64(j.Spec.CPUsPerNode.MilliValue()) / 1000,
-		TimeLimitSeconds: int64(j.Spec.TimeLimit.Duration / time.Second), Priority: j.Spec.Priority, Preemptible: j.Spec.Preemptible,
+		TimeLimitSeconds: int64(j.Spec.TimeLimit.Duration / time.Second), Priority: j.Spec.Priority, Preemptible: j.Spec.Preemptible, Keep: j.Spec.Keep,
 		Requeue: j.Spec.Requeues(), Held: j.Spec.Held, Mine: j.Spec.Owner == me, Submitted: j.CreationTimestamp.Time.UTC(), ExpectedStart: timeOf(j.Status.ExpectedStart),
 		AttemptAt: timeOf(j.Status.AttemptAt), StartedAt: timeOf(j.Status.StartedAt), FinishedAt: timeOf(j.Status.FinishedAt), Attempts: j.Status.Attempts,
 		Preemptions: j.Status.Preemptions, Ranks: j.Status.Ranks, Partition: j.Spec.Partition, CrossCluster: j.Spec.AllowCrossCluster,
@@ -728,7 +730,7 @@ func (s *Server) buildJob(ctx context.Context, sess Session, req JobRequest) (*d
 			Owner: owner, Title: title, Source: req.From, Template: tmpl, Shell: shell, Home: home, ClusterEnv: clusterEnv, Attach: req.Attach,
 			Command: command, Args: req.Args, Workdir: req.Workdir, Env: env, Nodes: nodes, Tasks: tasks, TasksPerNode: per, GPUsPerNode: req.GPUs, GPUModel: model,
 			CPUsPerNode: *resource.NewMilliQuantity(cpuMilli, resource.DecimalSI), TimeLimit: metav1.Duration{Duration: limit},
-			Priority: req.Priority, Preemptible: req.Preemptible, Requeue: req.Requeue,
+			Priority: req.Priority, Preemptible: req.Preemptible, Keep: req.Keep, Requeue: req.Requeue,
 		},
 	}
 	if req.Partition != "" {

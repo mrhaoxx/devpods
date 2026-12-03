@@ -334,7 +334,7 @@ func rankDevPodAt(job *devpodv1alpha1.Job, rank int32, node, ns, master string, 
 			// said by the job: what its ranks have of the cluster is put in
 			// here, and never again by a placing of the DevPod
 			ClusterEnv: devpodv1alpha1.ClusterEnvNone,
-			Job:        &devpodv1alpha1.DevPodJob{Name: job.Name, Rank: rank},
+			Job:        &devpodv1alpha1.DevPodJob{Name: job.Name, Rank: rank, Keep: job.Spec.Keep},
 			Pod:        pod,
 		},
 	}
