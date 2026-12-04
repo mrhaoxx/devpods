@@ -7,8 +7,10 @@ package webui
 import (
 	"context"
 	"io/fs"
+	"log/slog"
 	"net/http"
 	"strings"
+	"time"
 
 	"github.com/mrhaoxx/devpod/internal/gwlink"
 	"github.com/mrhaoxx/devpod/web"
@@ -42,6 +44,11 @@ func (s *Server) Routes() http.Handler {
 	})
 }
 
+// slowRequest: a request whose answer takes longer than this to begin is
+// logged (slow_request) — one that began in time and goes on, a stream or
+// a socket, is not.
+var slowRequest = time.Second
+
 // tracked: next, each request carrying what it turns out to be (reqInfo:
 // whose it is, the token whose rules bind it) for the judges of the access
 // rules — and, record, kept in its token's record when it came with one.
@@ -50,7 +57,19 @@ func (s *Server) tracked(next http.Handler, record bool) http.Handler {
 		info := &reqInfo{}
 		rec := &recorder{ResponseWriter: w, info: info}
 		r = r.WithContext(context.WithValue(r.Context(), reqInfoKey{}, info))
+		start := time.Now()
 		next.ServeHTTP(rec, r)
+		began := rec.began
+		if began.IsZero() { // it answered nothing: all its time
+			began = time.Now()
+		}
+		if d := began.Sub(start); d > slowRequest {
+			info.mu.Lock()
+			user := info.user
+			info.mu.Unlock()
+			slog.Warn("slow_request", "route", r.Pattern, "path", r.URL.Path, "status", rec.status, "ms", d.Milliseconds(),
+				"user", user, "gone", r.Context().Err() != nil)
+		}
 		if record {
 			s.recordTokenRequest(r, rec, info)
 		}

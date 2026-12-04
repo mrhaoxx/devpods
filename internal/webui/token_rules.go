@@ -13,6 +13,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"time"
 
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -219,9 +220,18 @@ type recorder struct {
 	http.ResponseWriter
 	status int
 	info   *reqInfo
+	began  time.Time // when its answer began (zero: not yet)
+}
+
+// begin notes when the answer began.
+func (r *recorder) begin() {
+	if r.began.IsZero() {
+		r.began = time.Now()
+	}
 }
 
 func (r *recorder) WriteHeader(code int) {
+	r.begin()
 	if r.status == 0 {
 		r.status = code
 	}
@@ -229,6 +239,7 @@ func (r *recorder) WriteHeader(code int) {
 }
 
 func (r *recorder) Write(b []byte) (int, error) {
+	r.begin()
 	if r.status == 0 {
 		r.status = http.StatusOK
 	}
@@ -236,6 +247,7 @@ func (r *recorder) Write(b []byte) (int, error) {
 }
 
 func (r *recorder) Flush() {
+	r.begin()
 	if f, ok := r.ResponseWriter.(http.Flusher); ok {
 		f.Flush()
 	}
@@ -246,6 +258,7 @@ func (r *recorder) Hijack() (net.Conn, *bufio.ReadWriter, error) {
 	if !ok {
 		return nil, nil, http.ErrNotSupported
 	}
+	r.begin()
 	if r.status == 0 {
 		r.status = http.StatusSwitchingProtocols
 	}

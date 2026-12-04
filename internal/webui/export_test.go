@@ -333,3 +333,14 @@ func AskOfPodForTest(spec *corev1.PodSpec) (gpus, milliCPU int64) {
 	a := askOfPod(spec)
 	return a.GPU, a.CPU
 }
+
+// TrackedForTest: next as Routes wraps it (without the token record).
+func (s *Server) TrackedForTest(next http.Handler) http.Handler { return s.tracked(next, false) }
+
+// SetSlowRequestForTest sets how long a request may take to begin its
+// answer before it is logged; the func returned puts it back.
+func SetSlowRequestForTest(d time.Duration) func() {
+	prev := slowRequest
+	slowRequest = d
+	return func() { slowRequest = prev }
+}
