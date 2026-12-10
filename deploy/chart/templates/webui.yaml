@@ -89,6 +89,9 @@ spec:
         {{- if .Values.webui.sshLoginSuffix }}
         - --ssh-login-suffix={{ .Values.webui.sshLoginSuffix }}
         {{- end }}
+        {{- with .Values.webui.exposeNodeLabels }}
+        - {{ printf "--expose-node-labels=%s" (join "," .) | quote }}
+        {{- end }}
         {{- range $name, $value := (.Values.webui.clusterEnv | default dict) }}
         - {{ printf "--cluster-env=%s=%s" $name (toString $value) | quote }}
         {{- end }}

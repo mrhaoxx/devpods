@@ -26,10 +26,20 @@ import (
 )
 
 // keepNodeLabel limits the labels streamed every second to the few the
-// UI shows (feature-discovery nodes carry hundreds).
-func keepNodeLabel(k string) bool {
-	return strings.HasPrefix(k, "node-role.kubernetes.io/") || strings.HasPrefix(k, "devpod.io/") ||
-		strings.HasPrefix(k, "nvidia.com/gpu.") || k == "kubernetes.io/arch" || k == "topology.kubernetes.io/zone"
+// UI shows (feature-discovery nodes carry hundreds), and those expose
+// names besides (--expose-node-labels): a key, or a prefix ending in *
+// (* alone: every label).
+func keepNodeLabel(k string, expose []string) bool {
+	if strings.HasPrefix(k, "node-role.kubernetes.io/") || strings.HasPrefix(k, "devpod.io/") ||
+		strings.HasPrefix(k, "nvidia.com/gpu.") || k == "kubernetes.io/arch" || k == "topology.kubernetes.io/zone" {
+		return true
+	}
+	for _, e := range expose {
+		if prefix, ok := strings.CutSuffix(e, "*"); (ok && strings.HasPrefix(k, prefix)) || e == k {
+			return true
+		}
+	}
+	return false
 }
 
 // LiveInputs assembles live.Inputs from the informer caches. Refresh
@@ -204,7 +214,7 @@ func (li *LiveInputs) finish(ctx context.Context, in *live.Inputs, owners map[ow
 				CPUAllocatable: cores(n.Status.Allocatable), MemAllocatable: bytesOf(n.Status.Allocatable), GPUAllocatable: gpus(n.Status.Allocatable),
 				OtherCPU: ni.other.CPU, OtherMem: ni.other.Mem, OtherGPU: ni.other.GPU}
 			for k, v := range n.Labels {
-				if keepNodeLabel(k) {
+				if keepNodeLabel(k, s.ExposeNodeLabels) {
 					ref.Labels[k] = v
 				}
 			}

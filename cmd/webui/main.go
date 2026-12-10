@@ -69,6 +69,7 @@ func main() {
 		passwordMinLength int
 		externalURL       string
 		sshLoginSuffix    string
+		exposeNodeLabels  string
 	)
 	flag.StringVar(&listen, "listen", ":8080", "HTTP listen address")
 	flag.StringVar(&dpDir, "dp-dir", "/usr/share/devpod/dp", "where the dp program is, one <os>-<arch>/dp each, served at /dp/download/<os>/<arch> (empty: none)")
@@ -94,6 +95,8 @@ func main() {
 	})
 	flag.StringVar(&sshLoginSuffix, "ssh-login-suffix", "",
 		"appended to the SSH login as <owner>+<pod>+<suffix> (e.g. a proxy/routing token)")
+	flag.StringVar(&exposeNodeLabels, "expose-node-labels", "",
+		"comma-separated node labels shown in the node views besides the built-in ones: a key, or a prefix ending in * (* alone: every label)")
 	flag.BoolVar(&passwordAuth, "password-auth", false,
 		"enable built-in username+password login (independent of OAuth)")
 	flag.IntVar(&passwordMinLength, "password-min-length", 8, "minimum password length for create/reset/change")
@@ -245,6 +248,7 @@ func main() {
 		ClusterEnv:        clusterEnvVars,
 		SSHPort:           sshPort,
 		SSHLoginSuffix:    sshLoginSuffix,
+		ExposeNodeLabels:  splitNonEmpty(exposeNodeLabels),
 
 		PasswordAuth:      passwordAuth,
 		PasswordMinLength: passwordMinLength,

@@ -37,6 +37,11 @@ lacks defaults "terminationGracePeriodSeconds: 300"
 lacks defaults "webshell"
 lacks defaults "--http-"
 
+# node labels shown besides the built-in ones: only when some are named
+lacks defaults "--expose-node-labels"
+render nodelabels "${WEBUI[@]}" --set 'webui.exposeNodeLabels={team,example.com/*}'
+docHas nodelabels Deployment devpod-webui '- "--expose-node-labels=team,example.com/*"'
+
 # snapshots: the controller gets the node socket path (default) and, when
 # set, a separate Job image for Docker nodes; values from before the
 # snapshot block still render.

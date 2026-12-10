@@ -8,6 +8,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"maps"
 	"net/http"
 	"strings"
 	"testing"
@@ -278,6 +279,70 @@ func TestNodesAPI_Rollup(t *testing.T) {
 	}
 	if rec := doJSON(t, s.HandleAdminNodeForTest(), "GET", "/api/admin/nodes/nope", map[string]string{"name": "nope"}, admin, ""); rec.Code != http.StatusNotFound {
 		t.Fatalf("unknown node: %d", rec.Code)
+	}
+}
+
+// TestNodesAPI_ExposeNodeLabels: GET /api/nodes shows a node's built-in
+// labels, and those --expose-node-labels names besides — to an ordinary
+// user too.
+func TestNodesAPI_ExposeNodeLabels(t *testing.T) {
+	setupSuite(t)
+	s, sm := newServer(t)
+	ctx := context.Background()
+	node := &corev1.Node{ObjectMeta: metav1.ObjectMeta{Name: "g207-labels", Labels: map[string]string{
+		"nvidia.com/gpu.product": "A100", "team": "nlp", "example.com/rack": "r1", "owner-note": "x"}}}
+	if err := k8sClient.Create(ctx, node); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = k8sClient.Delete(context.Background(), node) })
+	node.Status = corev1.NodeStatus{
+		Allocatable: corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("8"), corev1.ResourceMemory: resource.MustParse("32Gi")},
+		Conditions:  []corev1.NodeCondition{{Type: corev1.NodeReady, Status: corev1.ConditionTrue}},
+	}
+	if err := k8sClient.Status().Update(ctx, node); err != nil {
+		t.Fatal(err)
+	}
+	st := live.NewState(nil)
+	li := &webui.LiveInputs{S: s}
+	s.Live = &webui.LiveDeps{Hub: live.NewHub(), Snapshot: func(ctx context.Context) (live.Snapshot, bool) {
+		return st.Snapshot(li.Build(ctx)), true
+	}}
+	alice := forge(sm, "gl-alice", false)
+	// labelsOf polls /api/nodes until the node's labels are want (the
+	// snapshot reads the informer cache) and returns the last seen
+	labelsOf := func(want map[string]string) map[string]string {
+		var got map[string]string
+		deadline := time.Now().Add(20 * time.Second)
+		for time.Now().Before(deadline) {
+			rec := doJSON(t, s.HandleNodesForTest(), "GET", "/api/nodes", nil, alice, "")
+			var body struct {
+				Items []struct {
+					Name   string            `json:"name"`
+					Labels map[string]string `json:"labels"`
+				} `json:"items"`
+			}
+			_ = json.Unmarshal(rec.Body.Bytes(), &body)
+			for _, it := range body.Items {
+				if it.Name == "g207-labels" {
+					got = it.Labels
+				}
+			}
+			if maps.Equal(got, want) {
+				break
+			}
+			time.Sleep(100 * time.Millisecond)
+		}
+		return got
+	}
+
+	builtin := map[string]string{"nvidia.com/gpu.product": "A100"}
+	if got := labelsOf(builtin); !maps.Equal(got, builtin) {
+		t.Fatalf("without the option: labels %v, want %v", got, builtin)
+	}
+	s.ExposeNodeLabels = []string{"team", "example.com/*"}
+	exposed := map[string]string{"nvidia.com/gpu.product": "A100", "team": "nlp", "example.com/rack": "r1"}
+	if got := labelsOf(exposed); !maps.Equal(got, exposed) {
+		t.Fatalf("with team, example.com/*: labels %v, want %v", got, exposed)
 	}
 }
 

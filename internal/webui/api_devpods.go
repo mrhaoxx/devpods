@@ -180,6 +180,10 @@ type Server struct {
 	// "<owner>+<pod>+<suffix>" (e.g. a proxy/routing token). Empty =
 	// the plain "<owner>+<pod>" form.
 	SSHLoginSuffix string
+	// ExposeNodeLabels: node labels shown in the node views (GET
+	// /api/nodes, the live node data) besides the built-in ones — a key,
+	// or a prefix ending in * (* alone: every label).
+	ExposeNodeLabels []string
 
 	// PasswordAuth enables the built-in username+password login path.
 	PasswordAuth bool

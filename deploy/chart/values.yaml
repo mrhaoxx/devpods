@@ -255,6 +255,11 @@ webui:
   # Appended to the SSH login as <owner>+<pod>+<suffix> (e.g. a proxy /
   # routing token). Empty → the plain <owner>+<pod> form.
   sshLoginSuffix: ""
+  # Node labels shown in /api/nodes and the nodes page besides the built-in
+  # ones (node-role.kubernetes.io/*, devpod.io/*, nvidia.com/gpu.*,
+  # kubernetes.io/arch, topology.kubernetes.io/zone): a key, or a prefix
+  # ending in * (* alone: every label). Every user who sees the node sees them.
+  exposeNodeLabels: []
   # Web terminal: the webui connects to the SSH gateway as the logged-in
   # user with its own key, so the shell is recorded like any session.
   # Two steps: enable it, read the key's public half from the webui log

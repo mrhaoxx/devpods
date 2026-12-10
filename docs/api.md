@@ -226,6 +226,13 @@ DevPods may go there (`selectable`). Pin with `"node"` on create or
 `PATCH /api/devpods/{name} {"node": "<name>"}` (`""` unpins). A node someone
 else holds answers `409 NODE_RESERVED` with `detail {node, user, until}`.
 
+The `labels` shown are the built-in ones (`node-role.kubernetes.io/*`,
+`devpod.io/*`, `nvidia.com/gpu.*`, `kubernetes.io/arch`,
+`topology.kubernetes.io/zone`) and those the console's
+`webui.exposeNodeLabels` names (`--expose-node-labels`): a key, or a prefix
+ending in `*` (`*` alone: every label). Every user who can see the node sees
+them.
+
 ```sh
 # what would a reservation do? (nothing is created)
 curl -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' \
