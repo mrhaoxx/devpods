@@ -20,7 +20,7 @@ import { EmptyState } from "../../design/EmptyState";
 import { StatusDot } from "../../design/StatusDot";
 import { AuditPolicyEditor } from "../audit/AuditPolicyEditor";
 
-const sourceLabel = { oidc: "GitLab", password: "密码", ldap: "LDAP" } as const;
+const sourceLabel = { lark: "飞书", oidc: "GitLab", password: "密码", ldap: "LDAP" } as const;
 
 /** Quota: the user's own, for every cluster — or, in a console of several
  *  clusters, their quota in one of them (which goes before their own). */

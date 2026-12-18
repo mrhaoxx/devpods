@@ -18,14 +18,14 @@ export class ApiFailure extends Error {
   }
 }
 
-export type ReqOptions = { raw?: { body: BodyInit; contentType: string } };
+export type ReqOptions = { headers?: Record<string, string>; raw?: { body: BodyInit; contentType: string } };
 
 /** req calls the API; non-2xx answers throw ApiFailure (a body that is
  *  not JSON — a proxy error page — becomes code HTTP_<status>). */
 export async function req<T>(method: string, path: string, body?: unknown, opts: ReqOptions = {}): Promise<T> {
   const resp = await fetch(path, {
     method,
-    headers: opts.raw ? { "Content-Type": opts.raw.contentType } : body !== undefined ? { "Content-Type": "application/json" } : undefined,
+    headers: opts.raw ? { "Content-Type": opts.raw.contentType } : body !== undefined ? { "Content-Type": "application/json", ...opts.headers } : opts.headers,
     body: opts.raw ? opts.raw.body : body !== undefined ? JSON.stringify(body) : undefined,
   });
   if (resp.status === 401 && !path.startsWith("/api/auth/")) {
@@ -48,6 +48,9 @@ export async function req<T>(method: string, path: string, body?: unknown, opts:
 
 export interface Me {
   user: string;
+  displayName?: string;
+  larkDisplayName?: string;
+  loginMethod?: "password" | "ldap" | "oauth" | "lark" | "";
   admin: boolean;
   /** management permissions the user may hold somewhere (grants): what pages to show; each action is judged itself */
   permissions?: { setReservable: boolean; viewAudit: boolean; disconnectSessions: boolean; manageReservations?: boolean };
@@ -56,7 +59,7 @@ export interface Me {
   usage: { devpods: number; running: number; compute: Record<string, string>; storage: string };
   /** the kinds of GPU here, the default first */
   gpuTypes?: { resource: string; label: string }[];
-  features: { pubkeySelfService: boolean; kore: boolean; passwordAuth: boolean; audit?: boolean; telemetry?: boolean; reservations?: boolean; clusters?: boolean; webshell?: boolean; httpProxy?: boolean; snapshots?: boolean; snapshotDefaultRegistry?: boolean; queue?: boolean };
+  features: { pubkeySelfService: boolean; kore: boolean; passwordAuth: boolean; larkAuth?: boolean; audit?: boolean; telemetry?: boolean; reservations?: boolean; clusters?: boolean; webshell?: boolean; httpProxy?: boolean; snapshots?: boolean; snapshotDefaultRegistry?: boolean; queue?: boolean };
   hasPassword: boolean;
   ssh: { host: string; port: number; loginSuffix?: string };
   /** the DevPod CLI's SSH login name (ssh <user>+<cli>@gateway), while it is on */
@@ -82,7 +85,26 @@ export function sshUser(me: Me | undefined, owner: string, name: string, cluster
   return `${login}${suffix ? `+${suffix}` : ""}`;
 }
 
-export type AuthConfig = { password: boolean; oauth: boolean };
+export type AuthConfig = { password: boolean; oauth: boolean; lark?: boolean };
+
+export type LarkPending = {
+  flow: string;
+  subject: string;
+  displayName?: string;
+  username: string;
+  method: "password" | "ldap" | "gitlab" | "";
+  proof: string;
+  password: boolean;
+  ldap: boolean;
+  gitlab: boolean;
+};
+export const larkPending = () => req<LarkPending>("GET", "/api/auth/lark/pending");
+export const verifyLarkAccount = (larkFlow: string, method: "password" | "ldap", username: string, password: string) =>
+  req<LarkPending>("POST", `/api/auth/lark/verify/${method}`, { username, password }, { headers: { "X-Lark-Flow": larkFlow } });
+export const bindLark = (larkFlow: string, proof: string) =>
+  req<void>("POST", "/api/auth/lark/bind", { proof }, { headers: { "X-Lark-Flow": larkFlow } });
+export const registerLark = (larkFlow: string, username: string) =>
+  req<void>("POST", "/api/auth/lark/register", { username }, { headers: { "X-Lark-Flow": larkFlow } });
 export type UserQuota = {
   maxDevPods?: number;
   compute?: Record<string, string>;

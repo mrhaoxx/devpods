@@ -119,34 +119,13 @@ func (o *OAuth) HandleCallback(w http.ResponseWriter, r *http.Request) {
 	http.SetCookie(w, o.flowCookie(stateCookie, "", -1))
 	http.SetCookie(w, o.flowCookie(pkceCookie, "", -1))
 
-	token, err := o.oauth2Cfg.Exchange(r.Context(), r.URL.Query().Get("code"), oauth2.VerifierOption(pkceC.Value))
+	idToken, err := o.exchange(r, pkceC.Value)
 	if err != nil {
-		slog.Error("oauth exchange failed", "err", err)
-		http.Error(w, "token exchange with GitLab failed", http.StatusBadGateway)
+		http.Error(w, "GitLab token verification failed", http.StatusBadGateway)
 		return
 	}
-	rawID, ok := token.Extra("id_token").(string)
-	if !ok {
-		http.Error(w, "GitLab response missing id_token", http.StatusBadGateway)
-		return
-	}
-	idToken, err := o.verifier.Verify(r.Context(), rawID)
+	mapped, err := o.gitLabUsername(idToken.IDToken)
 	if err != nil {
-		slog.Error("id_token verify failed", "err", err)
-		http.Error(w, "invalid id_token", http.StatusBadGateway)
-		return
-	}
-	var claims struct {
-		PreferredUsername string `json:"preferred_username"`
-	}
-	if err := idToken.Claims(&claims); err != nil {
-		http.Error(w, "malformed claims", http.StatusBadGateway)
-		return
-	}
-
-	mapped, err := MapUsername(o.prefix, claims.PreferredUsername)
-	if err != nil {
-		// Explicit refusal page naming the reason (spec §3).
 		http.Error(w, "login refused: "+err.Error(), http.StatusForbidden)
 		return
 	}
@@ -190,4 +169,37 @@ func (o *OAuth) ensureUser(ctx context.Context, name string) error {
 		return err
 	}
 	return nil
+}
+
+// Keep the access token in the callback only, for One Portal's profile lookup.
+type verifiedTokens struct {
+	*oidc.IDToken
+	accessToken string
+}
+
+// exchange does not provision an account or issue a browser session.
+func (o *OAuth) exchange(r *http.Request, pkce string) (*verifiedTokens, error) {
+	token, err := o.oauth2Cfg.Exchange(r.Context(), r.URL.Query().Get("code"), oauth2.VerifierOption(pkce))
+	if err != nil {
+		return nil, err
+	}
+	rawID, ok := token.Extra("id_token").(string)
+	if !ok {
+		return nil, fmt.Errorf("missing id_token")
+	}
+	id, err := o.verifier.Verify(r.Context(), rawID)
+	if err != nil {
+		return nil, err
+	}
+	return &verifiedTokens{IDToken: id, accessToken: token.AccessToken}, nil
+}
+
+func (o *OAuth) gitLabUsername(idToken *oidc.IDToken) (string, error) {
+	var claims struct {
+		PreferredUsername string `json:"preferred_username"`
+	}
+	if err := idToken.Claims(&claims); err != nil {
+		return "", fmt.Errorf("malformed claims")
+	}
+	return MapUsername(o.prefix, claims.PreferredUsername)
 }

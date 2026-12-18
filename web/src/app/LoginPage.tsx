@@ -4,7 +4,7 @@ import { Button } from "../design/Button";
 import { Field, Input, Notice } from "../design/Form";
 
 /** loginError: a failed sign-in said plainly. */
-function loginError(e: unknown): string {
+export function loginError(e: unknown): string {
   if (!(e instanceof ApiFailure)) return String(e);
   if (e.body.code === "UNAUTHORIZED") return "用户名或密码不对";
   if (e.body.code === "TOO_MANY_ATTEMPTS") {
@@ -25,7 +25,7 @@ export function LoginPage() {
   useEffect(() => {
     authConfig()
       .then(setCfg)
-      .catch(() => setCfg({ password: false, oauth: true }));
+      .catch(() => setErr("登录配置加载失败，请刷新页面重试"));
   }, []);
 
   const submit = async (e: FormEvent) => {
@@ -51,6 +51,12 @@ export function LoginPage() {
           <span className="mono text-lg font-semibold">devpod</span>
         </div>
         <div className="space-y-4 rounded-lg border border-line bg-surface p-5">
+          {cfg?.lark && (
+            <a href="/auth/lark/login" className="flex h-9 items-center justify-center rounded-md bg-accent text-sm font-medium text-white hover:bg-accent-hi">
+              使用飞书登录
+            </a>
+          )}
+          {!cfg && err && <Notice>{err}</Notice>}
           {cfg?.password && (
             <form onSubmit={submit} className="space-y-3">
               <Field label="用户名">
@@ -74,7 +80,7 @@ export function LoginPage() {
               使用 GitLab 登录
             </a>
           )}
-          {cfg && !cfg.password && !cfg.oauth && <Notice tone="warm">没有启用任何登录方式，请检查服务端配置。</Notice>}
+          {cfg && !cfg.lark && !cfg.password && !cfg.oauth && <Notice tone="warm">没有启用任何登录方式，请检查服务端配置。</Notice>}
         </div>
       </div>
     </main>

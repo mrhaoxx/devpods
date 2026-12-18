@@ -2,7 +2,7 @@
 //
 // SPDX-License-Identifier: Apache-2.0
 
-// Command devpod-webui serves the DevPod web UI: GitLab-OIDC login,
+// Command devpod-webui serves the DevPod web UI: OIDC login,
 // template-mediated DevPod self-service, quota enforcement, and the
 // embedded SPA.
 package main
@@ -49,6 +49,9 @@ func main() {
 		listen           string
 		dpDir            string
 		issuerURL        string
+		larkIssuer       string
+		larkClientID     string
+		larkSecretFile   string
 		clientID         string
 		clientSecretFile string
 		redirectURL      string
@@ -73,6 +76,9 @@ func main() {
 	)
 	flag.StringVar(&listen, "listen", ":8080", "HTTP listen address")
 	flag.StringVar(&dpDir, "dp-dir", "/usr/share/devpod/dp", "where the dp program is, one <os>-<arch>/dp each, served at /dp/download/<os>/<arch> (empty: none)")
+	flag.StringVar(&larkIssuer, "lark-issuer-url", "", "One Portal issuer (requires Lark for all browser logins)")
+	flag.StringVar(&larkClientID, "lark-client-id", "", "One Portal client ID")
+	flag.StringVar(&larkSecretFile, "lark-client-secret-file", "", "file containing the One Portal client secret")
 	flag.StringVar(&issuerURL, "gitlab-issuer-url", "", "GitLab OIDC issuer URL (enables OAuth when set)")
 	flag.StringVar(&clientID, "oauth-client-id", "", "OAuth application client id (required for OAuth)")
 	flag.StringVar(&clientSecretFile, "oauth-client-secret-file", "", "file containing the OAuth client secret (required for OAuth)")
@@ -129,8 +135,8 @@ func main() {
 	// OAuth is enabled when its issuer URL is set; password auth is an
 	// independent switch. At least one must be on.
 	oauthEnabled := issuerURL != ""
-	if !oauthEnabled && !passwordAuth && !ldapAuth {
-		fatal(fmt.Errorf("no login method enabled: set --password-auth, --ldap-auth and/or --gitlab-issuer-url"))
+	if !oauthEnabled && !passwordAuth && !ldapAuth && larkIssuer == "" {
+		fatal(fmt.Errorf("no login method enabled: set --password-auth, --ldap-auth, --gitlab-issuer-url or --lark-issuer-url"))
 	}
 	if sessionKeyFile == "" {
 		fatal(fmt.Errorf("--session-key-file is required"))
@@ -368,7 +374,25 @@ func main() {
 		}
 		srv.OAuth = oauth
 	}
-	slog.Info("auth methods", "password", passwordAuth, "ldap", ldapAuth, "oauth", oauthEnabled, "secureCookies", srv.SecureCookies)
+	if larkIssuer != "" {
+		if larkClientID == "" || larkSecretFile == "" || externalURL == "" {
+			fatal(fmt.Errorf("Lark requires --lark-client-id, --lark-client-secret-file and --external-url"))
+		}
+		secret, err := os.ReadFile(larkSecretFile)
+		if err != nil || strings.TrimSpace(string(secret)) == "" {
+			fatal(fmt.Errorf("cannot read non-empty Lark client secret from %s", larkSecretFile))
+		}
+		srv.Lark, err = webui.NewLark(ctx, webui.OAuthConfig{
+			IssuerURL:    larkIssuer,
+			ClientID:     larkClientID,
+			ClientSecret: strings.TrimSpace(string(secret)),
+			RedirectURL:  strings.TrimRight(externalURL, "/") + "/auth/lark/callback",
+		})
+		if err != nil {
+			fatal(err)
+		}
+	}
+	slog.Info("auth methods", "lark", srv.Lark != nil, "password", passwordAuth, "ldap", ldapAuth, "oauth", oauthEnabled, "secureCookies", srv.SecureCookies)
 
 	httpSrv := &http.Server{Addr: listen, Handler: srv.Routes(), ReadHeaderTimeout: 5 * time.Second}
 	go func() {

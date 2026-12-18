@@ -25,7 +25,8 @@ type Session struct {
 	Expiry int64  `json:"e"` // unix seconds
 	// Src is how they signed in (SignedInWith…; "" in a cookie from
 	// before it was kept).
-	Src string `json:"s,omitempty"`
+	Src     string `json:"s,omitempty"`
+	Binding string `json:"b,omitempty"` // digest of the Lark binding and User UID
 
 	// Token is set when the request came with a personal access token
 	// (never part of the cookie): its scopes and DevPod limits apply.
@@ -68,6 +69,7 @@ const (
 	SignedInWithPassword = "password" // the console's own password
 	SignedInWithLDAP     = "ldap"
 	SignedInWithOAuth    = "oauth"
+	SignedInWithLark     = "lark"
 )
 
 // Mint returns "<b64url(json)>.<b64url(hmac)>".
@@ -77,7 +79,11 @@ func (m *SessionManager) Mint(user string, admin bool, now time.Time) string {
 
 // MintFrom is Mint for a sign-in by way of src (SignedInWith…).
 func (m *SessionManager) MintFrom(user string, admin bool, src string, now time.Time) string {
-	raw, err := json.Marshal(Session{User: user, Admin: admin, Expiry: now.Add(m.ttl).Unix(), Src: src})
+	return m.mint(Session{User: user, Admin: admin, Expiry: now.Add(m.ttl).Unix(), Src: src})
+}
+
+func (m *SessionManager) mint(sess Session) string {
+	raw, err := json.Marshal(sess)
 	if err != nil {
 		panic(err) // marshal of a plain struct cannot fail
 	}

@@ -12,12 +12,14 @@ import (
 	"net/http"
 	"strings"
 	"testing"
+	"time"
 
 	"golang.org/x/crypto/ssh"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 
 	devpodv1alpha1 "github.com/mrhaoxx/devpod/api/v1alpha1"
+	"github.com/mrhaoxx/devpod/internal/webui"
 )
 
 // testPubkey generates a real OpenSSH-format ed25519 pubkey — the
@@ -33,6 +35,27 @@ func testPubkey(t *testing.T) string {
 		t.Fatal(err)
 	}
 	return strings.TrimSpace(string(ssh.MarshalAuthorizedKey(sshPub))) + " test@example"
+}
+
+func TestMeBrowserProfile(t *testing.T) {
+	setupSuite(t)
+	s, sm := newServer(t)
+	mkUser(t, "profile-test", func(u *devpodv1alpha1.User) {
+		u.Spec.DisplayName = "Alice"
+		u.Annotations = map[string]string{"devpod.io/lark-display-name": "Old name"}
+	})
+	waitUser(t, "profile-test")
+	for _, method := range []string{webui.SignedInWithPassword, webui.SignedInWithLDAP, webui.SignedInWithOAuth, ""} {
+		c := &http.Cookie{Name: webui.SessionCookie, Value: sm.MintFrom("profile-test", false, method, time.Now())}
+		rec := doJSON(t, s.HandleMeForTest(), "GET", "/api/me", nil, c, "")
+		var me map[string]any
+		if err := json.Unmarshal(rec.Body.Bytes(), &me); err != nil {
+			t.Fatal(err)
+		}
+		if me["displayName"] != "Alice" || me["loginMethod"] != method || me["larkDisplayName"] != nil {
+			t.Fatalf("profile for %q: %v", method, me)
+		}
+	}
 }
 
 func TestMeAndPubkeys(t *testing.T) {
