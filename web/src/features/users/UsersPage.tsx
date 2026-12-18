@@ -7,7 +7,7 @@ import { useClusterFilter } from "../../data/clusterFilter";
 import { useQueryClient } from "@tanstack/react-query";
 import type { ColumnDef, SortingState } from "@tanstack/react-table";
 import { createUser, ApiFailure, type AdminUserRow, type BatchOp, type UserQuota } from "../../data/api";
-import { qk, useUsers } from "../../data/queries";
+import { qk, useMe, useUsers } from "../../data/queries";
 import { DataTable } from "../../design/DataTable";
 import { Chip } from "../../design/Chip";
 import { Button } from "../../design/Button";
@@ -35,7 +35,7 @@ const schema = {
   sort: { kind: "string", default: "name" },
 } satisfies Schema;
 
-const sourceLabel = { oidc: "GitLab", password: "密码", ldap: "LDAP" } as const;
+const sourceLabel = { lark: "飞书", oidc: "GitLab", password: "密码", ldap: "LDAP" } as const;
 
 function BarCell({ b, fmt }: { b: Bar | null; fmt: (n: number) => string }) {
   if (!b) return <span className="text-faint">不限</span>;
@@ -78,6 +78,7 @@ function NewUserDialog({ onClose }: { onClose: (changed: boolean) => void }) {
 export function UsersPage() {
   const [every, setEvery] = useAutoRefresh("users", 30_000);
   const q = useUsers(true, every);
+  const lark = useMe().data?.features.larkAuth;
   const qc = useQueryClient();
   const [url, setUrl] = useUrlState(schema, { key: "users", omit: ["user"] });
   const { filter } = useClusterFilter();
@@ -171,10 +172,12 @@ export function UsersPage() {
         ))}
         <span className="flex-1" />
         <RefreshControl every={every} onEvery={setEvery} onRefresh={() => void q.refetch()} busy={q.isFetching} />
-        <Button onClick={() => setDialog("import")}>导入 CSV</Button>
-        <Button variant="primary" onClick={() => setDialog("new")}>
-          + 新建用户
-        </Button>
+        {!lark && (
+          <>
+            <Button onClick={() => setDialog("import")}>导入 CSV</Button>
+            <Button variant="primary" onClick={() => setDialog("new")}>+ 新建用户</Button>
+          </>
+        )}
       </div>
       {q.isError ? (
         <EmptyState tone="error" title="无法加载用户" hint={String(q.error)} />
@@ -190,7 +193,7 @@ export function UsersPage() {
           onRowClick={(u) => setUrl({ user: u.name }, "push")}
           empty={<EmptyState title={q.isLoading ? "加载中…" : "没有符合条件的用户"} />}
           bulkBar={(sel, clear) =>
-            (["setQuota", "setPolicy", "resetPassword", "hibernateAll"] as BatchOp[]).map((op) => (
+            (["setQuota", "setPolicy", "resetPassword", "hibernateAll"] as BatchOp[]).filter((op) => !lark || op !== "resetPassword").map((op) => (
               <Button key={op} variant={op === "resetPassword" || op === "hibernateAll" ? "danger" : "default"} onClick={() => setBatch({ op, names: sel.map((u) => u.name), clear })}>
                 {{ setQuota: "设配额", setPolicy: "设审计策略", resetPassword: "重置密码", hibernateAll: "休眠全部 DevPod" }[op]}
               </Button>

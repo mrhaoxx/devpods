@@ -231,7 +231,7 @@ webui:
   kore: auto                     # auto | on | off
   # Built-in username+password login (independent of OAuth). Admins
   # create users in the UI; who is an admin is set via kubectl
-  # (User.spec.admin). At least one of passwordAuth / gitlab.issuerURL
+  # (User.spec.admin). At least one of passwordAuth / ldapAuth / gitlab.issuerURL / larkAuth.enabled
   # must be enabled.
   passwordAuth: false
   passwordMinLength: 8
@@ -270,6 +270,14 @@ webui:
     enabled: false
     publicKey: ""                # "ssh-ed25519 AAAA…"
     gatewayHostKey: ""           # optional: pin the gateway's host key
+  # When enabled, only One Portal signs in browsers. Existing password,
+  # LDAP and GitLab settings are used solely to verify account ownership.
+  # Register <baseURL>/auth/lark/callback in One Portal.
+  larkAuth:
+    enabled: false
+    issuerURL: ""
+    clientID: ""
+    clientSecretSecret: {name: ""} # key "client-secret" in namespaces.system
   gitlab:
     issuerURL: ""
     clientID: ""

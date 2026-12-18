@@ -65,7 +65,18 @@ func newFakeIssuer(t *testing.T) *fakeIssuer {
 		})
 	})
 	mux.HandleFunc("/token", func(w http.ResponseWriter, r *http.Request) {
-		idToken := f.signIDToken(t, "webui-client")
+		// The portal test sends the expected nonce as its fake code.
+		if r.FormValue("code_verifier") == "" {
+			http.Error(w, "missing verifier", 400)
+			return
+		}
+		if strings.HasSuffix(r.FormValue("redirect_uri"), "/lark/callback") {
+			if id, secret, ok := r.BasicAuth(); !ok || id != "webui-client" || secret != "secret" {
+				http.Error(w, "bad client authentication", 401)
+				return
+			}
+		}
+		idToken := f.signIDToken(t, "webui-client", r.FormValue("code"))
 		w.Header().Set("Content-Type", "application/json")
 		_ = json.NewEncoder(w).Encode(map[string]any{
 			"access_token": "at", "token_type": "Bearer", "expires_in": 3600,
@@ -77,13 +88,14 @@ func newFakeIssuer(t *testing.T) *fakeIssuer {
 	return f
 }
 
-func (f *fakeIssuer) signIDToken(t *testing.T, aud string) string {
+func (f *fakeIssuer) signIDToken(t *testing.T, aud, nonce string) string {
 	t.Helper()
 	header := base64.RawURLEncoding.EncodeToString([]byte(`{"alg":"RS256","kid":"test"}`))
 	claims, _ := json.Marshal(map[string]any{
 		"iss": f.srv.URL, "aud": aud, "sub": "42",
 		"exp": time.Now().Add(time.Hour).Unix(), "iat": time.Now().Unix(),
 		"preferred_username": f.username,
+		"nonce":              nonce, "feishu_user_id": "42", "feishu_open_id": "ou_test",
 	})
 	payload := base64.RawURLEncoding.EncodeToString(claims)
 	signing := header + "." + payload

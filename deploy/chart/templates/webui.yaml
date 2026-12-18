@@ -1,4 +1,5 @@
 {{- if .Values.webui.enabled }}
+{{- $lark := .Values.webui.larkAuth | default dict }}
 apiVersion: v1
 kind: ConfigMap
 metadata:
@@ -64,6 +65,12 @@ spec:
         # agents keep connections to every replica
         - --instance-selector=app.kubernetes.io/name=devpod-webui
         - --instance-namespace={{ .Values.namespaces.system }}
+        {{- end }}
+        {{- if $lark.enabled }}
+        {{- if not .Values.webui.baseURL }}{{ fail "webui.baseURL is required for larkAuth" }}{{ end }}
+        - --lark-issuer-url={{ required "webui.larkAuth.issuerURL is required" $lark.issuerURL }}
+        - --lark-client-id={{ required "webui.larkAuth.clientID is required" $lark.clientID }}
+        - --lark-client-secret-file=/etc/devpod/webui/lark/client-secret
         {{- end }}
         {{- if .Values.webui.passwordAuth }}
         - --password-auth=true
@@ -187,6 +194,9 @@ spec:
         {{- if .Values.webui.gitlab.issuerURL }}
         - {name: oauth, mountPath: /etc/devpod/webui/oauth, readOnly: true}
         {{- end }}
+        {{- if $lark.enabled }}
+        - {name: lark, mountPath: /etc/devpod/webui/lark, readOnly: true}
+        {{- end }}
         - {name: session, mountPath: /etc/devpod/webui/session, readOnly: true}
         {{- if .Values.webui.ldapAuth }}
         - {name: ldap-secrets, mountPath: /etc/devpod/webui/ldap, readOnly: true}
@@ -228,6 +238,11 @@ spec:
       - name: oauth
         secret:
           secretName: {{ required "webui.gitlab.clientSecretSecret.name is required for OAuth" .Values.webui.gitlab.clientSecretSecret.name }}
+      {{- end }}
+      {{- if $lark.enabled }}
+      - name: lark
+        secret:
+          secretName: {{ required "webui.larkAuth.clientSecretSecret.name is required" $lark.clientSecretSecret.name }}
       {{- end }}
       - name: session
         secret:

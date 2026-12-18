@@ -36,6 +36,26 @@ lacks defaults "terminationGracePeriodSeconds: 300"
 
 lacks defaults "webshell"
 lacks defaults "--http-"
+lacks defaults "--lark-"
+lacks defaults devpod-lark-bindings
+
+LARK=(--set webui.enabled=true --set webui.baseURL=https://ui.example.org --set webui.sessionKeySecret.name=sk
+      --set webui.larkAuth.enabled=true --set webui.larkAuth.issuerURL=https://portal.example.org/hydra
+      --set webui.larkAuth.clientID=devpods --set webui.larkAuth.clientSecretSecret.name=lark-oidc)
+render lark "${LARK[@]}"
+docHas lark Deployment devpod-webui "--lark-issuer-url=https://portal.example.org/hydra"
+docHas lark Deployment devpod-webui "--lark-client-id=devpods"
+docHas lark Deployment devpod-webui "--lark-client-secret-file=/etc/devpod/webui/lark/client-secret"
+docHas lark Deployment devpod-webui "secretName: lark-oidc"
+docHas lark Lease devpod-lark-bindings "namespace:"
+docHas lark Role devpod-webui 'resourceNames: ["devpod-lark-bindings"]'
+lacks lark "--password-auth"
+render lark-link "${LARK[@]}" --set webui.passwordAuth=true --set webui.gitlab.issuerURL=https://gitlab.example.org \
+  --set webui.gitlab.clientID=gitlab --set webui.gitlab.clientSecretSecret.name=gitlab-oidc
+docHas lark-link Deployment devpod-webui "--password-auth=true"
+docHas lark-link Deployment devpod-webui "--redirect-url=https://ui.example.org/auth/callback"
+docHas lark-link Deployment devpod-webui "secretName: gitlab-oidc"
+docHas lark-link Deployment devpod-webui "secretName: lark-oidc"
 
 # node labels shown besides the built-in ones: only when some are named
 lacks defaults "--expose-node-labels"

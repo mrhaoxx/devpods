@@ -47,6 +47,8 @@ const dayAgo = () => new Date(Date.now() - 24 * 3600 * 1000).toISOString();
 
 export function Sidebar({ me, onNavigate }: { me: Me; onNavigate?: () => void }) {
   const admin = me.admin;
+  const displayName = me.displayName?.trim();
+  const account = displayName ? `${displayName}（${me.user}）` : me.user;
   const audit = !!me.features.audit;
   const { filter } = useClusterFilter();
   // counts share the pages' query keys; the pages' own watches keep them fresh
@@ -74,7 +76,7 @@ export function Sidebar({ me, onNavigate }: { me: Me; onNavigate?: () => void })
     ...(me.features.queue ? [{ to: "/cluster", label: "集群状态", icon: "▣" }] : []),
     ...(audit ? [{ to: "/sessions", label: "我的会话", icon: "◷" }] : []),
   ];
-  const settings: Item[] = [{ to: "/settings", label: "密钥与凭证", icon: "⚙", hint: "SSH 公钥、访问令牌、镜像仓库凭证" }];
+  const settings: Item[] = [{ to: "/settings", label: "账号与凭证", icon: "⚙", hint: "个人信息、SSH 公钥、访问令牌、镜像仓库凭证" }];
   const cluster: Item[] = [
     { to: "/admin", label: "总览", icon: "◎", end: true },
     { to: "/admin/devpods", label: "全部 DevPod", icon: "▤", count: all.data ? `${running}/${allItems.length}` : undefined },
@@ -125,7 +127,9 @@ export function Sidebar({ me, onNavigate }: { me: Me; onNavigate?: () => void })
         </NavLink>
       </div>
       <div className="side-label mt-auto space-y-0.5 px-2 pt-3 text-[11px] text-muted">
-        <div className="mono truncate text-ink">{me.user}</div>
+        <NavLink to="/settings" onClick={onNavigate} title={account} className="block truncate text-xs font-medium text-ink hover:text-accent">
+          {account}
+        </NavLink>
         <div className="mono">
           配额 {quota.usage.devpods}/{quotaMax ?? "∞"}
         </div>

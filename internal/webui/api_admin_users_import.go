@@ -111,7 +111,7 @@ func (s *Server) handleImportUsers(w http.ResponseWriter, r *http.Request) {
 	if _, ok := s.requireAdmin(w, r); !ok {
 		return
 	}
-	if !s.PasswordAuth {
+	if !s.passwordManagementEnabled() {
 		s.writeErr(w, http.StatusForbidden, "FORBIDDEN", "importing users requires password login to be enabled", nil)
 		return
 	}

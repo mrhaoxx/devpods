@@ -136,7 +136,7 @@ func (s *Server) handleUsersBatch(w http.ResponseWriter, r *http.Request) {
 			return res
 		}
 	case "resetPassword":
-		if !s.PasswordAuth {
+		if !s.passwordManagementEnabled() {
 			s.writeErr(w, http.StatusBadRequest, "BAD_REQUEST", "password login is disabled", nil)
 			return
 		}

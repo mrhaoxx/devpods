@@ -1,0 +1,69 @@
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { fireEvent, screen } from "@testing-library/react";
+import { renderWithProviders, stubFetch } from "../test/render";
+import { LarkLinkPage } from "./LarkLinkPage";
+import { LoginPage } from "./LoginPage";
+
+const pending = { flow: "id", subject: "usr", displayName: "张三", ldap: true, gitlab: true, password: true };
+const failure = (message: string) => new Response(JSON.stringify({ code: "CONFLICT", message }), { status: 409 });
+
+describe("Lark login", () => {
+  afterEach(() => vi.unstubAllGlobals());
+
+  it("offers only the portal on the login page", async () => {
+    stubFetch({ "/api/auth/config": { lark: true, password: false, oauth: false } });
+    renderWithProviders(<LoginPage />);
+    expect((await screen.findByText("使用飞书登录")).getAttribute("href")).toBe("/auth/lark/login");
+    expect(screen.queryByText("使用 GitLab 登录")).toBeNull();
+    expect(screen.queryByLabelText("密码")).toBeNull();
+  });
+
+  for (const method of ["password", "ldap"] as const) {
+    it(`verifies ${method} separately and only confirms the server's target`, async () => {
+      const calls = stubFetch({
+        "/api/auth/lark/pending": pending,
+        [`POST /api/auth/lark/verify/${method}`]: (_: URL, init: RequestInit) => {
+          expect(new Headers(init.headers).get("X-Lark-Flow")).toBe("id");
+          return { ...pending, proof: "proof", username: "verified-user", method };
+        },
+        "POST /api/auth/lark/bind": failure("账号已变更"),
+      });
+      renderWithProviders(<LarkLinkPage />);
+      fireEvent.click(await screen.findByText("绑定已有账号"));
+      expect(screen.getByText("飞书姓名 · 张三")).toBeTruthy();
+      expect(screen.getByText("使用 GitLab 验证").getAttribute("href")).toBe("/auth/login");
+      fireEvent.click(screen.getByText(method === "ldap" ? "使用 LDAP 验证" : "使用用户名密码验证"));
+      fireEvent.change(screen.getByLabelText("DevPods 用户名"), { target: { value: "alice" } });
+      fireEvent.change(screen.getByLabelText(method === "ldap" ? "LDAP 密码" : "原账号密码"), { target: { value: "pass" } });
+      fireEvent.click(screen.getByText("验证账号"));
+      expect(await screen.findByText("verified-user")).toBeTruthy();
+      expect(calls).toHaveLength(2);
+      fireEvent.click(screen.getByRole("button", { name: "确认绑定" }));
+      expect(await screen.findByText("账号已变更")).toBeTruthy();
+      expect(JSON.parse(calls[2].body!)).toEqual({ proof: "proof" });
+    });
+  }
+
+  it("resumes at confirmation after GitLab and hides disabled methods", async () => {
+    stubFetch({ "/api/auth/lark/pending": { ...pending, password: false, ldap: false, username: "gl-alice", proof: "one", method: "gitlab" } });
+    renderWithProviders(<LarkLinkPage />);
+    expect(await screen.findByText("gl-alice")).toBeTruthy();
+    fireEvent.click(screen.getByText("返回"));
+    fireEvent.click(screen.getByText("绑定已有账号"));
+    expect(screen.queryByText("使用 LDAP 验证")).toBeNull();
+    expect(screen.queryByText("使用用户名密码验证")).toBeNull();
+  });
+
+  it("allows choosing a new name without a password", async () => {
+    const calls = stubFetch({
+      "/api/auth/lark/pending": { flow: "id", subject: "usr" },
+      "POST /api/auth/lark/register": failure("用户名已被占用"),
+    });
+    renderWithProviders(<LarkLinkPage />);
+    fireEvent.click(await screen.findByText("创建新账号"));
+    fireEvent.change(screen.getByLabelText("DevPods 用户名"), { target: { value: "alice" } });
+    fireEvent.click(screen.getByText("创建并登录"));
+    expect(await screen.findByText("用户名已被占用")).toBeTruthy();
+    expect(JSON.parse(calls[1].body!)).toEqual({ username: "alice" });
+  });
+});
