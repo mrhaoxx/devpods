@@ -64,7 +64,7 @@ type adminUser struct {
 	LiveUsage *liveUsage `json:"liveUsage,omitempty"`
 	// LastSession is the user's latest SSH session (absent without ClickHouse).
 	LastSession *time.Time `json:"lastSession,omitempty"`
-	// Source: lark (One Portal), oidc (GitLab login), password (built-in), ldap (neither:
+	// Source: oidc (bound to an OIDC identity), password (built-in), ldap (neither:
 	// keys and identity come from LDAP or kubectl).
 	Source       string `json:"source"`
 	CustomPolicy bool   `json:"customPolicy"`
@@ -73,8 +73,6 @@ type adminUser struct {
 
 func userSource(u *devpodv1alpha1.User) string {
 	switch {
-	case u.Spec.OIDCSubject != "" && u.Annotations[larkIssuerKey] != "":
-		return "lark"
 	case u.Spec.OIDCSubject != "":
 		return "oidc"
 	case u.Spec.PasswordHash != "":
@@ -251,7 +249,7 @@ func (s *Server) handleCreateUser(w http.ResponseWriter, r *http.Request) {
 	if _, ok := s.requireAdmin(w, r); !ok {
 		return
 	}
-	if !s.passwordManagementEnabled() {
+	if !s.PasswordAuth {
 		s.writeErr(w, http.StatusForbidden, "FORBIDDEN", "creating users requires password login to be enabled", nil)
 		return
 	}
@@ -320,7 +318,7 @@ func (s *Server) handlePatchUser(w http.ResponseWriter, r *http.Request) {
 	// can trail a user created a moment ago) with conflict retries
 	var hash string
 	if req.Password != nil {
-		if !s.passwordManagementEnabled() {
+		if !s.PasswordAuth {
 			s.writeErr(w, http.StatusForbidden, "FORBIDDEN", "password login is disabled", nil)
 			return
 		}

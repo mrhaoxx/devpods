@@ -1,5 +1,5 @@
 {{- if .Values.webui.enabled }}
-{{- $lark := .Values.webui.larkAuth | default dict }}
+{{- $oidc := .Values.webui.oidc | default dict }}
 apiVersion: v1
 kind: ConfigMap
 metadata:
@@ -66,11 +66,17 @@ spec:
         - --instance-selector=app.kubernetes.io/name=devpod-webui
         - --instance-namespace={{ .Values.namespaces.system }}
         {{- end }}
-        {{- if $lark.enabled }}
-        {{- if not .Values.webui.baseURL }}{{ fail "webui.baseURL is required for larkAuth" }}{{ end }}
-        - --lark-issuer-url={{ required "webui.larkAuth.issuerURL is required" $lark.issuerURL }}
-        - --lark-client-id={{ required "webui.larkAuth.clientID is required" $lark.clientID }}
-        - --lark-client-secret-file=/etc/devpod/webui/lark/client-secret
+        {{- if $oidc.enabled }}
+        {{- if not .Values.webui.baseURL }}{{ fail "webui.baseURL is required for webui.oidc" }}{{ end }}
+        - --oidc-issuer-url={{ required "webui.oidc.issuerURL is required" $oidc.issuerURL }}
+        - --oidc-client-id={{ required "webui.oidc.clientID is required" $oidc.clientID }}
+        - --oidc-client-secret-file=/etc/devpod/webui/oidc/client-secret
+        {{- with $oidc.name }}
+        - --oidc-name={{ . }}
+        {{- end }}
+        {{- if hasKey $oidc "scopes" }}
+        - --oidc-scopes={{ join "," $oidc.scopes }}
+        {{- end }}
         {{- end }}
         {{- if .Values.webui.passwordAuth }}
         - --password-auth=true
@@ -194,8 +200,8 @@ spec:
         {{- if .Values.webui.gitlab.issuerURL }}
         - {name: oauth, mountPath: /etc/devpod/webui/oauth, readOnly: true}
         {{- end }}
-        {{- if $lark.enabled }}
-        - {name: lark, mountPath: /etc/devpod/webui/lark, readOnly: true}
+        {{- if $oidc.enabled }}
+        - {name: oidc, mountPath: /etc/devpod/webui/oidc, readOnly: true}
         {{- end }}
         - {name: session, mountPath: /etc/devpod/webui/session, readOnly: true}
         {{- if .Values.webui.ldapAuth }}
@@ -239,10 +245,10 @@ spec:
         secret:
           secretName: {{ required "webui.gitlab.clientSecretSecret.name is required for OAuth" .Values.webui.gitlab.clientSecretSecret.name }}
       {{- end }}
-      {{- if $lark.enabled }}
-      - name: lark
+      {{- if $oidc.enabled }}
+      - name: oidc
         secret:
-          secretName: {{ required "webui.larkAuth.clientSecretSecret.name is required" $lark.clientSecretSecret.name }}
+          secretName: {{ required "webui.oidc.clientSecretSecret.name is required" ($oidc.clientSecretSecret | default dict).name }}
       {{- end }}
       - name: session
         secret:

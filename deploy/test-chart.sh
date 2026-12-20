@@ -36,26 +36,31 @@ lacks defaults "terminationGracePeriodSeconds: 300"
 
 lacks defaults "webshell"
 lacks defaults "--http-"
-lacks defaults "--lark-"
-lacks defaults devpod-lark-bindings
+lacks defaults "--oidc-"
 
-LARK=(--set webui.enabled=true --set webui.baseURL=https://ui.example.org --set webui.sessionKeySecret.name=sk
-      --set webui.larkAuth.enabled=true --set webui.larkAuth.issuerURL=https://portal.example.org/hydra
-      --set webui.larkAuth.clientID=devpods --set webui.larkAuth.clientSecretSecret.name=lark-oidc)
-render lark "${LARK[@]}"
-docHas lark Deployment devpod-webui "--lark-issuer-url=https://portal.example.org/hydra"
-docHas lark Deployment devpod-webui "--lark-client-id=devpods"
-docHas lark Deployment devpod-webui "--lark-client-secret-file=/etc/devpod/webui/lark/client-secret"
-docHas lark Deployment devpod-webui "secretName: lark-oidc"
-docHas lark Lease devpod-lark-bindings "namespace:"
-docHas lark Role devpod-webui 'resourceNames: ["devpod-lark-bindings"]'
-lacks lark "--password-auth"
-render lark-link "${LARK[@]}" --set webui.passwordAuth=true --set webui.gitlab.issuerURL=https://gitlab.example.org \
+OIDC=(--set webui.enabled=true --set webui.baseURL=https://ui.example.org --set webui.sessionKeySecret.name=sk
+      --set webui.oidc.enabled=true --set webui.oidc.issuerURL=https://sso.example.org/hydra
+      --set webui.oidc.clientID=devpods --set webui.oidc.clientSecretSecret.name=sso-oidc)
+render oidc "${OIDC[@]}"
+docHas oidc Deployment devpod-webui "--oidc-issuer-url=https://sso.example.org/hydra"
+docHas oidc Deployment devpod-webui "--oidc-client-id=devpods"
+docHas oidc Deployment devpod-webui "--oidc-client-secret-file=/etc/devpod/webui/oidc/client-secret"
+docHas oidc Deployment devpod-webui "--oidc-scopes=profile"
+docHas oidc Deployment devpod-webui "secretName: sso-oidc"
+lacks oidc "--oidc-name"
+lacks oidc "--password-auth"
+lacks oidc "kind: Lease"
+render oidc-link "${OIDC[@]}" --set webui.oidc.name=飞书 --set 'webui.oidc.scopes={profile,email}' --set webui.passwordAuth=true \
+  --set webui.gitlab.issuerURL=https://gitlab.example.org \
   --set webui.gitlab.clientID=gitlab --set webui.gitlab.clientSecretSecret.name=gitlab-oidc
-docHas lark-link Deployment devpod-webui "--password-auth=true"
-docHas lark-link Deployment devpod-webui "--redirect-url=https://ui.example.org/auth/callback"
-docHas lark-link Deployment devpod-webui "secretName: gitlab-oidc"
-docHas lark-link Deployment devpod-webui "secretName: lark-oidc"
+docHas oidc-link Deployment devpod-webui "--oidc-name=飞书"
+docHas oidc-link Deployment devpod-webui "--oidc-scopes=profile,email"
+docHas oidc-link Deployment devpod-webui "--password-auth=true"
+docHas oidc-link Deployment devpod-webui "--redirect-url=https://ui.example.org/auth/callback"
+docHas oidc-link Deployment devpod-webui "secretName: gitlab-oidc"
+docHas oidc-link Deployment devpod-webui "secretName: sso-oidc"
+render oidc-openid "${OIDC[@]}" --set 'webui.oidc.scopes={}'
+docHas oidc-openid Deployment devpod-webui "--oidc-scopes="
 
 # node labels shown besides the built-in ones: only when some are named
 lacks defaults "--expose-node-labels"

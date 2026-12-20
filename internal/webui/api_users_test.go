@@ -42,7 +42,7 @@ func TestMeBrowserProfile(t *testing.T) {
 	s, sm := newServer(t)
 	mkUser(t, "profile-test", func(u *devpodv1alpha1.User) {
 		u.Spec.DisplayName = "Alice"
-		u.Annotations = map[string]string{"devpod.io/lark-display-name": "Old name"}
+		u.Annotations = map[string]string{"devpod.io/oidc-display-name": "Old name"}
 	})
 	waitUser(t, "profile-test")
 	for _, method := range []string{webui.SignedInWithPassword, webui.SignedInWithLDAP, webui.SignedInWithOAuth, ""} {
@@ -52,7 +52,7 @@ func TestMeBrowserProfile(t *testing.T) {
 		if err := json.Unmarshal(rec.Body.Bytes(), &me); err != nil {
 			t.Fatal(err)
 		}
-		if me["displayName"] != "Alice" || me["loginMethod"] != method || me["larkDisplayName"] != nil {
+		if me["displayName"] != "Alice" || me["loginMethod"] != method || me["oidcDisplayName"] != nil {
 			t.Fatalf("profile for %q: %v", method, me)
 		}
 	}

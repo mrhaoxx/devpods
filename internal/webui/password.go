@@ -66,8 +66,8 @@ func (s *Server) setSessionCookie(w http.ResponseWriter, value string) {
 
 // handleLogout clears the session cookie regardless of login path.
 func (s *Server) handleLogout(w http.ResponseWriter, r *http.Request) {
-	if s.Lark != nil {
-		s.clearLarkCookies(w)
+	if s.OIDC != nil {
+		s.clearOIDCCookies(w)
 	}
 	s.clearSessionCookie(w)
 	w.WriteHeader(http.StatusNoContent)
@@ -80,14 +80,10 @@ func (s *Server) clearSessionCookie(w http.ResponseWriter) {
 	})
 }
 
-// Password accounts can still prove ownership in Lark mode.
-func (s *Server) passwordManagementEnabled() bool {
-	return s.PasswordAuth && s.Lark == nil
-}
-
 func (s *Server) handleAuthConfig(w http.ResponseWriter, r *http.Request) {
-	if s.Lark != nil {
-		s.writeJSON(w, http.StatusOK, map[string]bool{"lark": true, "password": false, "ldap": false, "oauth": false})
+	if s.OIDC != nil {
+		// the only way in; the others stay to prove who owns an account
+		s.writeJSON(w, http.StatusOK, map[string]any{"oidc": true, "oidcName": s.OIDC.name, "password": false, "ldap": false, "oauth": false})
 		return
 	}
 	s.writeJSON(w, http.StatusOK, map[string]bool{
@@ -100,7 +96,7 @@ func (s *Server) handleAuthConfig(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handlePasswordLogin(w http.ResponseWriter, r *http.Request) {
-	if s.Lark != nil || (!s.PasswordAuth && s.LDAPAuth == nil) {
+	if s.OIDC != nil || (!s.PasswordAuth && s.LDAPAuth == nil) {
 		s.writeErr(w, http.StatusNotFound, "NOT_FOUND", "password login is disabled", nil)
 		return
 	}
@@ -194,7 +190,7 @@ func (s *Server) handleChangePassword(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	if !s.passwordManagementEnabled() {
+	if !s.PasswordAuth {
 		s.writeErr(w, http.StatusForbidden, "FORBIDDEN", "password login is disabled", nil)
 		return
 	}

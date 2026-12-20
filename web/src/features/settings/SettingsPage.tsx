@@ -10,15 +10,16 @@ import { Tokens } from "./Tokens";
 import { Registries } from "./Registries";
 import { Cli } from "./Cli";
 
-const loginMethods = { password: "用户名密码", ldap: "LDAP", oauth: "GitLab", lark: "飞书 SSO" };
+const loginMethods = { password: "用户名密码", ldap: "LDAP", oauth: "GitLab" };
 
 function Profile({ me }: { me: Me }) {
+  const provider = me.oidcName || "OIDC";
   const fields = [
     ["用户名", me.user],
     ["显示名", me.displayName?.trim() || "未设置"],
-    ["登录方式", me.loginMethod ? loginMethods[me.loginMethod] : "未记录"],
+    ["登录方式", me.loginMethod === "oidc" ? provider : me.loginMethod ? loginMethods[me.loginMethod] : "未记录"],
   ];
-  if (me.features.larkAuth) fields.push(["飞书姓名", me.larkDisplayName?.trim() || "暂未同步"]);
+  if (me.features.oidcAuth) fields.push([`${provider} 姓名`, me.oidcDisplayName?.trim() || "暂未同步"]);
 
   return (
     <Panel
@@ -33,7 +34,7 @@ function Profile({ me }: { me: Me }) {
       <dl className="grid gap-x-6 gap-y-3 p-3 text-xs sm:grid-cols-2">
         {fields.map(([label, value]) => (
           <div key={label} className="flex min-w-0 gap-3">
-            <dt className="w-14 shrink-0 text-muted">{label}</dt>
+            <dt className="w-20 shrink-0 text-muted">{label}</dt>
             <dd className="min-w-0 break-all text-ink">{value}</dd>
           </div>
         ))}

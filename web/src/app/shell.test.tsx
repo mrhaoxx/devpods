@@ -25,14 +25,14 @@ const empty = { items: [], pods: {} };
 describe("console shell and routes", () => {
   afterEach(() => vi.unstubAllGlobals());
 
-  it("shows a read-only profile, keeping the display and Lark names distinct", async () => {
+  it("shows a read-only profile, keeping the display name and the provider's apart", async () => {
     stubFetch({ "/api/me/pubkeys": { pubkeys: [] }, "/api/devpods": empty });
-    const me = stubMe({ displayName: "小张", larkDisplayName: "张三", loginMethod: "lark" });
-    me.features.larkAuth = true;
+    const me = stubMe({ displayName: "小张", oidcDisplayName: "张三", loginMethod: "oidc", oidcName: "飞书" });
+    me.features.oidcAuth = true;
     me.features.passwordAuth = false;
     renderWithProviders(app(), { route: "/settings", me });
     const profile = (await screen.findByRole("heading", { name: "个人信息" })).closest("section")!;
-    for (const text of ["alice", "小张", "飞书 SSO", "飞书姓名", "张三", "普通用户"]) {
+    for (const text of ["alice", "小张", "飞书", "飞书 姓名", "张三", "普通用户"]) {
       expect(within(profile).getByText(text)).toBeTruthy();
     }
     expect(profile.querySelector("input, select, textarea, button, [contenteditable]")).toBeNull();
@@ -45,12 +45,12 @@ describe("console shell and routes", () => {
     "shows the current %s login and falls back to the username without a display name",
     async (loginMethod, label) => {
       stubFetch({ "/api/me/pubkeys": { pubkeys: [] }, "/api/devpods": empty });
-      const me = stubMe({ loginMethod, admin: true, displayName: " ", larkDisplayName: "old name" });
+      const me = stubMe({ loginMethod, admin: true, displayName: " ", oidcDisplayName: "old name" });
       renderWithProviders(app(), { route: "/settings", me });
       expect(await screen.findByText(label)).toBeTruthy();
       expect(screen.getByText("管理员")).toBeTruthy();
       expect(screen.getByText("未设置")).toBeTruthy();
-      expect(screen.queryByText("飞书姓名")).toBeNull();
+      expect(screen.queryByText(/姓名$/)).toBeNull();
       expect(screen.queryByText("old name")).toBeNull();
       expect(screen.getByRole("link", { name: "alice" })).toBeTruthy();
     },

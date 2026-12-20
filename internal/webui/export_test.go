@@ -344,3 +344,6 @@ func SetSlowRequestForTest(d time.Duration) func() {
 	slowRequest = d
 	return func() { slowRequest = prev }
 }
+
+// IssuerForTest: the issuer a binding to this provider names.
+func (o *OIDC) IssuerForTest() string { return o.issuer }

@@ -20,7 +20,7 @@ import { EmptyState } from "../../design/EmptyState";
 import { StatusDot } from "../../design/StatusDot";
 import { AuditPolicyEditor } from "../audit/AuditPolicyEditor";
 
-const sourceLabel = { lark: "飞书", oidc: "GitLab", password: "密码", ldap: "LDAP" } as const;
+const sourceLabel = { oidc: "OIDC", password: "密码", ldap: "LDAP" } as const;
 
 /** Quota: the user's own, for every cluster — or, in a console of several
  *  clusters, their quota in one of them (which goes before their own). */
@@ -148,7 +148,7 @@ export function UserDrawer({ u, def, onClose }: { u?: AdminUserRow; def: UserQuo
         <div className="space-y-3">
           <div className="flex flex-wrap gap-x-4 gap-y-1 text-xs">
             {u.displayName && <span>{u.displayName}</span>}
-            <span className="text-muted">来源 {sourceLabel[u.source]}</span>
+            <span className="text-muted">来源 {u.source === "oidc" ? me?.oidcName || sourceLabel.oidc : sourceLabel[u.source]}</span>
             <span className="text-muted">SSH 公钥 {u.pubkeys} 个</span>
             <span className="text-muted">{u.lastSession ? `最近会话 ${new Date(u.lastSession).toLocaleString()}` : "从未登录"}</span>
           </div>

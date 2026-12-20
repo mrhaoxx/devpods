@@ -121,6 +121,7 @@ func (o *OAuth) HandleCallback(w http.ResponseWriter, r *http.Request) {
 
 	idToken, err := o.exchange(r, pkceC.Value)
 	if err != nil {
+		slog.Error("oauth exchange failed", "err", err)
 		http.Error(w, "GitLab token verification failed", http.StatusBadGateway)
 		return
 	}
@@ -171,7 +172,7 @@ func (o *OAuth) ensureUser(ctx context.Context, name string) error {
 	return nil
 }
 
-// Keep the access token in the callback only, for One Portal's profile lookup.
+// Keep the access token in the callback only, for the UserInfo lookup.
 type verifiedTokens struct {
 	*oidc.IDToken
 	accessToken string

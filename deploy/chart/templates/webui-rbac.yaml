@@ -6,16 +6,6 @@ metadata:
   namespace: {{ .Values.namespaces.system }}
   labels: {{ include "devpod.labels" . | nindent 4 }}
 ---
-{{- if (.Values.webui.larkAuth | default dict).enabled }}
-apiVersion: coordination.k8s.io/v1
-kind: Lease
-metadata:
-  name: devpod-lark-bindings
-  namespace: {{ .Values.namespaces.devpods }}
-  labels: {{ include "devpod.labels" . | nindent 4 }}
-spec: {}
----
-{{- end }}
 # Namespaced rights in the devpods namespace only.
 apiVersion: rbac.authorization.k8s.io/v1
 kind: Role
@@ -30,12 +20,6 @@ rules:
 - apiGroups: [""]
   resources: ["pods", "events"]
   verbs: ["get", "list", "watch"]
-{{- if (.Values.webui.larkAuth | default dict).enabled }}
-- apiGroups: ["coordination.k8s.io"]
-  resources: ["leases"]
-  resourceNames: ["devpod-lark-bindings"]
-  verbs: ["get", "update"]
-{{- end }}
 # A DevPod's home volume, read only: one on a machine's own disk keeps its
 # DevPod on that machine when the queue places it.
 - apiGroups: [""]

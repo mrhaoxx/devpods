@@ -33,9 +33,13 @@ type fakeIssuer struct {
 	srv      *httptest.Server
 	key      *rsa.PrivateKey
 	username string
+	name     string // the ID token's name claim ("": none)
 }
 
-func newFakeIssuer(t *testing.T) *fakeIssuer {
+func newFakeIssuer(t *testing.T) *fakeIssuer { return newFakeIssuerUserInfo(t, nil) }
+
+// newFakeIssuerUserInfo: one with a UserInfo endpoint, when userinfo is set.
+func newFakeIssuerUserInfo(t *testing.T, userinfo http.HandlerFunc) *fakeIssuer {
 	t.Helper()
 	key, err := rsa.GenerateKey(rand.Reader, 2048)
 	if err != nil {
@@ -44,7 +48,7 @@ func newFakeIssuer(t *testing.T) *fakeIssuer {
 	f := &fakeIssuer{key: key, username: "alice"}
 	mux := http.NewServeMux()
 	mux.HandleFunc("/.well-known/openid-configuration", func(w http.ResponseWriter, r *http.Request) {
-		_ = json.NewEncoder(w).Encode(map[string]any{
+		doc := map[string]any{
 			"issuer":                                f.srv.URL,
 			"authorization_endpoint":                f.srv.URL + "/auth",
 			"token_endpoint":                        f.srv.URL + "/token",
@@ -52,8 +56,15 @@ func newFakeIssuer(t *testing.T) *fakeIssuer {
 			"id_token_signing_alg_values_supported": []string{"RS256"},
 			"response_types_supported":              []string{"code"},
 			"subject_types_supported":               []string{"public"},
-		})
+		}
+		if userinfo != nil {
+			doc["userinfo_endpoint"] = f.srv.URL + "/userinfo"
+		}
+		_ = json.NewEncoder(w).Encode(doc)
 	})
+	if userinfo != nil {
+		mux.HandleFunc("/userinfo", userinfo)
+	}
 	mux.HandleFunc("/keys", func(w http.ResponseWriter, r *http.Request) {
 		pub := &f.key.PublicKey
 		_ = json.NewEncoder(w).Encode(map[string]any{
@@ -65,16 +76,10 @@ func newFakeIssuer(t *testing.T) *fakeIssuer {
 		})
 	})
 	mux.HandleFunc("/token", func(w http.ResponseWriter, r *http.Request) {
-		// The portal test sends the expected nonce as its fake code.
+		// The OIDC sign-in test sends the expected nonce as its fake code.
 		if r.FormValue("code_verifier") == "" {
 			http.Error(w, "missing verifier", 400)
 			return
-		}
-		if strings.HasSuffix(r.FormValue("redirect_uri"), "/lark/callback") {
-			if id, secret, ok := r.BasicAuth(); !ok || id != "webui-client" || secret != "secret" {
-				http.Error(w, "bad client authentication", 401)
-				return
-			}
 		}
 		idToken := f.signIDToken(t, "webui-client", r.FormValue("code"))
 		w.Header().Set("Content-Type", "application/json")
@@ -91,12 +96,16 @@ func newFakeIssuer(t *testing.T) *fakeIssuer {
 func (f *fakeIssuer) signIDToken(t *testing.T, aud, nonce string) string {
 	t.Helper()
 	header := base64.RawURLEncoding.EncodeToString([]byte(`{"alg":"RS256","kid":"test"}`))
-	claims, _ := json.Marshal(map[string]any{
+	m := map[string]any{
 		"iss": f.srv.URL, "aud": aud, "sub": "42",
 		"exp": time.Now().Add(time.Hour).Unix(), "iat": time.Now().Unix(),
 		"preferred_username": f.username,
-		"nonce":              nonce, "feishu_user_id": "42", "feishu_open_id": "ou_test",
-	})
+		"nonce":              nonce,
+	}
+	if f.name != "" {
+		m["name"] = f.name
+	}
+	claims, _ := json.Marshal(m)
 	payload := base64.RawURLEncoding.EncodeToString(claims)
 	signing := header + "." + payload
 	h := sha256.Sum256([]byte(signing))

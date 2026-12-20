@@ -51,9 +51,9 @@ export function LoginPage() {
           <span className="mono text-lg font-semibold">devpod</span>
         </div>
         <div className="space-y-4 rounded-lg border border-line bg-surface p-5">
-          {cfg?.lark && (
-            <a href="/auth/lark/login" className="flex h-9 items-center justify-center rounded-md bg-accent text-sm font-medium text-white hover:bg-accent-hi">
-              使用飞书登录
+          {cfg?.oidc && (
+            <a href="/auth/oidc/login" className="flex h-9 items-center justify-center rounded-md bg-accent text-sm font-medium text-white hover:bg-accent-hi">
+              使用 {cfg.oidcName || "OIDC"} 登录
             </a>
           )}
           {!cfg && err && <Notice>{err}</Notice>}
@@ -80,7 +80,7 @@ export function LoginPage() {
               使用 GitLab 登录
             </a>
           )}
-          {cfg && !cfg.lark && !cfg.password && !cfg.oauth && <Notice tone="warm">没有启用任何登录方式，请检查服务端配置。</Notice>}
+          {cfg && !cfg.oidc && !cfg.password && !cfg.oauth && <Notice tone="warm">没有启用任何登录方式，请检查服务端配置。</Notice>}
         </div>
       </div>
     </main>

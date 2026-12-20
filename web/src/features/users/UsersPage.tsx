@@ -35,7 +35,7 @@ const schema = {
   sort: { kind: "string", default: "name" },
 } satisfies Schema;
 
-const sourceLabel = { lark: "飞书", oidc: "GitLab", password: "密码", ldap: "LDAP" } as const;
+const sourceLabel = { oidc: "OIDC", password: "密码", ldap: "LDAP" } as const;
 
 function BarCell({ b, fmt }: { b: Bar | null; fmt: (n: number) => string }) {
   if (!b) return <span className="text-faint">不限</span>;
@@ -78,7 +78,6 @@ function NewUserDialog({ onClose }: { onClose: (changed: boolean) => void }) {
 export function UsersPage() {
   const [every, setEvery] = useAutoRefresh("users", 30_000);
   const q = useUsers(true, every);
-  const lark = useMe().data?.features.larkAuth;
   const qc = useQueryClient();
   const [url, setUrl] = useUrlState(schema, { key: "users", omit: ["user"] });
   const { filter } = useClusterFilter();
@@ -87,6 +86,7 @@ export function UsersPage() {
   const [dialog, setDialog] = useState<"import" | "new" | null>(null);
   const items = q.data?.items ?? [];
   const def: UserQuota = q.data?.defaultQuota ?? {};
+  const oidcName = useMe().data?.oidcName || sourceLabel.oidc;
 
   const columns = useMemo<ColumnDef<AdminUserRow, unknown>[]>(
     () => [
@@ -105,7 +105,7 @@ export function UsersPage() {
           </span>
         ),
       },
-      { id: "source", header: "来源", accessorKey: "source", meta: { priority: 6, width: 60 }, cell: ({ row }) => sourceLabel[row.original.source] },
+      { id: "source", header: "来源", accessorKey: "source", meta: { priority: 6, width: 60 }, cell: ({ row }) => (row.original.source === "oidc" ? oidcName : sourceLabel[row.original.source]) },
       {
         id: "devpods",
         header: "DevPod",
@@ -130,7 +130,7 @@ export function UsersPage() {
       },
       { id: "policy", header: "策略", accessorFn: (u) => u.customPolicy, meta: { priority: 8, width: 60 }, cell: ({ row }) => (row.original.customPolicy ? <Badge tone="warm">自定义</Badge> : null) },
     ],
-    [def, now, filter],
+    [def, now, filter, oidcName],
   );
 
   const shown = items.filter(
@@ -172,12 +172,10 @@ export function UsersPage() {
         ))}
         <span className="flex-1" />
         <RefreshControl every={every} onEvery={setEvery} onRefresh={() => void q.refetch()} busy={q.isFetching} />
-        {!lark && (
-          <>
-            <Button onClick={() => setDialog("import")}>导入 CSV</Button>
-            <Button variant="primary" onClick={() => setDialog("new")}>+ 新建用户</Button>
-          </>
-        )}
+        <Button onClick={() => setDialog("import")}>导入 CSV</Button>
+        <Button variant="primary" onClick={() => setDialog("new")}>
+          + 新建用户
+        </Button>
       </div>
       {q.isError ? (
         <EmptyState tone="error" title="无法加载用户" hint={String(q.error)} />
@@ -193,7 +191,7 @@ export function UsersPage() {
           onRowClick={(u) => setUrl({ user: u.name }, "push")}
           empty={<EmptyState title={q.isLoading ? "加载中…" : "没有符合条件的用户"} />}
           bulkBar={(sel, clear) =>
-            (["setQuota", "setPolicy", "resetPassword", "hibernateAll"] as BatchOp[]).filter((op) => !lark || op !== "resetPassword").map((op) => (
+            (["setQuota", "setPolicy", "resetPassword", "hibernateAll"] as BatchOp[]).map((op) => (
               <Button key={op} variant={op === "resetPassword" || op === "hibernateAll" ? "danger" : "default"} onClick={() => setBatch({ op, names: sel.map((u) => u.name), clear })}>
                 {{ setQuota: "设配额", setPolicy: "设审计策略", resetPassword: "重置密码", hibernateAll: "休眠全部 DevPod" }[op]}
               </Button>

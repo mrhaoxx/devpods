@@ -18,7 +18,6 @@ import (
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/resource"
 	"k8s.io/apimachinery/pkg/types"
-	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	devpodv1alpha1 "github.com/mrhaoxx/devpod/api/v1alpha1"
 	"github.com/mrhaoxx/devpod/internal/access"
@@ -41,12 +40,7 @@ func (s *Server) handleMe(w http.ResponseWriter, r *http.Request) {
 	var u devpodv1alpha1.User
 	userPtr := &u
 	hasPassword := false
-	reader := client.Reader(s.Client)
-	if sess.Src == SignedInWithLark {
-		// The cache may still have the name from before this login.
-		reader = s.Reader
-	}
-	if err := reader.Get(r.Context(), types.NamespacedName{Name: sess.User}, &u); err != nil {
+	if err := s.Client.Get(r.Context(), types.NamespacedName{Name: sess.User}, &u); err != nil {
 		userPtr = nil
 	} else {
 		hasPassword = u.Spec.PasswordHash != ""
@@ -145,8 +139,8 @@ func (s *Server) handleMe(w http.ResponseWriter, r *http.Request) {
 			"pubkeySelfService": s.PubkeySelfService,
 			"kore":              s.KoreEnabled,
 			"clusters":          s.Clusters != nil,
-			"passwordAuth":      s.passwordManagementEnabled(),
-			"larkAuth":          s.Lark != nil,
+			"passwordAuth":      s.PasswordAuth,
+			"oidcAuth":          s.OIDC != nil,
 			"audit":             s.Audit != nil,
 			"telemetry":         s.Live != nil && s.Live.Hub != nil,
 			"webshell":          s.Webshell != nil,
@@ -165,13 +159,16 @@ func (s *Server) handleMe(w http.ResponseWriter, r *http.Request) {
 	if s.CLIUser != "" && (s.CLI != nil || len(s.CLIKey) > 0) {
 		me["cli"] = s.CLIUser
 	}
+	if s.OIDC != nil {
+		me["oidcName"] = s.OIDC.name // what the provider is called
+	}
 	// All token scopes can call /api/me. Keep personal details browser-only.
 	if sess.Via == "" {
 		me["loginMethod"] = sess.Src
 		if userPtr != nil {
 			me["displayName"] = u.Spec.DisplayName
-			if sess.Src == SignedInWithLark && sess.Binding == larkBinding(&u) {
-				me["larkDisplayName"] = u.Annotations[larkNameKey]
+			if sess.Src == SignedInWithOIDC && sess.Binding == oidcBinding(&u) {
+				me["oidcDisplayName"] = u.Annotations[oidcNameKey]
 			}
 		}
 	}

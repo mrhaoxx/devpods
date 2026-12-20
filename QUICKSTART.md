@@ -226,28 +226,28 @@ Per-user quotas live on `User.spec.quota` (defaults from
 `webui.defaultQuota`). Quota is webui-layer policy — anyone holding a
 kubeconfig bypasses it.
 
-### One Portal (Feishu / Lark) sign-in
+### Sign-in by an OIDC provider
 
-Leave `webui.larkAuth.enabled` off to keep the existing login methods.
-When enabled, One Portal is the only browser sign-in method. SSH, the CLI
+Leave `webui.oidc.enabled` off to keep the existing login methods. When
+enabled, the provider is the only browser sign-in method. SSH, the CLI
 and API tokens keep their existing authentication.
 
-Register the application in One Portal, configure its allowed employee
-groups, and use these URLs for the console in this example.
+Register the console with the provider as a confidential client
+(authorization code with PKCE), with these URLs in this example.
 
-| One Portal setting | Value |
+| Provider setting | Value |
 |---|---|
-| Application entry | `https://devpod.example.com/auth/lark/login` |
-| Redirect URI | `https://devpod.example.com/auth/lark/callback` |
-| Scope | `openid` |
+| Sign-in entry (where one is asked for) | `https://devpod.example.com/auth/oidc/login` |
+| Redirect URI | `https://devpod.example.com/auth/oidc/callback` |
+| Scopes | `openid` and those of `webui.oidc.scopes` (default `profile`) |
 
-Use the complete issuer URL supplied by the portal, including its path.
-Use HTTPS for both the portal and the console. Loopback HTTP is supported
-for local testing. Store the client secret in the system namespace.
+Use the complete issuer URL, including its path. Use HTTPS for both the
+provider and the console; loopback HTTP is supported for local testing.
+Store the client secret in the system namespace.
 
 ```bash
-kubectl -n devpod-system create secret generic devpod-webui-lark \
-    --from-file=client-secret=/path/to/one-portal-client-secret
+kubectl -n devpod-system create secret generic devpod-webui-oidc \
+    --from-file=client-secret=/path/to/client-secret
 ```
 
 Merge this into the existing Helm values. Keep the shared session key
@@ -258,15 +258,17 @@ webui:
   enabled: true
   baseURL: https://devpod.example.com
   sessionKeySecret: {name: devpod-webui-session}
-  larkAuth:
+  oidc:
     enabled: true
-    issuerURL: https://portal.example.com/hydra
+    name: 飞书            # what the console calls it: "使用 飞书 登录"
+    issuerURL: https://sso.example.com/hydra
     clientID: devpods
-    clientSecretSecret: {name: devpod-webui-lark}
+    clientSecretSecret: {name: devpod-webui-oidc}
+    scopes: [profile]    # besides openid; [] asks for openid alone
 ```
 
-On first sign-in, employees can choose a new username or prove ownership
-of an existing User and confirm the link. Keep any of the following
+On first sign-in, a person chooses a new username or proves ownership
+of an existing User and confirms the link. Keep any of the following
 settings enabled to offer them **only for account verification**.
 
 | Setting | Verification |
@@ -279,23 +281,26 @@ Verification requires an existing User object. Before switching, create
 User objects for directory-only accounts that need to retain their names
 and access. Reserve any names referenced by existing grants or resources.
 With no verification method enabled, only new registration is offered.
-Password creation, reset and CSV import are disabled in this mode.
+With `webui.passwordAuth` on, admins still create users, reset passwords
+and import CSV in the console; such an account is then linked by its
+password.
 
-A link stores the portal subject (Feishu User ID) in `User.spec.oidcSubject`
-and the issuer in the `devpod.io/oidc-issuer` annotation. Linking preserves
-the existing username, keys, quota and admin status. The chart installs
-a Lease named `devpod-lark-bindings` in the DevPods namespace to serialize
-binding updates across replicas. No CRD upgrade is needed.
+A link stores the provider's subject (the `sub` claim) in
+`User.spec.oidcSubject` and the issuer in the `devpod.io/oidc-issuer`
+annotation. Linking preserves the existing username, keys, quota and admin
+status. No CRD upgrade is needed. An identity is linked to one User: of
+two links made at the same moment for one identity, one or both are taken
+back and the person tries again; an identity found on two Users (written
+by hand) signs in as neither until one is cleared.
 
-On each One Portal sign-in, the console reads the employee name from
-`/api/v1/integrations/feishu/profile` on the issuer's origin. Serve this
-route alongside the Hydra endpoints. The console verifies both IDs and
-stores the name in the `devpod.io/lark-display-name` annotation. It also
-sets `User.spec.displayName` to that name, including on first registration
-or linking. Users cannot supply a name. Admin edits to the display label
-remain possible until the next successful name sync. If the profile is
-unavailable, sign-in continues without changing either field and the
-console retries on the next sign-in.
+The person's name is the ID token's `name` claim or, without one, the
+provider's UserInfo endpoint's. The console keeps it in the
+`devpod.io/oidc-display-name` annotation and sets `User.spec.displayName`
+to it at registration or linking and whenever the provider's name changes.
+Users cannot supply a name. A display name an admin sets stays until the
+provider's name next changes. If no name can be had, sign-in continues
+without changing either field and the console looks again on the next
+sign-in.
 
 Admin access still comes from `webui.admins` or `User.spec.admin`.
 Names reserved by `webui.admins` cannot be self-registered. For a new
@@ -303,10 +308,11 @@ installation, have the intended admin register first, verify the binding
 and then grant admin rights to that username.
 
 The pending sign-in expires after 10 minutes. Subsequent logins go
-straight to the console. Portal sign-out and group changes do not revoke
-an existing console session (24 hours). To revoke Web access, remove
-portal access and invalidate the local binding. Deleting a User alone
-allows a still-authorized employee to register again.
+straight to the console. Signing out at the provider and changes of who
+it lets in do not revoke an existing console session (24 hours). To
+revoke Web access, remove the person's access at the provider and
+invalidate the local binding. Deleting a User alone allows a
+still-authorized person to register again.
 
 ---
 

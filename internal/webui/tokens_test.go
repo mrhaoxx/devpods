@@ -116,7 +116,7 @@ func TestAccessTokens(t *testing.T) {
 		}
 		call("GET", "/api/devpods/tk-alice-dev1", read, "", http.StatusOK)
 		me := call("GET", "/api/me", read, "", http.StatusOK)
-		if me["displayName"] != nil || me["larkDisplayName"] != nil || me["loginMethod"] != nil {
+		if me["displayName"] != nil || me["oidcDisplayName"] != nil || me["loginMethod"] != nil {
 			t.Fatal("browser profile returned to API token")
 		}
 		call("PATCH", "/api/devpods/tk-alice-dev1", read, `{"running":false}`, http.StatusForbidden)

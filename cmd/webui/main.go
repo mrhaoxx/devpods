@@ -49,9 +49,11 @@ func main() {
 		listen           string
 		dpDir            string
 		issuerURL        string
-		larkIssuer       string
-		larkClientID     string
-		larkSecretFile   string
+		oidcIssuer       string
+		oidcClientID     string
+		oidcSecretFile   string
+		oidcName         string
+		oidcScopes       string
 		clientID         string
 		clientSecretFile string
 		redirectURL      string
@@ -76,9 +78,11 @@ func main() {
 	)
 	flag.StringVar(&listen, "listen", ":8080", "HTTP listen address")
 	flag.StringVar(&dpDir, "dp-dir", "/usr/share/devpod/dp", "where the dp program is, one <os>-<arch>/dp each, served at /dp/download/<os>/<arch> (empty: none)")
-	flag.StringVar(&larkIssuer, "lark-issuer-url", "", "One Portal issuer (requires Lark for all browser logins)")
-	flag.StringVar(&larkClientID, "lark-client-id", "", "One Portal client ID")
-	flag.StringVar(&larkSecretFile, "lark-client-secret-file", "", "file containing the One Portal client secret")
+	flag.StringVar(&oidcIssuer, "oidc-issuer-url", "", "OIDC issuer URL: when set, the only browser sign-in (the other methods then only prove who owns an existing account)")
+	flag.StringVar(&oidcClientID, "oidc-client-id", "", "OIDC client id (required with --oidc-issuer-url)")
+	flag.StringVar(&oidcSecretFile, "oidc-client-secret-file", "", "file containing the OIDC client secret (required with --oidc-issuer-url)")
+	flag.StringVar(&oidcName, "oidc-name", "OIDC", "what the OIDC provider is called in the console")
+	flag.StringVar(&oidcScopes, "oidc-scopes", "profile", "comma-separated scopes asked of the OIDC provider besides openid")
 	flag.StringVar(&issuerURL, "gitlab-issuer-url", "", "GitLab OIDC issuer URL (enables OAuth when set)")
 	flag.StringVar(&clientID, "oauth-client-id", "", "OAuth application client id (required for OAuth)")
 	flag.StringVar(&clientSecretFile, "oauth-client-secret-file", "", "file containing the OAuth client secret (required for OAuth)")
@@ -135,8 +139,8 @@ func main() {
 	// OAuth is enabled when its issuer URL is set; password auth is an
 	// independent switch. At least one must be on.
 	oauthEnabled := issuerURL != ""
-	if !oauthEnabled && !passwordAuth && !ldapAuth && larkIssuer == "" {
-		fatal(fmt.Errorf("no login method enabled: set --password-auth, --ldap-auth, --gitlab-issuer-url or --lark-issuer-url"))
+	if !oauthEnabled && !passwordAuth && !ldapAuth && oidcIssuer == "" {
+		fatal(fmt.Errorf("no login method enabled: set --password-auth, --ldap-auth, --gitlab-issuer-url or --oidc-issuer-url"))
 	}
 	if sessionKeyFile == "" {
 		fatal(fmt.Errorf("--session-key-file is required"))
@@ -374,25 +378,27 @@ func main() {
 		}
 		srv.OAuth = oauth
 	}
-	if larkIssuer != "" {
-		if larkClientID == "" || larkSecretFile == "" || externalURL == "" {
-			fatal(fmt.Errorf("Lark requires --lark-client-id, --lark-client-secret-file and --external-url"))
+	if oidcIssuer != "" {
+		if oidcClientID == "" || oidcSecretFile == "" || externalURL == "" {
+			fatal(fmt.Errorf("--oidc-issuer-url requires --oidc-client-id, --oidc-client-secret-file and --external-url"))
 		}
-		secret, err := os.ReadFile(larkSecretFile)
+		secret, err := os.ReadFile(oidcSecretFile)
 		if err != nil || strings.TrimSpace(string(secret)) == "" {
-			fatal(fmt.Errorf("cannot read non-empty Lark client secret from %s", larkSecretFile))
+			fatal(fmt.Errorf("cannot read a non-empty OIDC client secret from %s", oidcSecretFile))
 		}
-		srv.Lark, err = webui.NewLark(ctx, webui.OAuthConfig{
-			IssuerURL:    larkIssuer,
-			ClientID:     larkClientID,
+		srv.OIDC, err = webui.NewOIDC(ctx, webui.OIDCConfig{
+			Name:         oidcName,
+			IssuerURL:    oidcIssuer,
+			ClientID:     oidcClientID,
 			ClientSecret: strings.TrimSpace(string(secret)),
-			RedirectURL:  strings.TrimRight(externalURL, "/") + "/auth/lark/callback",
+			RedirectURL:  strings.TrimRight(externalURL, "/") + "/auth/oidc/callback",
+			Scopes:       strings.Split(oidcScopes, ","),
 		})
 		if err != nil {
 			fatal(err)
 		}
 	}
-	slog.Info("auth methods", "lark", srv.Lark != nil, "password", passwordAuth, "ldap", ldapAuth, "oauth", oauthEnabled, "secureCookies", srv.SecureCookies)
+	slog.Info("auth methods", "oidc", srv.OIDC != nil, "password", passwordAuth, "ldap", ldapAuth, "oauth", oauthEnabled, "secureCookies", srv.SecureCookies)
 
 	httpSrv := &http.Server{Addr: listen, Handler: srv.Routes(), ReadHeaderTimeout: 5 * time.Second}
 	go func() {

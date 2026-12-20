@@ -212,7 +212,7 @@ export type AdminUserRow = {
   clusters?: Record<string, UserInCluster>;
   liveUsage?: { cpu: number; mem: number; gpu: number; devpodsRunning: number };
   lastSession?: string;
-  source: "lark" | "oidc" | "password" | "ldap";
+  source: "oidc" | "password" | "ldap";
   customPolicy: boolean;
   pubkeys: number;
 };

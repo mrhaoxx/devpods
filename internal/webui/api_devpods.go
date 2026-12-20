@@ -96,7 +96,7 @@ type Server struct {
 	NS           string      // devpods namespace
 	Sessions     *SessionManager
 	OAuth        *OAuth
-	Lark         *Lark // when set, old sign-in methods can only prove account ownership
+	OIDC         *OIDC // when set, the only sign-in: the others only prove who owns an account
 	DefaultQuota devpodv1alpha1.UserQuota
 	KoreEnabled  bool
 	Origin       string // allowed Origin for mutating requests
@@ -289,16 +289,15 @@ func (s *Server) sessionFrom(w http.ResponseWriter, r *http.Request) (Session, b
 // stands. A password user whose object is gone has been deleted: their
 // password went with it, and so does the session.
 func (s *Server) refreshSession(ctx context.Context, sess Session) (Session, error) {
-	if s.Lark != nil || sess.Src == SignedInWithLark {
-		if s.Lark == nil || sess.Src != SignedInWithLark {
+	if s.OIDC != nil || sess.Src == SignedInWithOIDC {
+		if s.OIDC == nil || sess.Src != SignedInWithOIDC {
 			return Session{}, errors.New("login method changed")
 		}
-		var u devpodv1alpha1.User
-		if err := s.Reader.Get(ctx, types.NamespacedName{Name: sess.User}, &u); err != nil ||
-			u.DeletionTimestamp != nil || u.Spec.OIDCSubject == "" || u.Annotations[larkIssuerKey] != s.Lark.issuer || sess.Binding != larkBinding(&u) {
-			return Session{}, errors.New("Lark account binding unavailable")
+		u, ok := s.boundUser(ctx, sess)
+		if !ok {
+			return Session{}, errors.New("this sign-in's account binding no longer stands")
 		}
-		sess.Admin = s.adminFor(sess.User, &u)
+		sess.Admin = s.adminFor(sess.User, u)
 		return sess, nil
 	}
 	var u devpodv1alpha1.User

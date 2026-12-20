@@ -231,7 +231,7 @@ webui:
   kore: auto                     # auto | on | off
   # Built-in username+password login (independent of OAuth). Admins
   # create users in the UI; who is an admin is set via kubectl
-  # (User.spec.admin). At least one of passwordAuth / ldapAuth / gitlab.issuerURL / larkAuth.enabled
+  # (User.spec.admin). At least one of passwordAuth / ldapAuth / gitlab.issuerURL / oidc.enabled
   # must be enabled.
   passwordAuth: false
   passwordMinLength: 8
@@ -270,14 +270,17 @@ webui:
     enabled: false
     publicKey: ""                # "ssh-ed25519 AAAA…"
     gatewayHostKey: ""           # optional: pin the gateway's host key
-  # When enabled, only One Portal signs in browsers. Existing password,
-  # LDAP and GitLab settings are used solely to verify account ownership.
-  # Register <baseURL>/auth/lark/callback in One Portal.
-  larkAuth:
+  # An OIDC provider as the only browser sign-in. A person's first sign-in
+  # takes a new username or binds an existing account; passwordAuth,
+  # ldapAuth and gitlab, where set, then only prove who owns that account.
+  # Register <baseURL>/auth/oidc/callback with the provider.
+  oidc:
     enabled: false
+    name: ""                     # what the console calls it ("使用 <name> 登录"); default OIDC
     issuerURL: ""
     clientID: ""
     clientSecretSecret: {name: ""} # key "client-secret" in namespaces.system
+    scopes: [profile]            # asked besides openid; the person's name is the name claim
   gitlab:
     issuerURL: ""
     clientID: ""

@@ -26,7 +26,7 @@ type Session struct {
 	// Src is how they signed in (SignedInWith…; "" in a cookie from
 	// before it was kept).
 	Src     string `json:"s,omitempty"`
-	Binding string `json:"b,omitempty"` // digest of the Lark binding and User UID
+	Binding string `json:"b,omitempty"` // digest of the OIDC binding and User UID
 
 	// Token is set when the request came with a personal access token
 	// (never part of the cookie): its scopes and DevPod limits apply.
@@ -69,7 +69,7 @@ const (
 	SignedInWithPassword = "password" // the console's own password
 	SignedInWithLDAP     = "ldap"
 	SignedInWithOAuth    = "oauth"
-	SignedInWithLark     = "lark"
+	SignedInWithOIDC     = "oidc"
 )
 
 // Mint returns "<b64url(json)>.<b64url(hmac)>".
