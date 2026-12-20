@@ -254,8 +254,8 @@ webui:
   sessionKeySecret: {name: devpod-webui-session}
   oidc:
     enabled: true
-    name: 飞书            # what the console calls it: "使用 飞书 登录"
-    issuerURL: https://sso.example.com/hydra
+    name: GitLab        # what the console calls it: "使用 GitLab 登录"
+    issuerURL: https://gitlab.example.com
     clientID: devpods
     clientSecretSecret: {name: devpod-webui-oidc}
     scopes: [profile]    # besides openid; [] asks for openid alone

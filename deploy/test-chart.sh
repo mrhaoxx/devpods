@@ -41,10 +41,10 @@ lacks defaults "--gitlab-"
 lacks defaults "--user-prefix"
 
 OIDC=(--set webui.enabled=true --set webui.baseURL=https://ui.example.org --set webui.sessionKeySecret.name=sk
-      --set webui.oidc.enabled=true --set webui.oidc.issuerURL=https://sso.example.org/hydra
+      --set webui.oidc.enabled=true --set webui.oidc.issuerURL=https://sso.example.org/realms/main
       --set webui.oidc.clientID=devpods --set webui.oidc.clientSecretSecret.name=sso-oidc)
 render oidc "${OIDC[@]}"
-docHas oidc Deployment devpod-webui "--oidc-issuer-url=https://sso.example.org/hydra"
+docHas oidc Deployment devpod-webui "--oidc-issuer-url=https://sso.example.org/realms/main"
 docHas oidc Deployment devpod-webui "--oidc-client-id=devpods"
 docHas oidc Deployment devpod-webui "--oidc-client-secret-file=/etc/devpod/webui/oidc/client-secret"
 docHas oidc Deployment devpod-webui "--oidc-scopes=profile"
@@ -52,8 +52,8 @@ docHas oidc Deployment devpod-webui "secretName: sso-oidc"
 lacks oidc "--oidc-name"
 lacks oidc "--password-auth"
 lacks oidc "kind: Lease"
-render oidc-link "${OIDC[@]}" --set webui.oidc.name=飞书 --set 'webui.oidc.scopes={profile,email}' --set webui.passwordAuth=true
-docHas oidc-link Deployment devpod-webui "--oidc-name=飞书"
+render oidc-link "${OIDC[@]}" --set webui.oidc.name=GitLab --set 'webui.oidc.scopes={profile,email}' --set webui.passwordAuth=true
+docHas oidc-link Deployment devpod-webui "--oidc-name=GitLab"
 docHas oidc-link Deployment devpod-webui "--oidc-scopes=profile,email"
 docHas oidc-link Deployment devpod-webui "--password-auth=true"
 docHas oidc-link Deployment devpod-webui "secretName: sso-oidc"

@@ -106,7 +106,7 @@ func oidcSetupIssuer(t *testing.T, f *fakeIssuer) (*webui.Server, *oidcBrowser) 
 	setupSuite(t)
 	s, _ := newServer(t)
 	var err error
-	s.OIDC, err = webui.NewOIDC(context.Background(), webui.OIDCConfig{Name: "飞书", IssuerURL: f.srv.URL, ClientID: "webui-client", ClientSecret: "secret",
+	s.OIDC, err = webui.NewOIDC(context.Background(), webui.OIDCConfig{Name: "GitLab", IssuerURL: f.srv.URL, ClientID: "webui-client", ClientSecret: "secret",
 		RedirectURL: "https://ui.example.com/auth/oidc/callback", Scopes: []string{"profile"}})
 	if err != nil {
 		t.Fatal(err)
@@ -139,7 +139,7 @@ func (b *oidcBrowser) meEventually(key string, want any) map[string]any {
 func TestOIDCRegistration(t *testing.T) {
 	s, b := oidcSetup(t)
 	cfg := b.request("/api/auth/config", "", 200).Body.String()
-	if !strings.Contains(cfg, `"oidc":true`) || !strings.Contains(cfg, `"oidcName":"飞书"`) || strings.Contains(cfg, `"password":true`) {
+	if !strings.Contains(cfg, `"oidc":true`) || !strings.Contains(cfg, `"oidcName":"GitLab"`) || strings.Contains(cfg, `"password":true`) {
 		t.Fatal(cfg)
 	}
 	if !strings.Contains(cfg, `"adminPassword":true`) {
@@ -161,7 +161,7 @@ func TestOIDCRegistration(t *testing.T) {
 	b.request(callback, "", 400)
 	b.request("/api/me", "", 401)
 	b.request("/api/auth/oidc/register", `{"username":"alice"}`, 403)
-	if p := b.pending(); p["displayName"] != "张三" || p["provider"] != "飞书" {
+	if p := b.pending(); p["displayName"] != "张三" || p["provider"] != "GitLab" {
 		t.Fatalf("pending without the provider's name of the person or of itself: %v", p)
 	}
 	b.request("/api/auth/oidc/register", `{"username":"alice","displayName":"other"}`, 400)
@@ -261,7 +261,7 @@ func TestOIDCProof(t *testing.T) {
 				t.Fatalf("admin display name edit failed or changed the provider name: %d", rec.Code)
 			}
 			me := b.meEventually("displayName", "Alias")
-			if me["user"] != u.Name || me["loginMethod"] != "oidc" || me["oidcDisplayName"] != "张三" || me["oidcName"] != "飞书" {
+			if me["user"] != u.Name || me["loginMethod"] != "oidc" || me["oidcDisplayName"] != "张三" || me["oidcName"] != "GitLab" {
 				t.Fatalf("profile does not distinguish account and provider names: %v", me)
 			}
 			// the provider's name has not changed: the admin's edit stays

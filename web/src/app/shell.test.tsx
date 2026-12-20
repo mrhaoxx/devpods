@@ -27,12 +27,12 @@ describe("console shell and routes", () => {
 
   it("shows a read-only profile, keeping the display name and the provider's apart", async () => {
     stubFetch({ "/api/me/pubkeys": { pubkeys: [] }, "/api/devpods": empty });
-    const me = stubMe({ displayName: "小张", oidcDisplayName: "张三", loginMethod: "oidc", oidcName: "飞书" });
+    const me = stubMe({ displayName: "小张", oidcDisplayName: "张三", loginMethod: "oidc", oidcName: "GitLab" });
     me.features.oidcAuth = true;
     me.features.passwordAuth = false;
     renderWithProviders(app(), { route: "/settings", me });
     const profile = (await screen.findByRole("heading", { name: "个人信息" })).closest("section")!;
-    for (const text of ["alice", "小张", "飞书", "飞书 姓名", "张三", "普通用户"]) {
+    for (const text of ["alice", "小张", "GitLab", "GitLab 姓名", "张三", "普通用户"]) {
       expect(within(profile).getByText(text)).toBeTruthy();
     }
     expect(profile.querySelector("input, select, textarea, button, [contenteditable]")).toBeNull();

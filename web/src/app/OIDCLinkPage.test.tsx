@@ -4,16 +4,16 @@ import { renderWithProviders, stubFetch } from "../test/render";
 import { OIDCLinkPage } from "./OIDCLinkPage";
 import { LoginPage } from "./LoginPage";
 
-const pending = { provider: "飞书", flow: "id", subject: "usr", displayName: "张三", ldap: true, password: true };
+const pending = { provider: "GitLab", flow: "id", subject: "usr", displayName: "张三", ldap: true, password: true };
 const failure = (message: string) => new Response(JSON.stringify({ code: "CONFLICT", message }), { status: 409 });
 
 describe("OIDC login", () => {
   afterEach(() => vi.unstubAllGlobals());
 
-  it("offers only the portal on the login page", async () => {
-    stubFetch({ "/api/auth/config": { oidc: true, oidcName: "飞书", password: false } });
+  it("offers only the provider on the login page", async () => {
+    stubFetch({ "/api/auth/config": { oidc: true, oidcName: "GitLab", password: false } });
     renderWithProviders(<LoginPage />);
-    expect((await screen.findByText("使用 飞书 登录")).getAttribute("href")).toBe("/auth/oidc/login");
+    expect((await screen.findByText("使用 GitLab 登录")).getAttribute("href")).toBe("/auth/oidc/login");
     expect(screen.queryByLabelText("密码")).toBeNull();
   });
 
@@ -37,7 +37,7 @@ describe("OIDC login", () => {
       });
       renderWithProviders(<OIDCLinkPage />);
       fireEvent.click(await screen.findByText("绑定已有账号"));
-      expect(screen.getByText("飞书 姓名 · 张三")).toBeTruthy();
+      expect(screen.getByText("GitLab 姓名 · 张三")).toBeTruthy();
       fireEvent.click(screen.getByText(method === "ldap" ? "使用 LDAP 验证" : "使用用户名密码验证"));
       fireEvent.change(screen.getByLabelText("DevPods 用户名"), { target: { value: "alice" } });
       fireEvent.change(screen.getByLabelText(method === "ldap" ? "LDAP 密码" : "原账号密码"), { target: { value: "pass" } });
