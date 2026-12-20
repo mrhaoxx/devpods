@@ -18,6 +18,14 @@ describe("OIDC login", () => {
     expect(screen.queryByLabelText("密码")).toBeNull();
   });
 
+  it("keeps the password form for admins behind a link", async () => {
+    stubFetch({ "/api/auth/config": { oidc: true, oidcName: "GitLab", adminPassword: true, password: false, oauth: false } });
+    renderWithProviders(<LoginPage />);
+    fireEvent.click(await screen.findByText("管理员密码登录"));
+    expect(screen.getByLabelText("密码")).toBeTruthy();
+    expect(screen.getByText("使用 GitLab 登录").getAttribute("href")).toBe("/auth/oidc/login");
+  });
+
   for (const method of ["password", "ldap"] as const) {
     it(`verifies ${method} separately and only confirms the server's target`, async () => {
       const calls = stubFetch({

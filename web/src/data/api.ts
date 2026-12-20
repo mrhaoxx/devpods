@@ -88,7 +88,8 @@ export function sshUser(me: Me | undefined, owner: string, name: string, cluster
   return `${login}${suffix ? `+${suffix}` : ""}`;
 }
 
-export type AuthConfig = { password: boolean; oauth: boolean; oidc?: boolean; oidcName?: string };
+/** adminPassword: where sign-in is by an OIDC provider, admins may still use a password */
+export type AuthConfig = { password: boolean; oauth: boolean; oidc?: boolean; oidcName?: string; adminPassword?: boolean };
 
 export type OIDCPending = {
   /** what the provider is called */

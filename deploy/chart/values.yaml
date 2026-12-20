@@ -270,7 +270,7 @@ webui:
     enabled: false
     publicKey: ""                # "ssh-ed25519 AAAA…"
     gatewayHostKey: ""           # optional: pin the gateway's host key
-  # An OIDC provider as the only browser sign-in. A person's first sign-in
+  # Browser sign-in by an OIDC provider (a password then signs in admins only). A person's first sign-in
   # takes a new username or binds an existing account; passwordAuth,
   # ldapAuth and gitlab, where set, then only prove who owns that account.
   # Register <baseURL>/auth/oidc/callback with the provider.

@@ -229,7 +229,9 @@ kubeconfig bypasses it.
 ### Sign-in by an OIDC provider
 
 Leave `webui.oidc.enabled` off to keep the existing login methods. When
-enabled, the provider is the only browser sign-in method. SSH, the CLI
+enabled, people sign in to the console by the provider; where
+`webui.passwordAuth` or `webui.ldapAuth` is on, a password still signs in
+an admin, and only an admin. SSH, the CLI
 and API tokens keep their existing authentication.
 
 Register the console with the provider as a confidential client

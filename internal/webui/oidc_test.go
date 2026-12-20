@@ -143,7 +143,9 @@ func TestOIDCRegistration(t *testing.T) {
 	if !strings.Contains(cfg, `"oidc":true`) || !strings.Contains(cfg, `"oidcName":"飞书"`) || strings.Contains(cfg, `"password":true`) || strings.Contains(cfg, `"oauth":true`) {
 		t.Fatal(cfg)
 	}
-	b.request("/api/auth/password", `{}`, 404)
+	if !strings.Contains(cfg, `"adminPassword":true`) {
+		t.Fatal(cfg)
+	}
 	b.request("/auth/login", "", 401)
 	b.request("/auth/callback", "", 401)
 	b.request("/api/auth/oidc/verify/password", `{}`, 401)
@@ -282,6 +284,61 @@ func TestOIDCProof(t *testing.T) {
 				t.Fatalf("admin could not create a user in OIDC mode: %d %s", rec.Code, rec.Body)
 			}
 		})
+	}
+}
+
+// Where sign-in is by the provider, a password still signs an admin in —
+// an admin alone, for as long as they are one.
+func TestOIDCAdminPassword(t *testing.T) {
+	s, b := oidcSetup(t)
+	ctx := context.Background()
+	hash, err := webui.HashPassword("password", 8)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"boss", "plain"} {
+		u := &devpodv1alpha1.User{ObjectMeta: metav1.ObjectMeta{Name: name}, Spec: devpodv1alpha1.UserSpec{PasswordHash: hash, Admin: name == "boss"}}
+		if err := s.Client.Create(ctx, u); err != nil {
+			t.Fatal(err)
+		}
+		waitUser(t, name)
+	}
+	b.request("/api/auth/password", `{"username":"plain","password":"password"}`, 403)
+	b.request("/api/auth/password", `{"username":"boss","password":"wrong"}`, 401)
+	if b.cookies[webui.SessionCookie] != nil {
+		t.Fatal("a session without an admin's password")
+	}
+	// a directory person who is no admin: refused, and no User object made
+	b.request("/api/auth/password", `{"username":"missing","password":"directory"}`, 403)
+	b.request("/api/auth/password", `{"username":"boss","password":"password"}`, 200)
+	var me map[string]any
+	if err := json.Unmarshal(b.request("/api/me", "", 200).Body.Bytes(), &me); err != nil || me["admin"] != true || me["loginMethod"] != "password" {
+		t.Fatalf("%v %v", me, err)
+	}
+	var users devpodv1alpha1.UserList
+	if err := s.Reader.List(ctx, &users); err != nil || len(users.Items) != 2 {
+		t.Fatalf("users: %d %v", len(users.Items), err)
+	}
+	// no longer an admin: the session goes
+	boss := getUser(t, "boss")
+	boss.Spec.Admin = false
+	if err := s.Client.Update(ctx, &boss); err != nil {
+		t.Fatal(err)
+	}
+	for i := 0; b.request("/api/me", "", 0).Code != 401; i++ {
+		if i == 100 {
+			t.Fatal("a password session outlived its admin")
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+	// one of --admins with no password of their own cannot be signed in as
+	b.request("/api/auth/password", `{"username":"reserved","password":"password"}`, 401)
+	// password sign-in off: no form for admins either
+	s.PasswordAuth, s.LDAPAuth = false, nil
+	b.h = s.Routes()
+	b.request("/api/auth/password", `{"username":"boss","password":"password"}`, 404)
+	if cfg := b.request("/api/auth/config", "", 200).Body.String(); !strings.Contains(cfg, `"adminPassword":false`) {
+		t.Fatal(cfg)
 	}
 }
 

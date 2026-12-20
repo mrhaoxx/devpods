@@ -82,8 +82,10 @@ func (s *Server) clearSessionCookie(w http.ResponseWriter) {
 
 func (s *Server) handleAuthConfig(w http.ResponseWriter, r *http.Request) {
 	if s.OIDC != nil {
-		// the only way in; the others stay to prove who owns an account
-		s.writeJSON(w, http.StatusOK, map[string]any{"oidc": true, "oidcName": s.OIDC.name, "password": false, "ldap": false, "oauth": false})
+		// how people sign in; the others stay to prove who owns an account,
+		// and the name-and-password form for admins
+		s.writeJSON(w, http.StatusOK, map[string]any{"oidc": true, "oidcName": s.OIDC.name, "adminPassword": s.PasswordAuth || s.LDAPAuth != nil,
+			"password": false, "ldap": false, "oauth": false})
 		return
 	}
 	s.writeJSON(w, http.StatusOK, map[string]bool{
@@ -96,12 +98,23 @@ func (s *Server) handleAuthConfig(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handlePasswordLogin(w http.ResponseWriter, r *http.Request) {
-	if s.OIDC != nil || (!s.PasswordAuth && s.LDAPAuth == nil) {
+	if !s.PasswordAuth && s.LDAPAuth == nil {
 		s.writeErr(w, http.StatusNotFound, "NOT_FOUND", "password login is disabled", nil)
 		return
 	}
 	name, userPtr, src := s.verifyCredentials(w, r, "")
 	if name == "" {
+		return
+	}
+	if s.OIDC != nil {
+		// sign-in is by the provider: a password signs in an admin alone
+		// (and leaves no User object behind)
+		if !s.adminFor(name, userPtr) {
+			s.writeErr(w, http.StatusForbidden, "ADMIN_ONLY", "只有管理员可以用密码登录，请使用 "+s.OIDC.name+" 登录", nil)
+			return
+		}
+		s.setSession(w, name, true, src)
+		s.writeJSON(w, http.StatusOK, map[string]any{"user": name})
 		return
 	}
 	// A first sign-in from the directory leaves a User object (no keys, no

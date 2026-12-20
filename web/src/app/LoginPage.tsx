@@ -21,6 +21,8 @@ export function LoginPage() {
   const [password, setPassword] = useState("");
   const [err, setErr] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  // where sign-in is by an OIDC provider: the password form, for admins, on request
+  const [adminForm, setAdminForm] = useState(false);
 
   useEffect(() => {
     authConfig()
@@ -57,7 +59,12 @@ export function LoginPage() {
             </a>
           )}
           {!cfg && err && <Notice>{err}</Notice>}
-          {cfg?.password && (
+          {cfg?.oidc && cfg.adminPassword && !adminForm && (
+            <button type="button" className="block w-full text-center text-xs text-muted hover:text-ink" onClick={() => setAdminForm(true)}>
+              管理员密码登录
+            </button>
+          )}
+          {(cfg?.password || (cfg?.adminPassword && adminForm)) && (
             <form onSubmit={submit} className="space-y-3">
               <Field label="用户名">
                 <Input value={username} onChange={(e) => setUsername(e.target.value)} autoComplete="username" className="mono" required />
