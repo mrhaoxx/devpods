@@ -45,7 +45,7 @@ func TestMeBrowserProfile(t *testing.T) {
 		u.Annotations = map[string]string{"devpod.io/oidc-display-name": "Old name"}
 	})
 	waitUser(t, "profile-test")
-	for _, method := range []string{webui.SignedInWithPassword, webui.SignedInWithLDAP, webui.SignedInWithOAuth, ""} {
+	for _, method := range []string{webui.SignedInWithPassword, webui.SignedInWithLDAP, ""} {
 		c := &http.Cookie{Name: webui.SessionCookie, Value: sm.MintFrom("profile-test", false, method, time.Now())}
 		rec := doJSON(t, s.HandleMeForTest(), "GET", "/api/me", nil, c, "")
 		var me map[string]any

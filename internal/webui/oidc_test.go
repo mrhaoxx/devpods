@@ -111,7 +111,6 @@ func oidcSetupIssuer(t *testing.T, f *fakeIssuer) (*webui.Server, *oidcBrowser) 
 	if err != nil {
 		t.Fatal(err)
 	}
-	s.OAuth, _ = newOAuthForTest(t, newFakeIssuer(t), "gl-", nil)
 	s.Admins = map[string]bool{"reserved": true}
 	s.PasswordAuth = true
 	s.LDAPAuth = &fakeDirectory{people: map[string]string{"gl-alice": "directory", "missing": "directory"}}
@@ -140,14 +139,12 @@ func (b *oidcBrowser) meEventually(key string, want any) map[string]any {
 func TestOIDCRegistration(t *testing.T) {
 	s, b := oidcSetup(t)
 	cfg := b.request("/api/auth/config", "", 200).Body.String()
-	if !strings.Contains(cfg, `"oidc":true`) || !strings.Contains(cfg, `"oidcName":"飞书"`) || strings.Contains(cfg, `"password":true`) || strings.Contains(cfg, `"oauth":true`) {
+	if !strings.Contains(cfg, `"oidc":true`) || !strings.Contains(cfg, `"oidcName":"飞书"`) || strings.Contains(cfg, `"password":true`) {
 		t.Fatal(cfg)
 	}
 	if !strings.Contains(cfg, `"adminPassword":true`) {
 		t.Fatal(cfg)
 	}
-	b.request("/auth/login", "", 401)
-	b.request("/auth/callback", "", 401)
 	b.request("/api/auth/oidc/verify/password", `{}`, 401)
 	b.request("/api/auth/oidc/register", `{}`, 401)
 	b.cookies[webui.SessionCookie] = forge(s.Sessions, "reserved", true)
@@ -212,7 +209,7 @@ func TestOIDCRegistration(t *testing.T) {
 }
 
 func TestOIDCProof(t *testing.T) {
-	for _, method := range []string{"password", "ldap", "gitlab"} {
+	for _, method := range []string{"password", "ldap"} {
 		t.Run(method, func(t *testing.T) {
 			s, b := oidcSetup(t)
 			ctx := context.Background()
@@ -237,13 +234,6 @@ func TestOIDCProof(t *testing.T) {
 				b.request("/api/auth/oidc/verify/ldap", `{"username":"missing","password":"directory"}`, 409)
 				b.request("/api/auth/oidc/verify/ldap", `{"username":"gl-alice","password":"password"}`, 401)
 				b.request("/api/auth/oidc/verify/ldap", `{"username":"gl-alice","password":"directory"}`, 200)
-			case "gitlab":
-				login := b.request("/auth/login", "", 302)
-				loc, err := url.Parse(login.Header().Get("Location"))
-				if err != nil {
-					t.Fatal(err)
-				}
-				b.request("/auth/callback?code=gitlab&state="+loc.Query().Get("state"), "", 302)
 			}
 			p = b.pending()
 			if p["username"] != "gl-alice" || p["method"] != method || p["proof"] == "" || b.cookies[webui.SessionCookie] != nil {
@@ -455,15 +445,9 @@ func TestOIDCStaleProof(t *testing.T) {
 	ctx := context.Background()
 	b.request(b.signIn(), "", 302)
 	b.pending()
-	// The first tab's GitLab callback must not prove ownership for the
-	// second tab's new sign-in, even with a valid state and code.
-	login := b.request("/auth/login", "", 302)
-	loc, err := url.Parse(login.Header().Get("Location"))
-	if err != nil {
-		t.Fatal(err)
-	}
+	// A second sign-in (another tab) begins anew: what the first tab still
+	// holds acts on nothing.
 	b.request(b.signIn(), "", 302)
-	b.request("/auth/callback?code=gitlab&state="+loc.Query().Get("state"), "", 400)
 	b.request("/api/auth/oidc/register", `{"username":"from-old-tab"}`, 403)
 	b.pending()
 
@@ -494,12 +478,11 @@ func TestOIDCOnly(t *testing.T) {
 	s, b := oidcSetup(t)
 	s.PasswordAuth = false
 	s.LDAPAuth = nil
-	s.OAuth = nil
 	s.SecureCookies = true
 	b.h = s.Routes()
 	b.request(b.signIn(), "", 302)
 	p := b.pending()
-	if p["password"] != false || p["gitlab"] != false || p["ldap"] != false {
+	if p["password"] != false || p["ldap"] != false {
 		t.Fatal(p)
 	}
 	b.request("/api/auth/oidc/verify/password", `{}`, 404)
@@ -512,7 +495,7 @@ func TestOIDCOnly(t *testing.T) {
 	b.request("/api/auth/oidc/register", `{"username":"alice"}`, 401)
 }
 
-func TestOIDCGitLabMissingUser(t *testing.T) {
+func TestOIDCIdentitySwitch(t *testing.T) {
 	s, b := oidcSetup(t)
 	// A user switching identities must finish onboarding before they
 	// can use the console in this browser again.
@@ -522,14 +505,10 @@ func TestOIDCGitLabMissingUser(t *testing.T) {
 	if b.cookies[webui.SessionCookie] != nil {
 		t.Fatal("old browser session survived identity switch")
 	}
-	login := b.request("/auth/login", "", 302)
-	loc, err := url.Parse(login.Header().Get("Location"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	cb := b.request("/auth/callback?code=gitlab&state="+loc.Query().Get("state"), "", 302)
-	if cb.Header().Get("Location") != "/login/link?error=gitlab" || b.pending()["proof"] != "" {
-		t.Fatal("unexpected GitLab link")
+	// proving a directory account that has no User here makes none
+	b.request("/api/auth/oidc/verify/ldap", `{"username":"missing","password":"directory"}`, 409)
+	if b.pending()["proof"] != "" {
+		t.Fatal("unexpected link")
 	}
 	var users devpodv1alpha1.UserList
 	if err := s.Reader.List(context.Background(), &users); err != nil || len(users.Items) != 0 {

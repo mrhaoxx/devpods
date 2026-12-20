@@ -11,7 +11,6 @@ import (
 	"log/slog"
 	"net/http"
 	"strconv"
-	"strings"
 	"time"
 
 	"golang.org/x/crypto/bcrypt"
@@ -85,7 +84,7 @@ func (s *Server) handleAuthConfig(w http.ResponseWriter, r *http.Request) {
 		// how people sign in; the others stay to prove who owns an account,
 		// and the name-and-password form for admins
 		s.writeJSON(w, http.StatusOK, map[string]any{"oidc": true, "oidcName": s.OIDC.name, "adminPassword": s.PasswordAuth || s.LDAPAuth != nil,
-			"password": false, "ldap": false, "oauth": false})
+			"password": false, "ldap": false})
 		return
 	}
 	s.writeJSON(w, http.StatusOK, map[string]bool{
@@ -93,7 +92,6 @@ func (s *Server) handleAuthConfig(w http.ResponseWriter, r *http.Request) {
 		// directory's, or both
 		"password": s.PasswordAuth || s.LDAPAuth != nil,
 		"ldap":     s.LDAPAuth != nil,
-		"oauth":    s.OAuth != nil,
 	})
 }
 
@@ -224,7 +222,7 @@ func (s *Server) handleChangePassword(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if u.Spec.PasswordHash == "" {
-		s.writeErr(w, http.StatusConflict, "NO_PASSWORD", "this account has no password (OAuth-only)", nil)
+		s.writeErr(w, http.StatusConflict, "NO_PASSWORD", "this account has no password", nil)
 		return
 	}
 	if !VerifyPassword(u.Spec.PasswordHash, req.OldPassword) {
@@ -251,17 +249,13 @@ type PasswordChecker interface {
 	Authenticate(ctx context.Context, username, password string) (bool, error)
 }
 
-// AdminSet: the names --admins makes admins — each as written and, with
-// a user prefix it lacks, as the console names that GitLab user. Every
-// check reads the name the console knows (sign-in and each refresh
-// alike), so a session is the same admin at both.
-func AdminSet(list []string, prefix string) map[string]bool {
+// AdminSet: the names --admins makes admins. Every check reads the name
+// the console knows (sign-in and each refresh alike), so a session is the
+// same admin at both.
+func AdminSet(list []string) map[string]bool {
 	out := map[string]bool{}
 	for _, a := range list {
 		out[a] = true
-		if prefix != "" && !strings.HasPrefix(a, prefix) {
-			out[prefix+a] = true
-		}
 	}
 	return out
 }

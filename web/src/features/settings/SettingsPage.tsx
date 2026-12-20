@@ -10,7 +10,7 @@ import { Tokens } from "./Tokens";
 import { Registries } from "./Registries";
 import { Cli } from "./Cli";
 
-const loginMethods = { password: "用户名密码", ldap: "LDAP", oauth: "GitLab" };
+const loginMethods = { password: "用户名密码", ldap: "LDAP" };
 
 function Profile({ me }: { me: Me }) {
   const provider = me.oidcName || "OIDC";
@@ -173,7 +173,7 @@ export function SettingsPage() {
       <Panel title="镜像仓库凭证">
         <Registries />
       </Panel>
-      {/* a password kept elsewhere (a directory's, GitLab's) is not changed here: nothing to show */}
+      {/* a password kept elsewhere (a directory's, an OIDC provider's) is not changed here: nothing to show */}
       {me.features.passwordAuth && me.hasPassword && (
         <Panel title="密码">
           <Password />

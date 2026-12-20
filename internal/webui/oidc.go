@@ -7,6 +7,7 @@ package webui
 import (
 	"context"
 	"crypto/hmac"
+	"crypto/rand"
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/json"
@@ -30,9 +31,7 @@ const (
 	oidcNameKey   = "devpod.io/oidc-display-name"
 	pendingCookie = "devpod_oidc_pending"
 	oidcFlow      = "devpod_oidc_flow"
-	gitLabFlow    = "devpod_oidc_gitlab"
 	linkPage      = "/login/link"
-	gitLabFailed  = linkPage + "?error=gitlab"
 	linkTTL       = 10 * time.Minute
 )
 
@@ -49,10 +48,11 @@ type OIDCConfig struct {
 // OIDC authenticates a provider's identity. Only an existing or newly
 // committed User binding turns that identity into a DevPods session.
 type OIDC struct {
-	name     string
-	issuer   string
-	provider *oidc.Provider
-	oauth    *OAuth
+	name      string
+	issuer    string
+	provider  *oidc.Provider
+	oauth2Cfg oauth2.Config
+	verifier  *oidc.IDTokenVerifier
 }
 
 // NewOIDC discovers the issuer.
@@ -80,7 +80,7 @@ func NewOIDC(ctx context.Context, cfg OIDCConfig) (*OIDC, error) {
 			scopes = append(scopes, sc)
 		}
 	}
-	return &OIDC{name: name, issuer: cfg.IssuerURL, provider: provider, oauth: &OAuth{
+	return &OIDC{name: name, issuer: cfg.IssuerURL, provider: provider,
 		oauth2Cfg: oauth2.Config{
 			ClientID:     cfg.ClientID,
 			ClientSecret: cfg.ClientSecret,
@@ -89,7 +89,7 @@ func NewOIDC(ctx context.Context, cfg OIDCConfig) (*OIDC, error) {
 			Scopes:       scopes,
 		},
 		verifier: provider.Verifier(&oidc.Config{ClientID: cfg.ClientID}),
-	}}, nil
+	}, nil
 }
 
 // displayName is the person's name as the provider has it: the ID token's
@@ -139,10 +139,6 @@ func (s *Server) oidcRoutes(mux *http.ServeMux) {
 	if s.LDAPAuth != nil {
 		mux.HandleFunc("POST /api/auth/oidc/verify/ldap", s.withPending(s.verifyOIDCPassword(SignedInWithLDAP)))
 	}
-	if s.OAuth != nil {
-		mux.HandleFunc("GET /auth/login", s.withPending(s.startGitLabProof))
-		mux.HandleFunc("GET /auth/callback", s.withPending(s.gitLabProof))
-	}
 }
 
 // Temporary cookies are signed in distinct domains from each other and from
@@ -156,8 +152,8 @@ type oidcPending struct {
 }
 
 type loginFlow struct {
-	State, Verifier, Nonce, PendingID string
-	Expires                           int64
+	State, Verifier, Nonce string
+	Expires                int64
 }
 
 // HTTPS deployments may share a parent domain with user-controlled
@@ -194,47 +190,32 @@ func (s *Server) readOIDCCookie(r *http.Request, name string, v any) bool {
 }
 
 func (s *Server) clearOIDCCookies(w http.ResponseWriter) {
-	for _, name := range []string{pendingCookie, oidcFlow, gitLabFlow} {
+	for _, name := range []string{pendingCookie, oidcFlow} {
 		s.oidcCookie(w, name, nil)
 	}
 }
 
 func (s *Server) startOIDC(w http.ResponseWriter, r *http.Request) {
-	s.oidcCookie(w, pendingCookie, nil)
-	s.startFlow(w, r, s.OIDC.oauth, oidcFlow, "")
-}
-
-func (s *Server) startGitLabProof(w http.ResponseWriter, r *http.Request, p oidcPending) {
-	s.startFlow(w, r, s.OAuth, gitLabFlow, p.ID)
-}
-
-func (s *Server) startFlow(w http.ResponseWriter, r *http.Request, o *OAuth, name, id string) {
 	w.Header().Set("Cache-Control", "no-store")
-	f := loginFlow{State: randToken(), Verifier: oauth2.GenerateVerifier(), PendingID: id, Expires: time.Now().Add(linkTTL).Unix()}
-	opts := []oauth2.AuthCodeOption{oauth2.S256ChallengeOption(f.Verifier)}
-	if name == oidcFlow {
-		f.Nonce = randToken()
-		opts = append(opts, oidc.Nonce(f.Nonce))
-	}
-	s.oidcCookie(w, name, f)
-	http.Redirect(w, r, o.oauth2Cfg.AuthCodeURL(f.State, opts...), http.StatusFound)
+	s.oidcCookie(w, pendingCookie, nil)
+	f := loginFlow{State: randToken(), Verifier: oauth2.GenerateVerifier(), Nonce: randToken(), Expires: time.Now().Add(linkTTL).Unix()}
+	s.oidcCookie(w, oidcFlow, f)
+	http.Redirect(w, r, s.OIDC.oauth2Cfg.AuthCodeURL(f.State, oauth2.S256ChallengeOption(f.Verifier), oidc.Nonce(f.Nonce)), http.StatusFound)
 }
 
-func (s *Server) finishFlow(w http.ResponseWriter, r *http.Request, o *OAuth, name, id string) *verifiedTokens {
+// finishFlow: the provider's answer to startOIDC, its tokens verified (nil
+// when it has written the refusal).
+func (s *Server) finishFlow(w http.ResponseWriter, r *http.Request) *verifiedTokens {
 	w.Header().Set("Cache-Control", "no-store")
 	w.Header().Set("Referrer-Policy", "no-referrer")
 	var f loginFlow
 	q := r.URL.Query()
-	if !s.readOIDCCookie(r, name, &f) || time.Now().Unix() >= f.Expires || f.PendingID != id || len(q["state"]) != 1 || q.Get("state") != f.State {
+	if !s.readOIDCCookie(r, oidcFlow, &f) || time.Now().Unix() >= f.Expires || len(q["state"]) != 1 || q.Get("state") != f.State {
 		http.Error(w, "登录请求已失效，请重新登录", http.StatusBadRequest)
 		return nil
 	}
-	s.oidcCookie(w, name, nil)
+	s.oidcCookie(w, oidcFlow, nil)
 	if q.Has("error") || len(q["code"]) != 1 || q.Get("code") == "" {
-		if name == gitLabFlow {
-			http.Redirect(w, r, gitLabFailed, http.StatusFound)
-			return nil
-		}
 		msg := "未获得应用授权，请联系管理员或重新登录"
 		if q.Get("error") == "temporarily_unavailable" {
 			msg = "暂时无法验证权限，请稍后重试"
@@ -244,20 +225,51 @@ func (s *Server) finishFlow(w http.ResponseWriter, r *http.Request, o *OAuth, na
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), 10*time.Second)
 	defer cancel()
-	token, err := o.exchange(r.WithContext(ctx), f.Verifier)
-	if err == nil && name == oidcFlow && (f.Nonce == "" || token.Nonce != f.Nonce) {
+	token, err := s.OIDC.exchange(ctx, q.Get("code"), f.Verifier)
+	if err == nil && (f.Nonce == "" || token.Nonce != f.Nonce) {
 		err = errors.New("nonce mismatch")
 	}
 	if err != nil {
-		slog.Error("oidc exchange failed", "flow", name, "err", err)
+		slog.Error("oidc exchange failed", "err", err)
 		http.Error(w, "身份验证失败，请重新登录", http.StatusBadGateway)
 		return nil
 	}
 	return token
 }
 
+// Keep the access token in the callback only, for the UserInfo lookup.
+type verifiedTokens struct {
+	*oidc.IDToken
+	accessToken string
+}
+
+// exchange does not provision an account or issue a browser session.
+func (o *OIDC) exchange(ctx context.Context, code, pkce string) (*verifiedTokens, error) {
+	token, err := o.oauth2Cfg.Exchange(ctx, code, oauth2.VerifierOption(pkce))
+	if err != nil {
+		return nil, err
+	}
+	rawID, ok := token.Extra("id_token").(string)
+	if !ok {
+		return nil, fmt.Errorf("missing id_token")
+	}
+	id, err := o.verifier.Verify(ctx, rawID)
+	if err != nil {
+		return nil, err
+	}
+	return &verifiedTokens{IDToken: id, accessToken: token.AccessToken}, nil
+}
+
+func randToken() string {
+	b := make([]byte, 32)
+	if _, err := rand.Read(b); err != nil {
+		panic(err) // crypto/rand failure is unrecoverable
+	}
+	return base64.RawURLEncoding.EncodeToString(b)
+}
+
 func (s *Server) oidcCallback(w http.ResponseWriter, r *http.Request) {
-	token := s.finishFlow(w, r, s.OIDC.oauth, oidcFlow, "")
+	token := s.finishFlow(w, r)
 	if token == nil {
 		return
 	}
@@ -318,7 +330,7 @@ func (s *Server) showPending(w http.ResponseWriter, _ *http.Request, p oidcPendi
 	s.writeJSON(w, http.StatusOK, map[string]any{
 		"provider": s.OIDC.name, "flow": p.ID, "subject": p.Subject, "displayName": p.DisplayName,
 		"username": p.Username, "method": p.Method, "proof": p.Proof,
-		"password": s.PasswordAuth, "ldap": s.LDAPAuth != nil, "gitlab": s.OAuth != nil,
+		"password": s.PasswordAuth, "ldap": s.LDAPAuth != nil,
 	})
 }
 
@@ -335,35 +347,9 @@ func (s *Server) verifyOIDCPassword(method string) pendingHandler {
 	}
 }
 
-func (s *Server) gitLabProof(w http.ResponseWriter, r *http.Request, p oidcPending) {
-	token := s.finishFlow(w, r, s.OAuth, gitLabFlow, p.ID)
-	if token == nil {
-		return
-	}
-	name, err := s.OAuth.gitLabUsername(token.IDToken)
-	if err != nil {
-		http.Redirect(w, r, gitLabFailed, http.StatusFound)
-		return
-	}
-	var u devpodv1alpha1.User
-	if err := s.Reader.Get(r.Context(), types.NamespacedName{Name: name}, &u); err != nil {
-		http.Redirect(w, r, gitLabFailed, http.StatusFound)
-		return
-	}
-	if !s.recordProof(w, &p, &u, "gitlab") {
-		return
-	}
-	http.Redirect(w, r, linkPage, http.StatusFound)
-}
-
 func (s *Server) recordProof(w http.ResponseWriter, p *oidcPending, u *devpodv1alpha1.User, method string) bool {
 	if u == nil || !canLink(u) {
-		if method == "gitlab" {
-			w.Header().Set("Location", gitLabFailed)
-			w.WriteHeader(http.StatusFound)
-		} else {
-			s.writeErr(w, http.StatusConflict, "NOT_LINKABLE", "账号不存在或已绑定，请选择其他账号", nil)
-		}
+		s.writeErr(w, http.StatusConflict, "NOT_LINKABLE", "账号不存在或已绑定，请选择其他账号", nil)
 		return false
 	}
 	p.Username, p.Method, p.UID, p.Proof = u.Name, method, u.UID, randToken()

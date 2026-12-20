@@ -18,7 +18,7 @@ import (
 const SessionCookie = "devpod_session"
 
 // Session is the authenticated browser identity. User is the MAPPED
-// DevPod username (prefix applied), not the raw GitLab login.
+// DevPod username .
 type Session struct {
 	User   string `json:"u"`
 	Admin  bool   `json:"a"`
@@ -68,7 +68,6 @@ func (m *SessionManager) sign(payload string) string {
 const (
 	SignedInWithPassword = "password" // the console's own password
 	SignedInWithLDAP     = "ldap"
-	SignedInWithOAuth    = "oauth"
 	SignedInWithOIDC     = "oidc"
 )
 

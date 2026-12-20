@@ -91,9 +91,6 @@ func (s *Server) routes() http.Handler {
 
 	if s.OIDC != nil {
 		s.oidcRoutes(mux)
-	} else if s.OAuth != nil {
-		mux.HandleFunc("GET /auth/login", s.OAuth.HandleLogin)
-		mux.HandleFunc("GET /auth/callback", s.OAuth.HandleCallback)
 	}
 	// logout works for any login path; password login + config are
 	// always registered (they self-gate on s.PasswordAuth).

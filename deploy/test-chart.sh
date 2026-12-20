@@ -37,6 +37,8 @@ lacks defaults "terminationGracePeriodSeconds: 300"
 lacks defaults "webshell"
 lacks defaults "--http-"
 lacks defaults "--oidc-"
+lacks defaults "--gitlab-"
+lacks defaults "--user-prefix"
 
 OIDC=(--set webui.enabled=true --set webui.baseURL=https://ui.example.org --set webui.sessionKeySecret.name=sk
       --set webui.oidc.enabled=true --set webui.oidc.issuerURL=https://sso.example.org/hydra
@@ -50,14 +52,10 @@ docHas oidc Deployment devpod-webui "secretName: sso-oidc"
 lacks oidc "--oidc-name"
 lacks oidc "--password-auth"
 lacks oidc "kind: Lease"
-render oidc-link "${OIDC[@]}" --set webui.oidc.name=飞书 --set 'webui.oidc.scopes={profile,email}' --set webui.passwordAuth=true \
-  --set webui.gitlab.issuerURL=https://gitlab.example.org \
-  --set webui.gitlab.clientID=gitlab --set webui.gitlab.clientSecretSecret.name=gitlab-oidc
+render oidc-link "${OIDC[@]}" --set webui.oidc.name=飞书 --set 'webui.oidc.scopes={profile,email}' --set webui.passwordAuth=true
 docHas oidc-link Deployment devpod-webui "--oidc-name=飞书"
 docHas oidc-link Deployment devpod-webui "--oidc-scopes=profile,email"
 docHas oidc-link Deployment devpod-webui "--password-auth=true"
-docHas oidc-link Deployment devpod-webui "--redirect-url=https://ui.example.org/auth/callback"
-docHas oidc-link Deployment devpod-webui "secretName: gitlab-oidc"
 docHas oidc-link Deployment devpod-webui "secretName: sso-oidc"
 render oidc-openid "${OIDC[@]}" --set 'webui.oidc.scopes={}'
 docHas oidc-openid Deployment devpod-webui "--oidc-scopes="

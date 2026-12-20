@@ -107,7 +107,7 @@ func (s *Server) bindOIDC(w http.ResponseWriter, r *http.Request, p oidcPending)
 	}
 	dec := json.NewDecoder(r.Body)
 	dec.DisallowUnknownFields()
-	enabled := p.Method == SignedInWithPassword && s.PasswordAuth || p.Method == SignedInWithLDAP && s.LDAPAuth != nil || p.Method == "gitlab" && s.OAuth != nil
+	enabled := p.Method == SignedInWithPassword && s.PasswordAuth || p.Method == SignedInWithLDAP && s.LDAPAuth != nil
 	if err := dec.Decode(&req); err != nil || !enabled || p.Username == "" || p.UID == "" || p.Proof == "" || req.Proof != p.Proof {
 		s.writeErr(w, http.StatusForbidden, "PROOF_REQUIRED", "请重新验证要绑定的账号", nil)
 		return

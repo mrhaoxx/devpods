@@ -222,17 +222,15 @@ webui:
     # clusters' telemetry (<baseURL>/ingest/v1/batch, passed on by their
     # agents) to the leader's receiver, which admits this namespace.
     proxyNamespace: ""
-  # External URL of the UI; the OAuth redirect URL becomes
-  # baseURL + /auth/callback. An http:// baseURL disables the Secure
+  # External URL of the UI (an OIDC provider's redirect URL is
+  # baseURL + /auth/oidc/callback). An http:// baseURL disables the Secure
   # cookie attribute (dev/e2e only — use https in production).
   baseURL: ""
-  userPrefix: ""                 # GitLab user xxxx → DevPod user <prefix>xxxx
   admins: []                     # usernames granted admin (also via User.spec.admin, kubectl)
   kore: auto                     # auto | on | off
-  # Built-in username+password login (independent of OAuth). Admins
-  # create users in the UI; who is an admin is set via kubectl
-  # (User.spec.admin). At least one of passwordAuth / ldapAuth / gitlab.issuerURL / oidc.enabled
-  # must be enabled.
+  # Built-in username+password login. Admins create users in the UI; who
+  # is an admin is set via kubectl (User.spec.admin). At least one of
+  # passwordAuth / ldapAuth / oidc.enabled must be enabled.
   passwordAuth: false
   passwordMinLength: 8
   # Sign users in with their password in the LDAP directory the gateway
@@ -270,9 +268,10 @@ webui:
     enabled: false
     publicKey: ""                # "ssh-ed25519 AAAA…"
     gatewayHostKey: ""           # optional: pin the gateway's host key
-  # Browser sign-in by an OIDC provider (a password then signs in admins only). A person's first sign-in
-  # takes a new username or binds an existing account; passwordAuth,
-  # ldapAuth and gitlab, where set, then only prove who owns that account.
+  # Browser sign-in by an OIDC provider (GitLab, Keycloak, …). A person's
+  # first sign-in takes a new username or binds an existing account;
+  # passwordAuth and ldapAuth, where set, then prove who owns that account,
+  # and sign in admins only.
   # Register <baseURL>/auth/oidc/callback with the provider.
   oidc:
     enabled: false
@@ -281,11 +280,6 @@ webui:
     clientID: ""
     clientSecretSecret: {name: ""} # key "client-secret" in namespaces.system
     scopes: [profile]            # asked besides openid; the person's name is the name claim
-  gitlab:
-    issuerURL: ""
-    clientID: ""
-    # Secret with key "client-secret"; must pre-exist in namespaces.system.
-    clientSecretSecret: {name: ""}
   # Secret with key "session-key" (>= 32 random bytes); must pre-exist
   # in namespaces.system. All replicas share it (stateless sessions).
   sessionKeySecret: {name: ""}

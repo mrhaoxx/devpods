@@ -5,7 +5,7 @@ import { Field, Input, Notice } from "../design/Form";
 import { loginError } from "./LoginPage";
 
 type Step = "choose" | "methods" | "register" | "password" | "ldap" | "confirm";
-const methods = { password: "用户名密码", ldap: "LDAP", gitlab: "GitLab" };
+const methods = { password: "用户名密码", ldap: "LDAP" };
 const titles = {
   choose: "设置 DevPods 账号",
   methods: "验证已有账号",
@@ -27,10 +27,7 @@ export function OIDCLinkPage() {
     oidcPending()
       .then((p) => {
         setPending(p);
-        if (new URLSearchParams(window.location.search).get("error") === "gitlab") {
-          setStep("methods");
-          setError("GitLab 未能验证可绑定的已有账号，请重试或选择其他方式。");
-        } else if (p.proof) setStep("confirm");
+        if (p.proof) setStep("confirm");
       })
       .catch(() => setError("无法读取登录状态，请重新登录"));
   }, []);
@@ -79,7 +76,7 @@ export function OIDCLinkPage() {
               </header>
               {step === "choose" && (
                 <div className="space-y-3">
-                  {pending.password || pending.ldap || pending.gitlab ? (
+                  {pending.password || pending.ldap ? (
                     <button className="w-full rounded-md border border-line-strong p-3 text-left hover:bg-sunk" onClick={() => go("methods")}>
                       <span className="block text-sm font-medium">绑定已有账号</span>
                       <span className="text-xs text-muted">保留原有 DevPod、SSH 公钥、配额和权限</span>
@@ -93,7 +90,6 @@ export function OIDCLinkPage() {
               )}
               {step === "methods" && (
                 <div className="space-y-2">
-                  {pending.gitlab && <a className="flex h-8 items-center justify-center rounded-md border border-line-strong text-sm hover:bg-sunk" href="/auth/login">使用 GitLab 验证</a>}
                   {(["ldap", "password"] as const).map((m) => pending[m] && (
                     <Button key={m} className="w-full" size="md" onClick={() => go(m)}>{titles[m]}</Button>
                   ))}

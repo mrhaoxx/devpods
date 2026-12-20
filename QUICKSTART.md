@@ -168,31 +168,23 @@ DevPod, the gateway will authenticate from LDAP.
 
 ## 6b. (Optional) Enable the Web UI
 
-Browser self-service with GitLab OAuth login: list/create/hibernate/wake/
-delete DevPods, manage SSH pubkeys, per-user quotas. GitLab user `xxxx`
-acts as DevPod user `<prefix>xxxx` (prefix configurable).
+Browser self-service: list/create/hibernate/wake/delete DevPods, manage
+SSH pubkeys, per-user quotas. People sign in with a password the console
+keeps (below), the directory's (`webui.ldapAuth`), or an OIDC provider
+such as GitLab (see "Sign-in by an OIDC provider").
 
 ```bash
-# 1. Register an OAuth application in your GitLab instance:
-#    redirect URI = https://devpod.example.com/auth/callback
-#    scopes = openid profile   (confidential application)
-
-# 2. Provide the two Secrets
-kubectl -n devpod-system create secret generic devpod-webui-oauth \
-    --from-literal=client-secret='<gitlab application secret>'
+# 1. Provide the session key
 kubectl -n devpod-system create secret generic devpod-webui-session \
     --from-literal=session-key="$(openssl rand -base64 48)"
 
-# 3. Re-helm with the webui enabled
+# 2. Re-helm with the webui enabled
 helm upgrade --install devpod ./deploy/chart \
     --reuse-values \
     --set webui.enabled=true \
     --set webui.baseURL=https://devpod.example.com \
-    --set webui.userPrefix=gl- \
+    --set webui.passwordAuth=true \
     --set 'webui.admins={youradmin}' \
-    --set webui.gitlab.issuerURL=https://gitlab.example.com \
-    --set webui.gitlab.clientID=<application id> \
-    --set webui.gitlab.clientSecretSecret.name=devpod-webui-oauth \
     --set webui.sessionKeySecret.name=devpod-webui-session
 ```
 
@@ -277,7 +269,6 @@ settings enabled to offer them **only for account verification**.
 |---|---|
 | `webui.passwordAuth` | Existing DevPods username and password |
 | `webui.ldapAuth` | Directory credentials using the existing gateway LDAP setup |
-| `webui.gitlab.issuerURL` and client settings | GitLab OIDC with the existing `/auth/callback` and `webui.userPrefix` |
 
 Verification requires an existing User object. Before switching, create
 User objects for directory-only accounts that need to retain their names

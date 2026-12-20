@@ -41,7 +41,7 @@ describe("console shell and routes", () => {
     expect(account.title).toBe("小张（alice）");
   });
 
-  it.each([["password", "用户名密码"], ["ldap", "LDAP"], ["oauth", "GitLab"], ["", "未记录"]] as const)(
+  it.each([["password", "用户名密码"], ["ldap", "LDAP"], ["", "未记录"]] as const)(
     "shows the current %s login and falls back to the username without a display name",
     async (loginMethod, label) => {
       stubFetch({ "/api/me/pubkeys": { pubkeys: [] }, "/api/devpods": empty });

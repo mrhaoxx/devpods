@@ -53,7 +53,7 @@ export interface Me {
   oidcDisplayName?: string;
   /** what the OIDC provider is called, where sign-in is by one */
   oidcName?: string;
-  loginMethod?: "password" | "ldap" | "oauth" | "oidc" | "";
+  loginMethod?: "password" | "ldap" | "oidc" | "";
   admin: boolean;
   /** management permissions the user may hold somewhere (grants): what pages to show; each action is judged itself */
   permissions?: { setReservable: boolean; viewAudit: boolean; disconnectSessions: boolean; manageReservations?: boolean };
@@ -89,7 +89,7 @@ export function sshUser(me: Me | undefined, owner: string, name: string, cluster
 }
 
 /** adminPassword: where sign-in is by an OIDC provider, admins may still use a password */
-export type AuthConfig = { password: boolean; oauth: boolean; oidc?: boolean; oidcName?: string; adminPassword?: boolean };
+export type AuthConfig = { password: boolean; oidc?: boolean; oidcName?: string; adminPassword?: boolean };
 
 export type OIDCPending = {
   /** what the provider is called */
@@ -98,11 +98,10 @@ export type OIDCPending = {
   subject: string;
   displayName?: string;
   username: string;
-  method: "password" | "ldap" | "gitlab" | "";
+  method: "password" | "ldap" | "";
   proof: string;
   password: boolean;
   ldap: boolean;
-  gitlab: boolean;
 };
 export const oidcPending = () => req<OIDCPending>("GET", "/api/auth/oidc/pending");
 export const verifyOIDCAccount = (oidcFlow: string, method: "password" | "ldap", username: string, password: string) =>

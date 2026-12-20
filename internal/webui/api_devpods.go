@@ -95,7 +95,6 @@ type Server struct {
 	Cache        cache.Cache // informers for the SSE watch
 	NS           string      // devpods namespace
 	Sessions     *SessionManager
-	OAuth        *OAuth
 	OIDC         *OIDC // when set, how people sign in: the other methods prove who owns an account, and a password signs an admin in
 	DefaultQuota devpodv1alpha1.UserQuota
 	KoreEnabled  bool

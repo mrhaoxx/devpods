@@ -48,16 +48,11 @@ func main() {
 	var (
 		listen           string
 		dpDir            string
-		issuerURL        string
 		oidcIssuer       string
 		oidcClientID     string
 		oidcSecretFile   string
 		oidcName         string
 		oidcScopes       string
-		clientID         string
-		clientSecretFile string
-		redirectURL      string
-		userPrefix       string
 		admins           string
 		sessionKeyFile   string
 		defaultQuotaFile string
@@ -83,11 +78,6 @@ func main() {
 	flag.StringVar(&oidcSecretFile, "oidc-client-secret-file", "", "file containing the OIDC client secret (required with --oidc-issuer-url)")
 	flag.StringVar(&oidcName, "oidc-name", "OIDC", "what the OIDC provider is called in the console")
 	flag.StringVar(&oidcScopes, "oidc-scopes", "profile", "comma-separated scopes asked of the OIDC provider besides openid")
-	flag.StringVar(&issuerURL, "gitlab-issuer-url", "", "GitLab OIDC issuer URL (enables OAuth when set)")
-	flag.StringVar(&clientID, "oauth-client-id", "", "OAuth application client id (required for OAuth)")
-	flag.StringVar(&clientSecretFile, "oauth-client-secret-file", "", "file containing the OAuth client secret (required for OAuth)")
-	flag.StringVar(&redirectURL, "redirect-url", "", "external callback URL, e.g. https://devpod.example.com/auth/callback (required for OAuth)")
-	flag.StringVar(&userPrefix, "user-prefix", "", "prefix mapping GitLab usernames to DevPod users")
 	flag.StringVar(&admins, "admins", "", "comma-separated usernames granted admin (in addition to User.spec.admin)")
 	flag.StringVar(&sessionKeyFile, "session-key-file", "", "file containing the session HMAC key, >= 32 bytes (required)")
 	flag.StringVar(&defaultQuotaFile, "default-quota-file", "", "YAML/JSON UserQuota applied to users without spec.quota")
@@ -108,14 +98,14 @@ func main() {
 	flag.StringVar(&exposeNodeLabels, "expose-node-labels", "",
 		"comma-separated node labels shown in the node views besides the built-in ones: a key, or a prefix ending in * (* alone: every label)")
 	flag.BoolVar(&passwordAuth, "password-auth", false,
-		"enable built-in username+password login (independent of OAuth)")
+		"enable built-in username+password login")
 	flag.IntVar(&passwordMinLength, "password-min-length", 8, "minimum password length for create/reset/change")
 	flag.BoolVar(&ldapAuth, "ldap-auth", false,
 		"sign users in with their password in the LDAP directory of GatewayConfig.spec.ldap (the one the gateway takes SSH keys from)")
 	flag.StringVar(&ldapSecretDir, "ldap-secret-dir", "/etc/devpod/webui/ldap",
 		"directory holding the LDAP CA bundle ('ca.crt') and bind password ('password'); used with --ldap-auth")
 	flag.StringVar(&externalURL, "external-url", "",
-		"external base URL of the UI (https → Secure cookies + Origin check); defaults to the OAuth redirect's origin")
+		"external base URL of the UI (https → Secure cookies + Origin check); required with --oidc-issuer-url")
 	af := addAuditFlags(flag.CommandLine)
 	tf := addTelemetryFlags(flag.CommandLine)
 	hf := addHTTPProxyFlags(flag.CommandLine)
@@ -136,38 +126,17 @@ func main() {
 	logger := slog.New(slog.NewJSONHandler(os.Stderr, &slog.HandlerOptions{Level: slog.LevelInfo}))
 	slog.SetDefault(logger)
 
-	// OAuth is enabled when its issuer URL is set; password auth is an
-	// independent switch. At least one must be on.
-	oauthEnabled := issuerURL != ""
-	if !oauthEnabled && !passwordAuth && !ldapAuth && oidcIssuer == "" {
-		fatal(fmt.Errorf("no login method enabled: set --password-auth, --ldap-auth, --gitlab-issuer-url or --oidc-issuer-url"))
+	// At least one way to sign in must be on.
+	if !passwordAuth && !ldapAuth && oidcIssuer == "" {
+		fatal(fmt.Errorf("no login method enabled: set --password-auth, --ldap-auth or --oidc-issuer-url"))
 	}
 	if sessionKeyFile == "" {
 		fatal(fmt.Errorf("--session-key-file is required"))
 	}
-	if oauthEnabled {
-		for name, v := range map[string]string{
-			"--oauth-client-id": clientID, "--oauth-client-secret-file": clientSecretFile,
-			"--redirect-url": redirectURL,
-		} {
-			if v == "" {
-				fatal(fmt.Errorf("%s is required when OAuth is enabled", name))
-			}
-		}
-	}
-
 	sessionKey, err := os.ReadFile(sessionKeyFile)
 	if err != nil || len(sessionKey) < 32 {
 		fatal(fmt.Errorf("session key: need >= 32 bytes from %s (err=%v)", sessionKeyFile, err))
 	}
-	var clientSecret []byte
-	if oauthEnabled {
-		clientSecret, err = os.ReadFile(clientSecretFile)
-		if err != nil {
-			fatal(fmt.Errorf("client secret: %w", err))
-		}
-	}
-
 	defaultQuota := devpodv1alpha1.UserQuota{}
 	if defaultQuotaFile != "" {
 		raw, err := os.ReadFile(defaultQuotaFile)
@@ -232,13 +201,9 @@ func main() {
 		}
 	}
 
-	// Cookie Secure + CSRF Origin derive from the external URL (falls
-	// back to the OAuth redirect's origin).
+	// Cookie Secure + CSRF Origin derive from the external URL.
 	origin := originOf(externalURL)
-	if origin == "" {
-		origin = originOf(redirectURL)
-	}
-	adminSet := webui.AdminSet(splitNonEmpty(admins), userPrefix)
+	adminSet := webui.AdminSet(splitNonEmpty(admins))
 
 	sm := webui.NewSessionManager(sessionKey, 24*time.Hour)
 	srv := &webui.Server{
@@ -364,20 +329,6 @@ func main() {
 	// with the queue off, the pins its placement gave are swept on their own
 	go srv.RunPinSweep(ctx, leads)
 
-	if oauthEnabled {
-		oauth, err := webui.NewOAuth(ctx, webui.OAuthConfig{
-			IssuerURL:    issuerURL,
-			ClientID:     clientID,
-			ClientSecret: strings.TrimSpace(string(clientSecret)),
-			RedirectURL:  redirectURL,
-			UserPrefix:   userPrefix,
-			Admins:       splitNonEmpty(admins),
-		}, mgr.GetClient(), sm)
-		if err != nil {
-			fatal(err)
-		}
-		srv.OAuth = oauth
-	}
 	if oidcIssuer != "" {
 		if oidcClientID == "" || oidcSecretFile == "" || externalURL == "" {
 			fatal(fmt.Errorf("--oidc-issuer-url requires --oidc-client-id, --oidc-client-secret-file and --external-url"))
@@ -398,7 +349,7 @@ func main() {
 			fatal(err)
 		}
 	}
-	slog.Info("auth methods", "oidc", srv.OIDC != nil, "password", passwordAuth, "ldap", ldapAuth, "oauth", oauthEnabled, "secureCookies", srv.SecureCookies)
+	slog.Info("auth methods", "oidc", srv.OIDC != nil, "password", passwordAuth, "ldap", ldapAuth, "secureCookies", srv.SecureCookies)
 
 	httpSrv := &http.Server{Addr: listen, Handler: srv.Routes(), ReadHeaderTimeout: 5 * time.Second}
 	go func() {

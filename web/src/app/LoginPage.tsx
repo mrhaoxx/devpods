@@ -14,7 +14,7 @@ export function loginError(e: unknown): string {
   return e.body.message;
 }
 
-/** Login (UI spec §5.11): password, GitLab or both, per /api/auth/config. */
+/** Login (UI spec §5.11): a password, an OIDC provider, per /api/auth/config. */
 export function LoginPage() {
   const [cfg, setCfg] = useState<AuthConfig | null>(null);
   const [username, setUsername] = useState("");
@@ -61,7 +61,7 @@ export function LoginPage() {
           {!cfg && err && <Notice>{err}</Notice>}
           {cfg?.oidc && cfg.adminPassword && !adminForm && (
             <button type="button" className="block w-full text-center text-xs text-muted hover:text-ink" onClick={() => setAdminForm(true)}>
-              管理员密码登录
+              密码登录
             </button>
           )}
           {(cfg?.password || (cfg?.adminPassword && adminForm)) && (
@@ -78,16 +78,7 @@ export function LoginPage() {
               </Button>
             </form>
           )}
-          {cfg?.password && cfg?.oauth && <div className="text-center text-[11px] text-faint">或</div>}
-          {cfg?.oauth && (
-            <a
-              href="/auth/login"
-              className="flex h-8 w-full items-center justify-center rounded-md border border-line-strong text-sm font-medium hover:bg-sunk"
-            >
-              使用 GitLab 登录
-            </a>
-          )}
-          {cfg && !cfg.oidc && !cfg.password && !cfg.oauth && <Notice tone="warm">没有启用任何登录方式，请检查服务端配置。</Notice>}
+          {cfg && !cfg.oidc && !cfg.password && <Notice tone="warm">没有启用任何登录方式，请检查服务端配置。</Notice>}
         </div>
       </div>
     </main>
