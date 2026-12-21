@@ -140,6 +140,22 @@ spec:
         {{- end }}
         {{- if dig "enabled" false (.Values.reservation | default dict) }}
         - --reservations=true
+        {{- with .Values.reservation.credit }}
+        - --credit-default-enabled={{ .defaultEnabled }}
+        - --credit-weekly-grant={{ .weeklyGrant }}
+        - --credit-validity-days={{ .validityDays }}
+        - --credit-working-start={{ .workingHours.start }}
+        - --credit-working-end={{ .workingHours.end }}
+        - --credit-priority-advance={{ .priorityAdvance }}
+        - --credit-open-advance={{ .openAdvance }}
+        - --credit-daily-open={{ .dailyOpenTime }}
+        - --credit-whole={{ .pricing.whole }}
+        - --credit-gpu={{ .pricing.gpu }}
+        - --credit-cpu={{ .pricing.cpu }}
+        - --credit-off-peak-multiplier={{ .pricing.offPeakMultiplier }}
+        - --credit-full-refund-advance={{ .cancellation.fullRefundAdvance }}
+        - --credit-partial-refund-ratio={{ .cancellation.partialRefundRatio }}
+        {{- end }}
         - --reservation-granularity={{ .Values.reservation.granularity }}
         - --reservation-max-duration={{ .Values.reservation.maxDuration }}
         - --reservation-max-advance={{ .Values.reservation.maxAdvance }}

@@ -275,6 +275,9 @@ func main() {
 		slog.Error("reservations", "err", err)
 		os.Exit(1)
 	}
+	if srv.Reservations != nil {
+		srv.Reservations.Credit.LockNamespace = tf.leaderNamespace
+	}
 	if srv.Queue, err = qf.build(); err != nil {
 		slog.Error("queue", "err", err)
 		os.Exit(1)

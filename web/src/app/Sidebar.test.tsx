@@ -1,10 +1,35 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { screen } from "@testing-library/react";
+import { fireEvent, screen, waitFor } from "@testing-library/react";
 import { Sidebar } from "./Sidebar";
 import { renderWithProviders, stubFetch, stubMe } from "../test/render";
 
 describe("Sidebar", () => {
   afterEach(() => vi.unstubAllGlobals());
+
+  it("shows both credit links only with reservations enabled and highlights just the current page", async () => {
+    stubFetch({});
+    const off = stubMe();
+    const view = renderWithProviders(<Sidebar me={off} />, { me: off });
+    expect(screen.queryByRole("link", { name: /节点预约/ })).toBeNull();
+    expect(screen.queryByRole("link", { name: "我的预约与额度" })).toBeNull();
+    view.unmount();
+    const me = stubMe({ features: { ...off.features, reservations: true } });
+    renderWithProviders(<Sidebar me={me} />, { me, route: "/credit-reservations" });
+    const links = screen.getAllByRole("link");
+    const index = links.indexOf(screen.getByRole("link", { name: "节点预约" }));
+    expect(links[index].getAttribute("href")).toBe("/reservations");
+    const booking = screen.getByRole("link", { name: "节点预约（Credit）" });
+    const mine = screen.getByRole("link", { name: "我的预约与额度" });
+    expect(links[index + 1]).toBe(booking);
+    expect(links[index + 2]).toBe(mine);
+    expect(booking.getAttribute("href")).toBe("/credit-reservations");
+    expect(mine.getAttribute("href")).toBe("/credit-reservations/mine");
+    expect(booking.getAttribute("aria-current")).toBe("page");
+    expect(mine.hasAttribute("aria-current")).toBe(false);
+    fireEvent.click(mine);
+    await waitFor(() => expect(mine.getAttribute("aria-current")).toBe("page"));
+    expect(booking.hasAttribute("aria-current")).toBe(false);
+  });
 
   it("a non-admin with grants sees what they grant", async () => {
     stubFetch({ "/api/devpods": { items: [] } });

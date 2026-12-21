@@ -361,6 +361,14 @@ docHas reservation Deployment devpod-controller "- --reservation-retention=720h"
 docHas reservation ClusterRole devpod-controller 'resources: ["reservations"]'
 docHas reservation ClusterRole devpod-controller 'resources: ["reservations/status"]'
 docHas reservation Deployment devpod-webui "- --reservations=true"
+docHas reservation Deployment devpod-webui "- --credit-default-enabled=false"
+docHas reservation Deployment devpod-webui "- --credit-working-start=10:00"
+docHas reservation Deployment devpod-webui "- --credit-gpu=0.75"
+docHas reservation Deployment devpod-webui "- --credit-partial-refund-ratio=0.75"
+render credit "${WEBUI[@]}" --set reservation.enabled=true --set reservation.credit.defaultEnabled=true --set reservation.credit.weeklyGrant=50
+docHas credit Deployment devpod-webui "- --credit-default-enabled=true"
+docHas credit Deployment devpod-webui "- --credit-weekly-grant=50"
+lacks defaults "--credit-default-enabled"
 docHas reservation Deployment devpod-webui "- --reservation-granularity=10m"
 docHas reservation Deployment devpod-webui "- --reservation-max-duration=0"
 docHas reservation Deployment devpod-webui "- --reservation-max-advance=336h"

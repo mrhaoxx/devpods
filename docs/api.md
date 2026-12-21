@@ -233,23 +233,125 @@ The `labels` shown are the built-in ones (`node-role.kubernetes.io/*`,
 ending in `*` (`*` alone: every label). Every user who can see the node sees
 them.
 
-```sh
-# what would a reservation do? (nothing is created)
-curl -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' \
-  -d '{"node":"g206","start":"2026-11-12T06:00:00Z","end":"2026-11-12T10:00:00Z"}' \
-  "$DEVPOD/api/reservations?dryRun=true"        # → {"willHibernate": 2}
+### Credit reservations
 
-# reserve, extend a started one, release
+Enable reservations with `reservation.enabled: true` in the console chart.
+The default for `reservation.credit.defaultEnabled` is `false`. To upgrade
+an existing console, apply the updated CRDs before upgrading the release.
+
+```sh
+kubectl apply -f deploy/chart/crds/devpod.io_clusters.yaml
+kubectl apply -f deploy/chart/crds/devpod.io_usercredits.yaml
+```
+
+An administrator can override the default in 集群 or send
+`PATCH /api/admin/clusters/{name}` with `{"creditReservations":true}`.
+Use `false` for legacy reservations and `null` to inherit the default.
+`GET /api/reservations` includes a `credit` map keyed by cluster name
+(`""` for a single local cluster). Each user shares one credit balance
+across participating clusters. Legacy reservations have no charge.
+
+The console lists legacy nodes on `/reservations` and credit nodes on
+`/credit-reservations`. Users can manage their credit reservations and
+view grants and transactions on `/credit-reservations/mine`.
+To filter by the cluster's current mode, add
+`mode=legacy` or `mode=credit` to `GET /api/reservations` (including
+`mine=1`), `GET /api/reservations/next` or the reservations WebSocket
+subscription. Without the filter each cluster uses its active store.
+The two stores are independent. A mode switch preserves the original orders
+without transferring or refunding them. Inactive orders are excluded from
+the calendar, edits, conflict checks, permits, queue and end-of-booking
+actions. Switching back restores visibility and any still-valid reservations.
+
+Each WebUI replica indexes Credit bookings from its Kubernetes informer.
+Calendars and quote availability can briefly lag other users' writes.
+Personal history, balances and quote amounts read the relevant account
+directly. The server rechecks availability under the writer lease before
+committing a booking.
+
+`GET /api/reservations/rules` includes the server time and `creditHours`.
+The `creditPolicy` object reports the deployed `weeklyUnits`, `validityDays`,
+`priorityAdvanceSeconds`, `openAdvanceSeconds` and Shanghai clock hours
+(0–23) for `workingStart`, `workingEnd` and `dailyOpen`.
+Each hour lists its start, a `working` boolean, priority and open booking
+times and the prices in units for GPU, CPU and whole-machine reservations.
+The calendar covers at least four Shanghai calendar days and extends
+through the configured priority window.
+
+Use `GET /api/reservations/credits` for the current balance, grants and
+recent transactions. `totalUsedUnits` is the user's cumulative booking
+charges across all credit clusters minus actual refunds. It includes
+upcoming bookings already paid for and excludes unused credits that expired.
+The API reads the counter directly from `UserCredit.spec.totalUsedUnits`.
+Charges and refunds update it in the same write as the booking. Trimming
+the history leaves it unchanged. Existing accounts start at zero without
+a historical backfill. Update the UserCredit CRD before deploying this version.
+One Credit equals 512 units. The default grant is 25 Credits
+every Monday at 00:00 in Asia/Shanghai. Each grant expires after 28 days.
+Prices per hour on weekdays from 10:00 to 21:00 are 1 Credit for a whole
+machine, 0.75 for all GPUs and 0.25 for all CPUs. Other hours cost a quarter
+of those prices. See `reservation.credit` in the chart for the settings.
+
+Send the following body to `POST /api/reservations/quote` for a preview.
+Use RFC 3339 times aligned to whole hours. The end is exclusive.
+Credit reservations require a nonblank `purpose` of up to 200 characters
+on one line. You can preview prices before entering it. Refresh the quote
+after entering or changing the purpose. A PATCH may keep the existing
+purpose by omitting the field. Legacy reservations still allow a blank purpose.
+
+```json
+{
+  "targets": [{"cluster":"a","node":"gpu-01"},{"cluster":"b","node":"gpu-01"}],
+  "resourceType": "gpu",
+  "purpose": "Inference benchmark",
+  "start": "2026-12-22T13:00:00+08:00",
+  "end": "2026-12-22T14:00:00+08:00"
+}
+```
+
+- Submit the same body to `POST /api/reservations/book` with a fresh
+  `requestId` and the returned `quoteId`. Reuse the request ID on retry.
+  If the quote changes, refresh it and confirm the new price. Quotes
+  hold no capacity. The server checks all nodes again and commits the
+  entire order and debit in one update to the user's `UserCredit` object.
+- The resource type is `gpu`, `cpu` or `whole`. CPU-only machines accept
+  only `cpu`. On a GPU machine one GPU and one CPU booking can coexist.
+  A whole machine booking excludes both. Overlap on the same resource
+  returns `409 RESERVATION_CONFLICT`. Access rules, end-of-reservation
+  hibernation and normal DevPod quotas still apply. Credit reservations
+  impose no additional runtime CPU or GPU limit.
+- A sufficient balance pays full price in the priority window, normally
+  24 hours ahead of each hour. At 18:00 on Thursday, Friday and Saturday,
+  priority booking extends to Saturday 21:00, Sunday 21:00 and Monday
+  10:00 respectively. Insufficient balance uses the open window and
+  spends the remaining balance. Working hours open two hours ahead.
+  Off-peak hours open at 18:00 for that night, through 21:00 the next
+  day on Friday and Saturday. Early submissions receive `WINDOW_CLOSED`.
+- To change one node, include its reservation `id` and a single target in
+  the quote. Send changes and the quote ID to
+  `PATCH /api/clusters/{cluster}/reservations/{id}`. Use `DELETE` on the
+  same path to release it. For a refund preview, request a quote with
+  the reservation ID, its single target and `"release":true`. The owner
+  receives `refundUnits`. To guard against a stale confirmation, send
+  `expectedPhase`, `expectedStart`, `expectedEnd` and `expectedResourceType`
+  as query parameters on DELETE. A mismatch returns `409 RESERVATION_CHANGED`.
+  Each removed hour returns its actual payment
+  to the original, still valid grants. Refunds are 100% at least two
+  hours ahead, 75% closer to the start and zero once the hour starts.
+- Single-node creation also accepts `resourceType` and an optional
+  `requestId` on `POST /api/clusters/{cluster}/reservations`. The CLI
+  provides `reserve credits` and `reserve add --resource gpu|cpu|whole --purpose P`.
+
+### Legacy reservations
+
+```sh
 curl … -d '{"node":"g206","start":"…","end":"…"}' $DEVPOD/api/reservations
 curl -X PATCH … -d '{"end":"2026-11-12T12:00:00Z"}' $DEVPOD/api/reservations/<id>
 curl -X DELETE … $DEVPOD/api/reservations/<id>
 ```
 
 Times are RFC 3339 and must fall on the granularity from
-`GET /api/reservations/rules`. A period that overlaps someone else's answers
-`409 RESERVATION_CONFLICT` with the winner in `detail`.
-
-## Reservations may overlap
+`GET /api/reservations/rules`. Only legacy reservations apply in this mode.
 
 A reservation is leave to use a machine up to its share for a time — not a promise of the share. Reservations of one machine may overlap past what it has: two people may each reserve the whole of it for the same hours, and none is refused for the room others hold (one reservation alone still asks no more than the machine has). Those that do not fit beside the others carry `overbooked: true` in `GET /api/reservations`.
 

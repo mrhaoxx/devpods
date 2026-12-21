@@ -55,6 +55,12 @@ type ClusterSpec struct {
 	// +optional
 	PartialReservations bool `json:"partialReservations,omitempty"`
 
+	// CreditReservations overrides the console default for this cluster.
+	// All participating clusters share each user's credit balance.
+	//
+	// +optional
+	CreditReservations *bool `json:"creditReservations,omitempty"`
+
 	// Partitions: the partitions this cluster is in. A partition is the
 	// clusters that name it; a job submitted to one starts in whichever of
 	// them has room first.

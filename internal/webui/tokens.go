@@ -127,6 +127,9 @@ var apiRoutes = []apiRoute{
 	{"DELETE /api/snapshots/{id}", "snapshots:write", "Cancel a running snapshot, or forget a finished one (the image stays in the registry)"},
 
 	{"GET /api/reservations", "reservations:read", "Node reservation timeline (?from=&to=&node=)"},
+	{"GET /api/reservations/credits", "reservations:read", "Your shared credit balance and recent debits and refunds (512 units per credit)"},
+	{"POST /api/reservations/quote", "reservations:write", "Quote a credit booking or edit without reserving"},
+	{"POST /api/reservations/book", "reservations:write", "Book all targets atomically: {targets:[{cluster,node}], start, end, resourceType, requestId, quoteId?}"},
 	{"GET /api/reservations/rules", scopeAny, "Reservation rules: granularity, limits, timezone"},
 	{"GET /api/reservations/next", "reservations:read", "Your own: the reservation you are in now (atEnd: your DevPods its end hibernates) and your next (clears: what its start will clear, and when)"},
 	{"POST /api/reservations", "reservations:write", "Reserve a reservable node you may use: {node, start, end, user? (admins)}"},

@@ -209,6 +209,11 @@ func (s *Server) handleTokenPreview(w http.ResponseWriter, r *http.Request) {
 		q.Partitions = parts
 	}
 	shown := s.clusterGate(ctx, sess)
+	byCluster, err := s.nodeChoiceReservations(ctx)
+	if err != nil {
+		s.writeErr(w, http.StatusInternalServerError, "INTERNAL", err.Error(), nil)
+		return
+	}
 	clustersOut := []tokenCluster{}
 	for _, cc := range s.ks(r) {
 		if !shown(cc.Name) {
@@ -216,7 +221,7 @@ func (s *Server) handleTokenPreview(w http.ResponseWriter, r *http.Request) {
 		}
 		cctx := s.in(ctx, cc)
 		cluster := s.resCluster(cctx)
-		choices, err := s.nodeChoicesIn(cctx, sess)
+		choices, err := s.nodeChoicesIn(cctx, sess, byCluster[cluster])
 		if err != nil {
 			continue // away: nothing of it to show now
 		}

@@ -85,6 +85,7 @@ func (s *Server) clientsOf(cluster string) *clusters.ClusterClients {
 // EnforceReservations is one round: reservations over for keptFor go;
 // the end of every reservation that ended is carried out.
 func (s *Server) EnforceReservations(ctx context.Context) {
+	s.ensureCreditEpoch(ctx)
 	all, err := s.nodeReservations(ctx)
 	if err != nil {
 		slog.Warn("reservations", "err", err)
@@ -98,7 +99,7 @@ func (s *Server) EnforceReservations(ctx context.Context) {
 	for _, cluster := range s.knownClusters(ctx) {
 		s.sweepClosed(ctx, cluster, all, now)
 	}
-	ended := map[string][]*devpodv1alpha1.NodeReservation{} // by cluster
+	ended := map[string]map[string]bool{} // candidate IDs by cluster
 	for i := range all {
 		nr := &all[i]
 		over := overAt(nr)
@@ -106,17 +107,23 @@ func (s *Server) EnforceReservations(ctx context.Context) {
 			continue
 		}
 		if now.Sub(over) > keptFor {
+			if nr.Annotations[creditResourceKey] != "" {
+				continue // stored in the credit ledger
+			}
 			if err := s.deleteReservation(ctx, nr.Name); err != nil {
 				slog.Warn("reservation_prune", "reservation", nr.Name, "err", err)
 			}
 			continue
 		}
 		if !nr.Status.Ended {
-			ended[nr.Spec.Cluster] = append(ended[nr.Spec.Cluster], nr)
+			if ended[nr.Spec.Cluster] == nil {
+				ended[nr.Spec.Cluster] = map[string]bool{}
+			}
+			ended[nr.Spec.Cluster][nr.Name] = true
 		}
 	}
 	for cluster, rs := range ended {
-		s.endIn(ctx, cluster, rs, all, now)
+		s.endIn(ctx, cluster, rs)
 	}
 	for cluster := range s.clearingClusters(all, now) {
 		s.clearIn(ctx, cluster, all, now)
@@ -162,6 +169,21 @@ func clearedFor(rs []*devpodv1alpha1.NodeReservation, t time.Time) string {
 	return best.Name
 }
 
+// A new notice never hibernates a DevPod in the round that creates it.
+// Only a previously marked DevPod with a due deadline can be stopped.
+func clearingDue(on map[string][]placed, now time.Time) bool {
+	for _, ps := range on {
+		for _, p := range ps {
+			if raw := p.DP.Annotations[devpodv1alpha1.ClearAtAnnotation]; raw != "" {
+				if at, err := time.Parse(time.RFC3339, raw); err == nil && !now.Before(at) {
+					return true
+				}
+			}
+		}
+	}
+	return false
+}
+
 // clearIn gives cluster's reservations in force now, and those starting
 // within the notice, their shares (all: every reservation). A DevPod in
 // the way is marked with when it goes and for which reservation — no
@@ -172,6 +194,35 @@ func (s *Server) clearIn(ctx context.Context, cluster string, all []devpodv1alph
 	if cc == nil {
 		return // away: done when it is back
 	}
+	on, stopped, err := s.devPodsOn(ctx, cc)
+	if err != nil {
+		slog.Warn("reservation_clear", "cluster", cluster, "err", err)
+		return
+	}
+	// A cancellation or switch to credit reservations can rescind a
+	// notice right before it takes effect. Re-read both under the writer
+	// lock whenever this round could actually hibernate someone.
+	if clearingDue(on, now) {
+		s.clearMarked.Store(cluster, true) // retry if the lock or read fails
+		var unlock func()
+		ctx, unlock, err = s.bookingWriter(ctx)
+		if err != nil {
+			slog.Warn("reservation_clear_lock", "cluster", cluster, "err", err)
+			return
+		}
+		defer unlock()
+		all, err = s.nodeReservations(readReservationsAfresh(ctx))
+		if err != nil {
+			slog.Warn("reservation_clear", "cluster", cluster, "err", err)
+			return
+		}
+		now = s.Reservations.now()
+	}
+	credit, err := s.creditReservationsChecked(ctx, cluster)
+	if err != nil {
+		slog.Warn("reservation_mode", "cluster", cluster, "err", err)
+		return // a failed lookup must not cause a hibernation
+	}
 	notice := s.Reservations.ClearNotice
 	// only reservations made since they hold shares clear anyone (one made
 	// before was a permit, and its holder never asked for that)
@@ -180,11 +231,6 @@ func (s *Server) clearIn(ctx context.Context, cluster string, all []devpodv1alph
 		if nr := &all[i]; nr.Spec.Cluster == cluster && nr.Annotations[devpodv1alpha1.ClearsAnnotation] == "true" {
 			byNode[nr.Spec.Node] = append(byNode[nr.Spec.Node], nr)
 		}
-	}
-	on, stopped, err := s.devPodsOn(ctx, cc)
-	if err != nil {
-		slog.Warn("reservation_clear", "cluster", cluster, "err", err)
-		return
 	}
 	// queue jobs' ranks: whether their job may be stopped
 	jobs := s.jobsByID(ctx)
@@ -229,6 +275,12 @@ func (s *Server) clearIn(ctx context.Context, cluster string, all []devpodv1alph
 		if len(moments) == 0 || len(on[node]) == 0 {
 			continue
 		}
+		shares := devPodShares(rs, credit)
+		if len(shares) == 0 && !slices.ContainsFunc(on[node], func(p placed) bool {
+			return p.Job != nil && p.Job.Preemptible
+		}) {
+			continue // no interactive claims and no jobs that could yield
+		}
 		var n corev1.Node
 		if err := cc.Client.Get(ctx, types.NamespacedName{Name: node}, &n); err != nil || n.Labels[devpodv1alpha1.ReservableNodeLabel] != "true" {
 			continue
@@ -251,18 +303,31 @@ func (s *Server) clearIn(ctx context.Context, cluster string, all []devpodv1alph
 			continue
 		}
 		for _, t := range moments {
-			id := clearedFor(rs, t)
-			for _, p := range toClear(c, rs, left, others[node], t) {
+			// Jobs yield to all reservations. Only legacy shares can trigger
+			// a clearing notice or hibernation of an interactive DevPod.
+			victims := toClear(c, rs, left, others[node], t)
+			for _, p := range victims {
 				if p.Job != nil {
 					// a preemptible job's rank: its job stops at once and waits again
 					requeue[p.Job.ID] = true
 					left = slices.DeleteFunc(left, func(q placed) bool { return q.Job != nil && q.Job.ID == p.Job.ID })
+				}
+			}
+			id := clearedFor(shares, t)
+			if id == "" {
+				continue
+			}
+			if len(shares) != len(rs) {
+				victims = toClear(c, shares, left, others[node], t)
+			}
+			for _, p := range victims {
+				if p.Job != nil {
 					continue
 				}
 				// cleared for the reservation it was marked for, while that
 				// one is in force then
 				forID := id
-				if was := p.DP.Annotations[devpodv1alpha1.ClearForAnnotation]; was != "" && slices.ContainsFunc(rs, func(nr *devpodv1alpha1.NodeReservation) bool { return nr.Name == was && inForce(nr, t) }) {
+				if was := p.DP.Annotations[devpodv1alpha1.ClearForAnnotation]; was != "" && slices.ContainsFunc(shares, func(nr *devpodv1alpha1.NodeReservation) bool { return nr.Name == was && inForce(nr, t) }) {
 					forID = was
 				}
 				want[p.DP.Name] = mark{at: later(t, now.Add(notice)), forID: forID}
@@ -373,21 +438,40 @@ func covered(all []devpodv1alpha1.NodeReservation, cluster, node, user string, t
 	return false
 }
 
-// endIn carries out the end of cluster's reservations rs (all: every
-// reservation, for the others that still cover their holder). An end not
-// carried out in full — the machine, the rules or a hibernation could not
-// be had — is not marked done: the next round tries it again.
-func (s *Server) endIn(ctx context.Context, cluster string, rs []*devpodv1alpha1.NodeReservation, all []devpodv1alpha1.NodeReservation, now time.Time) {
+// The first scan only identifies candidates. A booking may have been
+// extended, or another one made, before this round reached the cluster.
+// Recheck both under the same lock as submissions, held through any
+// hibernation and the status write. Incomplete ends retry next round.
+func (s *Server) endIn(ctx context.Context, cluster string, candidates map[string]bool) {
 	cc := s.clientsOf(cluster)
 	if cc == nil {
 		return // away: done when it is back
+	}
+	ctx, unlock, err := s.bookingWriter(ctx)
+	if err != nil {
+		slog.Warn("reservation_end_lock", "cluster", cluster, "err", err)
+		return
+	}
+	defer unlock()
+	all, err := s.nodeReservations(readReservationsAfresh(ctx))
+	if err != nil {
+		slog.Warn("reservations", "cluster", cluster, "err", err)
+		return
 	}
 	on, err := s.devPodsByNode(ctx, cc)
 	if err != nil {
 		slog.Warn("reservations", "cluster", cluster, "err", err)
 		return
 	}
-	for _, nr := range rs {
+	for i := range all {
+		nr := &all[i]
+		if nr.Spec.Cluster != cluster || !candidates[nr.Name] || nr.Status.Ended {
+			continue
+		}
+		now := s.Reservations.now()
+		if now.Before(overAt(nr)) {
+			continue
+		}
 		var names []string
 		done := true
 		if nr.Spec.Start.Time.Before(overAt(nr)) && len(on[nr.Spec.Node]) > 0 { // it was in force, and someone is there
@@ -417,10 +501,18 @@ func (s *Server) endIn(ctx context.Context, cluster string, rs []*devpodv1alpha1
 				}
 			}
 		}
-		s.setReservationStatus(ctx, nr.Name, names, done, "hibernated", func(st *devpodv1alpha1.NodeReservationStatus) {
+		if !done && len(names) == 0 {
+			continue
+		}
+		set := func(st *devpodv1alpha1.NodeReservationStatus) {
 			st.Ended = done
 			st.HibernatedAtEnd = append(st.HibernatedAtEnd, names...)
-		})
+		}
+		if nr.Annotations[creditResourceKey] != "" {
+			s.setCreditStatus(ctx, nr, names, set)
+		} else {
+			s.setReservationStatus(ctx, nr.Name, names, done, "hibernated", set)
+		}
 	}
 }
 
@@ -519,9 +611,6 @@ func (s *Server) hibernateWith(ctx context.Context, cc *clusters.ClusterClients,
 // setReservationStatus changes a reservation's status and records its end
 // (and the DevPods hibernated, as event) in its history.
 func (s *Server) setReservationStatus(ctx context.Context, name string, names []string, ended bool, event string, fn func(*devpodv1alpha1.NodeReservationStatus)) {
-	if !ended && len(names) == 0 {
-		return // nothing to record yet
-	}
 	var done *devpodv1alpha1.NodeReservation
 	err := retry.RetryOnConflict(retry.DefaultRetry, func() error {
 		var nr devpodv1alpha1.NodeReservation

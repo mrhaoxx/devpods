@@ -135,7 +135,9 @@ type Server struct {
 	cliHostKey     ssh.Signer
 	cliHostErr     error
 	// Reservations: node reservation rules; nil = off.
-	Reservations *ReservationRules
+	Reservations     *ReservationRules
+	creditEpochReady atomic.Bool
+	creditIndex      creditIndex
 	// Queue: the job queue's rules; nil turns the queue off.
 	Queue *QueueRules
 	// PodLogs reads a Pod's log in a cluster ("" the console's own): job

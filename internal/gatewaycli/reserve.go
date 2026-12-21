@@ -5,6 +5,7 @@
 package gatewaycli
 
 import (
+	"crypto/rand"
 	"errors"
 	"fmt"
 	"io"
@@ -15,53 +16,53 @@ import (
 	"time"
 )
 
-// Node reservations: one user's share of a node for a period (the
-// console's 节点预约) — some of its GPUs and cores, or all of it. It is
-// leave to use that much, not a promise of it: a node's reservations may
-// overlap past what it has. It is also the permit the access rules ask of
-// some users. Reservations
-// are a cluster's, like its nodes.
-
+// Reservations are scoped to a cluster. Credit balances span all
+// clusters that use credit reservations.
 const reserveLong = `reserve [list]             reservations from now on (--days N ahead, default 14)
-reserve rules              the steps, the longest period and how far ahead one may reserve
-reserve add <node> --start T (--end T | --for D) [--gpus N] [--cpus N] [--purpose P]
-                           reserve a reservable node you may use, for yourself:
-                           the whole node; where the cluster allows parts,
-                           --gpus N cards (with their share of the cores
-                           unless --cpus says) / --cpus N cores
-reserve change <id> [--start T] [--end T] [--gpus N] [--cpus N | --whole] [--purpose P]
+reserve rules              legacy rules and default credit settings
+reserve credits            shared credit balance and grant expiries
+reserve add <node> --start T (--end T | --for D) [--purpose P] [resource options]
+reserve change <id> [--start T] [--end T] [--purpose P] [resource options]
 reserve cancel <id>
+
+Credit clusters: choose --resource gpu, cpu or whole and use whole hours.
+Provide --purpose on add. A credit reservation's purpose cannot be cleared.
+GPU and CPU bookings can coexist. Each holds all of that resource.
+Use --request-id ID on add to retry one submission with the same ID.
+Legacy clusters: omit amounts for a whole node, or request --gpus N
+and/or --cpus N where enabled. Use --whole to change to the whole node.
+Legacy reservations may overlap, even beyond a machine's capacity.
 
 Times: 2026-11-14T09:00 or 09:00 (today) in the console's time zone (reserve
 rules), an RFC 3339 time, now, or +2h / +30m from now. --for 4h instead of
 --end. Periods are in whole steps of the rules' granularity. --purpose says
-what it is for (optional, one line, at most 200 characters; "" clears it).
-Reservations of one node may overlap, past what it has too: a reservation
-is leave to use that much, not a promise of it (reserve list marks the
-ones that overlap).`
+what it is for (one line, at most 200 characters). On legacy reservations
+it is optional and "" clears it.`
 
 func reserveCommands() []*command {
 	return []*command{
 		{name: "reserve", aliases: []string{"reservations"}, origin: true,
-			args:  "[list [--days N] | rules | add <node> --start T (--end T | --for D) [--gpus N] [--cpus N] [--purpose P] | change <id> [--start T] [--end T] [--gpus N] [--cpus N | --whole] [--purpose P] | cancel <id>] [--cluster C]",
-			brief: "[list|rules|add|change|cancel …]",
+			args:  "[list [--days N] | rules | credits | add <node> --start T (--end T | --for D) [--resource gpu|cpu|whole] [--request-id ID] [--gpus N] [--cpus N] [--purpose P] | change <id> [--start T] [--end T] [--resource gpu|cpu|whole] [--gpus N] [--cpus N | --whole] [--purpose P] | cancel <id>] [--cluster C]",
+			brief: "[list|rules|credits|add|change|cancel …]",
 			short: "node reservations: list, the rules, reserve a node, change or cancel one",
 			long:  reserveLong,
-			vals:  []string{"start", "end", "for", "days", "purpose", "gpus", "cpus"}, bools: []string{"whole"}, run: runReserve},
+			vals:  []string{"start", "end", "for", "days", "purpose", "gpus", "cpus", "resource", "request-id"}, bools: []string{"whole"}, run: runReserve},
 	}
 }
 
 type reservation struct {
-	Cluster     string    `json:"cluster"`
-	ID          string    `json:"id"`
-	Node        string    `json:"node"`
-	User        string    `json:"user"`
-	Start       time.Time `json:"start"`
-	End         time.Time `json:"end"`
-	Phase       string    `json:"phase"`
-	Mine        bool      `json:"mine"`
-	CancelledBy string    `json:"cancelledBy"`
-	Purpose     string    `json:"purpose"`
+	Cluster      string    `json:"cluster"`
+	ID           string    `json:"id"`
+	Node         string    `json:"node"`
+	User         string    `json:"user"`
+	Start        time.Time `json:"start"`
+	End          time.Time `json:"end"`
+	Phase        string    `json:"phase"`
+	Mine         bool      `json:"mine"`
+	CancelledBy  string    `json:"cancelledBy"`
+	Purpose      string    `json:"purpose"`
+	ResourceType string    `json:"resourceType"`
+	PaidUnits    int64     `json:"paidUnits"`
 	// GPU and CPU: the cards and cores it holds; absent, the whole machine
 	GPU *int     `json:"gpu"`
 	CPU *float64 `json:"cpu"`
@@ -69,6 +70,9 @@ type reservation struct {
 
 // amountOf: what a reservation holds, as reserve list says it.
 func amountOf(v reservation) string {
+	if v.ResourceType != "" {
+		return v.ResourceType
+	}
 	if v.GPU == nil && v.CPU == nil {
 		return "whole"
 	}
@@ -82,8 +86,33 @@ func amountOf(v reservation) string {
 	return cpu
 }
 
-// amounts reads --gpus and --cpus (and, for a change, --whole) into body.
+// amounts reads either a credit resource type or legacy resource counts.
 func amounts(a *parsed, body map[string]any, change bool) error {
+	if kind, ok := a.val["resource"]; ok {
+		if kind != "gpu" && kind != "cpu" && kind != "whole" {
+			return errors.New("--resource takes gpu, cpu or whole")
+		}
+		_, hasGPU := a.val["gpus"]
+		_, hasCPU := a.val["cpus"]
+		if a.has["whole"] || hasGPU || hasCPU {
+			return errors.New("--resource cannot be combined with --gpus, --cpus or --whole")
+		}
+		body["resourceType"] = kind
+		if !change {
+			if strings.TrimSpace(a.val["purpose"]) == "" {
+				return errors.New("--purpose is required for credit reservations")
+			}
+			id := a.val["request-id"]
+			if id == "" {
+				id = rand.Text()
+			}
+			body["requestId"] = id
+		}
+		return nil
+	}
+	if _, ok := a.val["request-id"]; ok {
+		return errors.New("--request-id requires --resource on add")
+	}
 	if s, ok := a.val["gpus"]; ok {
 		n, err := strconv.Atoi(s)
 		if err != nil || n < 0 {
@@ -111,12 +140,14 @@ func amounts(a *parsed, body map[string]any, change bool) error {
 }
 
 type reserveRules struct {
-	Granularity int64     `json:"granularitySeconds"`
-	MaxDuration int64     `json:"maxDurationSeconds"`
-	MaxAdvance  int64     `json:"maxAdvanceSeconds"`
-	ClearNotice int64     `json:"clearNoticeSeconds"`
-	Timezone    string    `json:"timezone"`
-	Now         time.Time `json:"now"`
+	CreditDefault     bool      `json:"creditDefault"`
+	CreditGranularity int64     `json:"creditGranularitySeconds"`
+	Granularity       int64     `json:"granularitySeconds"`
+	MaxDuration       int64     `json:"maxDurationSeconds"`
+	MaxAdvance        int64     `json:"maxAdvanceSeconds"`
+	ClearNotice       int64     `json:"clearNoticeSeconds"`
+	Timezone          string    `json:"timezone"`
+	Now               time.Time `json:"now"`
 }
 
 func (r *reserveRules) loc() *time.Location {
@@ -138,7 +169,32 @@ func runReserve(e *Env, a *parsed) int {
 	if len(a.pos) > 0 {
 		verb, rest = a.pos[0], a.pos[1:]
 	}
+	if _, ok := a.val["request-id"]; ok && verb != "add" {
+		return usage(e, c, "--request-id applies to reserve add")
+	}
 	switch verb {
+	case "credits":
+		var account struct {
+			BalanceUnits int64 `json:"balanceUnits"`
+			WeeklyUnits  int64 `json:"weeklyUnits"`
+			Grants       []struct {
+				RemainingUnits int64     `json:"remainingUnits"`
+				ExpiresAt      time.Time `json:"expiresAt"`
+			} `json:"grants"`
+		}
+		raw, err := call(e, "GET", "/api/reservations/credits", nil, &account)
+		if err != nil {
+			return fail(e, err)
+		}
+		if a.json {
+			printJSON(e, raw)
+			return ExitOK
+		}
+		fmt.Fprintf(e.Out, "balance: %g credits (weekly grant: %g)\n", float64(account.BalanceUnits)/512, float64(account.WeeklyUnits)/512)
+		for _, g := range account.Grants {
+			fmt.Fprintf(e.Out, "%g expires %s\n", float64(g.RemainingUnits)/512, g.ExpiresAt.Format(time.RFC3339))
+		}
+		return ExitOK
 	case "list", "ls":
 		return reserveList(e, a)
 	case "rules":
@@ -153,6 +209,9 @@ func runReserve(e *Env, a *parsed) int {
 		sec := func(n int64) string { return (time.Duration(n) * time.Second).String() }
 		fmt.Fprintf(e.Out, "step:          %s\nlongest:       %s\nahead:         up to %s\nnotice:        %s before a reservation starts, others' DevPods on the node are warned\ntime zone:     %s\n",
 			sec(r.Granularity), sec(r.MaxDuration), sec(r.MaxAdvance), sec(r.ClearNotice), r.loc())
+		if r.CreditGranularity > 0 {
+			fmt.Fprintf(e.Out, "credit step:   %s (default enabled: %t, clusters can override)\n", sec(r.CreditGranularity), r.CreditDefault)
+		}
 		return ExitOK
 	case "add":
 		if len(rest) != 1 {
@@ -189,6 +248,9 @@ func runReserve(e *Env, a *parsed) int {
 			return ExitOK
 		}
 		fmt.Fprintf(e.Out, "reserved %s (%s) %s – %s (id %s)\n", node, amountOf(v), v.Start.In(r.loc()).Format("2006-01-02 15:04"), v.End.In(r.loc()).Format("15:04 MST"), joinRef(v.Cluster, v.ID))
+		if v.ResourceType != "" {
+			fmt.Fprintf(e.Out, "paid: %g credits\n", float64(v.PaidUnits)/512)
+		}
 		return ExitOK
 	case "change":
 		if len(rest) != 1 {
@@ -216,7 +278,7 @@ func runReserve(e *Env, a *parsed) int {
 			return usage(e, c, err.Error())
 		}
 		if len(body) == 0 {
-			return usage(e, c, "give --start, --end, --gpus, --cpus, --whole and/or --purpose")
+			return usage(e, c, "give --start, --end, --resource, --gpus, --cpus, --whole and/or --purpose")
 		}
 		var v reservation
 		raw, err := call(e, "PATCH", scoped(e, cluster, "/api/reservations/"+url.PathEscape(id)), body, &v)
@@ -240,7 +302,7 @@ func runReserve(e *Env, a *parsed) int {
 			return "", err
 		})
 	}
-	return usage(e, c, fmt.Sprintf("unknown reserve %q: list, rules, add, change or cancel", verb))
+	return usage(e, c, fmt.Sprintf("unknown reserve %q: list, rules, credits, add, change or cancel", verb))
 }
 
 func reserveList(e *Env, a *parsed) int {

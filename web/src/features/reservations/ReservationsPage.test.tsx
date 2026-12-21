@@ -61,6 +61,47 @@ describe("ReservationsPage", () => {
     await waitFor(() => expect(calls.find((c) => c.method === "POST")?.body).toBe('{"node":"g206","start":"2026-11-12T02:10:00.000Z","end":"2026-11-12T04:00:00.000Z"}'));
   });
 
+  it("shows only current legacy clusters in the timeline, list and form, without credit controls", async () => {
+    at();
+    const calls = stubFetch({
+      "/api/reservations/rules": { ...rules, creditDefault: true },
+      "/api/nodes": { items: [node("g206", { cluster: "a" }), node("g207", { cluster: "b" }), node("g208", { cluster: "c" })] },
+      "/api/reservations": {
+        credit: { a: false, b: true },
+        items: [block({ cluster: "a", purpose: "regular" }), block({ id: "r2", node: "g207", cluster: "b", purpose: "hidden" })],
+      },
+    });
+    renderWithProviders(<ReservationsPage />, { me: me() });
+    await screen.findByRole("group", { name: "g206 的预约" });
+    expect(screen.queryByRole("group", { name: "g207 的预约" })).toBeNull();
+    expect(screen.queryByRole("group", { name: "g208 的预约" })).toBeNull();
+    const table = within(await screen.findByRole("table", { name: "我的预约" }));
+    expect(table.getByText("regular")).toBeTruthy();
+    expect(table.queryByText("hidden")).toBeNull();
+    expect(screen.queryByText(/配额制|额度明细/)).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "预约节点" }));
+    const d = within(screen.getByRole("dialog"));
+    expect(d.getAllByRole("checkbox")).toHaveLength(1);
+    expect(d.getByLabelText("a · g206")).toBeTruthy();
+    expect(d.queryByText(/GPU only|CPU only/)).toBeNull();
+    expect(calls.some((c) => c.url.pathname.endsWith("/credits") || c.url.pathname.endsWith("/quote"))).toBe(false);
+  });
+
+  it("treats an empty mode map as no legacy nodes, even on a single-cluster console", async () => {
+    at();
+    const calls = stubFetch({
+      "/api/reservations/rules": rules,
+      "/api/nodes": { items: [node("g206")] },
+      "/api/reservations": { items: [], credit: {} },
+      "/api/reservations/next": {},
+    });
+    renderWithProviders(<ReservationsPage />, { me: me() });
+    await screen.findByRole("group", { name: "我的预约" });
+    expect(calls.some((c) => c.url.searchParams.get("mode") === "legacy")).toBe(true);
+    expect(screen.queryByRole("group", { name: "g206 的预约" })).toBeNull();
+    expect((screen.getByRole("button", { name: "预约节点" }) as HTMLButtonElement).disabled).toBe(true);
+  });
+
   it("a machine read-only to me is a row of the timeline — its reservations shown — and not one I can reserve", async () => {
     at();
     stubFetch({
@@ -233,6 +274,7 @@ describe("ReservationsPage", () => {
     expect(screen.queryByRole("button", { name: "加载更多" })).toBeNull(); // no page after
     const mine = calls.filter((c) => c.url.searchParams.get("mine") === "1");
     expect(mine[0].url.searchParams.get("limit")).toBe("50");
+    expect(mine.map((c) => c.url.searchParams.get("mode"))).toEqual(["legacy", "legacy"]);
   });
 
   it("my reservations are cancelled together: picked, confirmed, each released or cancelled", async () => {

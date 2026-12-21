@@ -8,6 +8,7 @@ describe("up a level (Cmd+↑)", () => {
     expect(parentOf("/devpods/st/alice-a")).toBe("/");
     expect(parentOf("/configs/alice-sg")).toBe("/configs");
     expect(parentOf("/configs/new")).toBe("/configs");
+    expect(parentOf("/credit-reservations/mine")).toBe("/credit-reservations");
     expect(parentOf("/sessions/abc")).toBe("/sessions");
     expect(parentOf("/admin/nodes")).toBe("/admin");
     expect(parentOf("/admin")).toBeNull();

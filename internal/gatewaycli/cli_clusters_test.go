@@ -143,7 +143,7 @@ func TestConsoleFeatures(t *testing.T) {
 	}
 }
 
-// reserve add and change take an optional --purpose; reserve list shows it.
+// Legacy reserve add and change take an optional --purpose; reserve list shows it.
 // (Without --purpose the body has no purpose: TestConsoleFeatures.)
 func TestReservePurpose(t *testing.T) {
 	f := newFakeAPI(t)
@@ -203,5 +203,37 @@ func TestReserveAmounts(t *testing.T) {
 	}}
 	if _, out, _ := f.runAs("reserve list", "", false); !strings.Contains(out, "AMOUNT") || !strings.Contains(out, "whole") || !strings.Contains(out, "4 GPU · 96 CPU") {
 		t.Fatalf("reserve list:\n%s", out)
+	}
+}
+
+func TestReserveCredit(t *testing.T) {
+	f := newFakeAPI(t)
+	last := func() string { return f.calls[len(f.calls)-1] }
+	f.routes["GET /api/clusters/st/reservations/rules"] = map[string]any{"timezone": "Asia/Shanghai"}
+	f.routes["POST /api/clusters/st/reservations"] = map[string]any{"cluster": "st", "id": "r1", "node": "g1", "start": "2026-11-12T01:00:00Z", "end": "2026-11-12T02:00:00Z", "resourceType": "gpu", "paidUnits": 384}
+	add := "reserve add st/g1 --start 2026-11-12T09:00 --for 1h"
+	if code, out, _ := f.runAs(add+" --resource gpu --purpose bench --request-id my-request-1", "", false); code != 0 ||
+		last() != `POST /api/clusters/st/reservations {"end":"2026-11-12T02:00:00Z","node":"g1","purpose":"bench","requestId":"my-request-1","resourceType":"gpu","start":"2026-11-12T01:00:00Z"}` || !strings.Contains(out, "paid: 0.75 credits") {
+		t.Fatalf("reserve add --resource gpu: %d %q %v", code, out, f.calls)
+	}
+	if code, out, _ := f.runAs(add+" --resource gpu --purpose bench", "", false); code != 0 || !strings.Contains(last(), `"requestId":"`) || strings.Contains(last(), `"requestId":""`) {
+		t.Fatalf("reserve add generated request ID: %d %q %v", code, out, f.calls)
+	}
+	f.routes["PATCH /api/clusters/st/reservations/r1"] = map[string]any{"resourceType": "cpu"}
+	if code, out, _ := f.runAs("reserve change st/r1 --resource cpu", "", false); code != 0 || last() != `PATCH /api/clusters/st/reservations/r1 {"resourceType":"cpu"}` {
+		t.Fatalf("reserve change --resource cpu: %d %q %v", code, out, f.calls)
+	}
+	for _, bad := range []string{add + " --resource gpu", add + " --resource foo --purpose bench", add + " --resource whole --gpus 2 --purpose bench", add + " --resource gpu --cpus 4 --purpose bench", add + " --request-id id", "reserve change st/r1 --resource gpu --request-id id"} {
+		n := len(f.calls)
+		if code, _, _ := f.runAs(bad, "", false); code == 0 || len(f.calls) != n {
+			t.Errorf("%s accepted: %d, calls %v", bad, code, f.calls[n:])
+		}
+	}
+	f.routes["GET /api/reservations/credits"] = map[string]any{
+		"weeklyUnits": 12800, "balanceUnits": 256,
+		"grants": []any{map[string]any{"expiresAt": "2026-11-30T00:00:00+08:00", "remainingUnits": 256}},
+	}
+	if code, out, _ := f.runAs("reserve credits", "", false); code != 0 || !strings.Contains(out, "balance: 0.5 credits (weekly grant: 25)") || !strings.Contains(out, "0.5 expires 2026-11-30") {
+		t.Fatalf("reserve credits: %d %q %v", code, out, f.calls)
 	}
 }

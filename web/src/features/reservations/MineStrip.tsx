@@ -5,10 +5,10 @@
 // is asked for every 30 s. A cell with nothing to say says so quietly;
 // where it cannot be read at all, the strip is not drawn.
 import { useQuery } from "@tanstack/react-query";
-import { reservationsNext, type NextReservation } from "../../data/api";
+import { reservationsNext, type NextReservation, type ReservationMode } from "../../data/api";
 import { useTopic } from "../../data/ws/hooks";
 import { Countdown } from "../../design/Clock";
-import { fmtClock } from "../../lib/reservations";
+import { fmtClock, resourceLabels } from "../../lib/reservations";
 
 function Cell({ name, children }: { name: string; children: React.ReactNode }) {
   return (
@@ -20,13 +20,14 @@ function Cell({ name, children }: { name: string; children: React.ReactNode }) {
 }
 const Quiet = ({ children }: { children: React.ReactNode }) => <div className="mt-1 text-xs text-faint">{children}</div>;
 const Note = ({ children }: { children: React.ReactNode }) => <div className="mt-0.5 truncate text-xs text-muted">{children}</div>;
-const share = (r: NextReservation) => `${r.node} · ${r.gpu !== undefined ? `${r.gpu} 卡` : r.cpu !== undefined ? `${r.cpu} 核` : "整机"}`;
+const share = (r: NextReservation) => `${r.node} · ${r.resourceType ? resourceLabels[r.resourceType] : r.gpu !== undefined ? `${r.gpu} 卡` : r.cpu !== undefined ? `${r.cpu} 核` : "整机"}`;
 
 export const NEXT_KEY = ["reservations", "next"] as const;
 
-export function MineStrip() {
-  const { fed } = useTopic({ topic: "reservations.mine", params: {}, queryKey: NEXT_KEY });
-  const q = useQuery({ queryKey: NEXT_KEY, queryFn: reservationsNext, refetchInterval: fed ? false : 30_000, retry: false });
+export function MineStrip({ mode = "legacy" }: { mode?: ReservationMode }) {
+  const queryKey = [...NEXT_KEY, mode];
+  const { fed } = useTopic({ topic: "reservations.mine", params: { mode }, queryKey });
+  const q = useQuery({ queryKey, queryFn: () => reservationsNext(mode), refetchInterval: fed ? false : 30_000, retry: false });
   if (!q.data) return null;
   const { current, next } = q.data;
   return (

@@ -18,6 +18,7 @@ import { AccessLogPage, AlertsPage, PolicyPage } from "../features/audit/AdminPa
 import { NodesPage } from "../features/nodes/NodesPage";
 import { ManagedNodesPage } from "../features/nodes/ManagedNodesPage";
 import { HttpAuthPage } from "../features/devpods/HttpAuthPage";
+import { CreditReservationsPage } from "../features/reservations/CreditReservationsPage";
 import { ReservationsPage } from "../features/reservations/ReservationsPage";
 import { QueuePage } from "../features/queue/QueuePage";
 import { ClusterPage } from "../features/cluster/ClusterPage";
@@ -48,6 +49,8 @@ export function AppRoutes() {
         <Route path="devpods/:cluster/:name" element={<DetailPage />} />
         <Route path="http-auth" element={<HttpAuthPage />} />
         <Route path="reservations" element={<ReservationsPage />} />
+        <Route path="credit-reservations" element={<CreditReservationsPage />} />
+        <Route path="credit-reservations/mine" element={<CreditReservationsPage key="mine" view="mine" />} />
         <Route path="queue" element={<QueuePage />} />
         <Route path="queue/:cluster/:id" element={<JobPage />} />
         <Route path="cluster" element={<ClusterPage />} />

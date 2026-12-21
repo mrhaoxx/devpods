@@ -69,7 +69,11 @@ export function Sidebar({ me, onNavigate }: { me: Me; onNavigate?: () => void })
     { to: "/", label: "我的 DevPod", icon: "▦", count: mine.data ? String(mine.data.items.length) : undefined, end: true },
     ...(me.features.snapshots ? [{ to: "/images", label: "我的镜像", icon: "◫" }] : []),
     { to: "/configs", label: "配置", icon: "▧" },
-    ...(me.features.reservations ? [{ to: "/reservations", label: "节点预约", icon: "▥" }] : []),
+    ...(me.features.reservations ? [
+      { to: "/reservations", label: "节点预约", icon: "▥" },
+      { to: "/credit-reservations", label: "节点预约（Credit）", icon: "◴", end: true },
+      { to: "/credit-reservations/mine", label: "我的预约与额度", icon: "▤" },
+    ] : []),
     ...(me.features.queue ? [{ to: "/queue", label: "我的任务", icon: "☰" }] : []),
     ...(me.features.queue ? [{ to: "/cluster", label: "集群状态", icon: "▣" }] : []),
     ...(audit ? [{ to: "/sessions", label: "我的会话", icon: "◷" }] : []),

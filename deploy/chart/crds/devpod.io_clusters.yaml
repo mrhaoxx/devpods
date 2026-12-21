@@ -66,6 +66,11 @@ spec:
                   is recorded when the agent joins with a one-time token; empty until
                   then.
                 type: string
+              creditReservations:
+                description: |-
+                  CreditReservations overrides the console default for this cluster.
+                  All participating clusters share each user's credit balance.
+                type: boolean
               defaultQuota:
                 description: |-
                   DefaultQuota applies in this cluster to users without an entry of

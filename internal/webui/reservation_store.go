@@ -17,6 +17,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/util/retry"
+	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	devpodv1alpha1 "github.com/mrhaoxx/devpod/api/v1alpha1"
 	"github.com/mrhaoxx/devpod/internal/audit/store"
@@ -54,8 +55,8 @@ func readReservationsAfresh(ctx context.Context) context.Context {
 	return context.WithValue(ctx, reservationsOnceKey{}, (*reservationsOnce)(nil))
 }
 
-// nodeReservations: every reservation the console keeps (of all its
-// clusters), not being deleted — as ctx has read them already
+// nodeReservations: live data for scheduling, permits and enforcement,
+// only from each cluster’s active store — as ctx has read them already
 // (readReservationsOnce), else afresh. The slice is the caller's own.
 func (s *Server) nodeReservations(ctx context.Context) ([]devpodv1alpha1.NodeReservation, error) {
 	if m, _ := ctx.Value(reservationsOnceKey{}).(*reservationsOnce); m != nil {
@@ -66,20 +67,70 @@ func (s *Server) nodeReservations(ctx context.Context) ([]devpodv1alpha1.NodeRes
 }
 
 func (s *Server) listReservations(ctx context.Context) ([]devpodv1alpha1.NodeReservation, error) {
-	var list devpodv1alpha1.NodeReservationList
-	if err := s.Reader.List(ctx, &list); err != nil {
+	modes, err := s.reservationModes(ctx, "")
+	if err != nil {
 		return nil, err
 	}
-	out := list.Items[:0]
-	for i := range list.Items {
-		if list.Items[i].DeletionTimestamp == nil {
-			if restoreShare(&list.Items[i]) {
-				slog.Warn("reservation_share_restored", "reservation", list.Items[i].Name, "share", list.Items[i].Annotations[devpodv1alpha1.ShareAnnotation])
+	return s.reservationsByMode(ctx, modes, s.liveCredits)
+}
+
+// The mode belongs to the cluster, while each order stays in its original
+// store. A mode switch never transfers an order or its access rights.
+func (s *Server) reservationsByMode(ctx context.Context, modes map[string]bool, credits func(context.Context) ([]devpodv1alpha1.NodeReservation, error)) ([]devpodv1alpha1.NodeReservation, error) {
+	var legacy, credit bool
+	for _, enabled := range modes {
+		credit = credit || enabled
+		legacy = legacy || !enabled
+	}
+	var out []devpodv1alpha1.NodeReservation
+	if legacy {
+		var list devpodv1alpha1.NodeReservationList
+		if err := s.Reader.List(ctx, &list); err != nil {
+			return nil, err
+		}
+		for i := range list.Items {
+			nr := &list.Items[i]
+			if enabled, ok := modes[nr.Spec.Cluster]; !ok || enabled || nr.DeletionTimestamp != nil {
+				continue
 			}
-			out = append(out, list.Items[i])
+			if restoreShare(nr) {
+				slog.Warn("reservation_share_restored", "reservation", nr.Name, "share", nr.Annotations[devpodv1alpha1.ShareAnnotation])
+			}
+			out = append(out, *nr)
+		}
+	}
+	if credit {
+		rows, err := credits(ctx)
+		if err != nil {
+			return nil, err
+		}
+		for i := range rows {
+			if modes[rows[i].Spec.Cluster] {
+				out = append(out, rows[i])
+			}
 		}
 	}
 	return out, nil
+}
+
+// A personal page (including /next) reads one account, even before the
+// informer catches up. The shared calendar uses the replica's index.
+func (s *Server) displayReservations(ctx context.Context, modes map[string]bool, viewer string, mine bool, from, to time.Time) ([]devpodv1alpha1.NodeReservation, error) {
+	return s.reservationsByMode(ctx, modes, func(ctx context.Context) ([]devpodv1alpha1.NodeReservation, error) {
+		now := s.Reservations.now()
+		if mine {
+			var a devpodv1alpha1.UserCredit
+			if err := s.Reader.Get(ctx, types.NamespacedName{Name: viewer}, &a); err != nil {
+				return nil, client.IgnoreNotFound(err)
+			}
+			return accountReservations(nil, &a, now), nil
+		}
+		idx, err := s.bookingIndexForRead(ctx)
+		if err != nil {
+			return nil, err
+		}
+		return idx.calendar(modes, now, from, to, viewer), nil
+	})
 }
 
 func (s *Server) createReservation(ctx context.Context, nr *devpodv1alpha1.NodeReservation) error {
@@ -128,6 +179,42 @@ func (s *Server) changeReservation(ctx context.Context, name string, fn func(*de
 // store, when there is one.
 const keptFor = 90 * 24 * time.Hour
 
+// Booking writes are serialized across clusters. Keep slow, best-effort
+// audit I/O outside that critical section and bound the entire batch.
+type bookingEventsKey struct{}
+type bookingEvents []store.ReservationEventRow
+
+func (s *Server) bookingWriter(ctx context.Context) (context.Context, func(), error) {
+	ctx, cancel := context.WithTimeout(readReservationsAfresh(ctx), 25*time.Second)
+	unlock, err := s.lockBookings(ctx)
+	if err != nil {
+		cancel()
+		return nil, nil, err
+	}
+	var events bookingEvents
+	return context.WithValue(ctx, bookingEventsKey{}, &events), func() {
+		unlock()
+		cancel()
+		s.writeReservationEvents(ctx, events)
+	}, nil
+}
+
+func (s *Server) writeReservationEvents(ctx context.Context, events bookingEvents) {
+	if len(events) == 0 {
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+	defer cancel()
+	for _, row := range events {
+		if err := s.Audit.Store.InsertReservationEvent(ctx, row); err != nil {
+			slog.Warn("reservation_history", "reservation", row.ID, "event", row.Event, "err", err)
+			if ctx.Err() != nil {
+				return
+			}
+		}
+	}
+}
+
 // reservationHistory writes what happened to nr into the audit store,
 // when there is one (best effort: the reservation itself is the record
 // that counts).
@@ -147,7 +234,9 @@ func (s *Server) reservationHistory(ctx context.Context, nr *devpodv1alpha1.Node
 	if nr.Spec.Cancelled != nil {
 		row.CancelledBy = nr.Spec.Cancelled.By
 	}
-	if err := s.Audit.Store.InsertReservationEvent(context.WithoutCancel(ctx), row); err != nil {
-		slog.Warn("reservation_history", "reservation", nr.Name, "event", event, "err", err)
+	if events, ok := ctx.Value(bookingEventsKey{}).(*bookingEvents); ok {
+		*events = append(*events, row)
+		return
 	}
+	s.writeReservationEvents(ctx, bookingEvents{row})
 }

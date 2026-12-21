@@ -683,7 +683,7 @@ func (s *Server) fitsWhereItIs(ctx context.Context, before, after *devpodv1alpha
 		if m.Name != node || (m.Cap.GPU == 0 && m.Cap.CPU == 0) {
 			continue
 		}
-		free := freeFor(m, v.Running, now, time.Millisecond).add(askOfPod(&before.Spec.Pod.Spec))
+		free := freeFor(m.forDevPod(), v.Running, now, time.Millisecond).add(askOfPod(&before.Spec.Pod.Spec))
 		if !askOfPod(&after.Spec.Pod.Spec).fits(free) {
 			return &serverErr{http.StatusConflict, "NO_ROOM_HERE",
 				fmt.Sprintf("it does not fit on %s as it is now: stop it and start it again to wait for room", node), map[string]any{"node": node}}
@@ -722,8 +722,13 @@ func (s *Server) insideOwnReservation(ctx context.Context, j *judge, n *corev1.N
 		return false, nil
 	}
 	rm, err := s.roomsIn(ctx, []corev1.Node{*n})
-	if err != nil || rm == nil {
+	if err != nil {
 		return false, nil
+	}
+	// Credit reservations are permits. The holder may start any size
+	// allowed by the access policy, user quota and Kubernetes.
+	if rm == nil {
+		return j.reserved[n.Name], nil
 	}
 	e := rm.refusal(n, dp.Spec.Owner, true, dp.Name, askOfPod(&dp.Spec.Pod.Spec))
 	if e == nil && j.reserved[n.Name] {

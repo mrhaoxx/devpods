@@ -51,15 +51,23 @@ func (s *Server) handleNextReservations(w http.ResponseWriter, r *http.Request) 
 	if !ok {
 		return
 	}
+	modes, ok := s.reservationModeFilter(w, r)
+	if !ok {
+		return
+	}
 	ctx, now := r.Context(), ru.now()
-	all, err := s.nodeReservations(ctx)
+	all, err := s.displayReservations(ctx, modes, sess.User, true, now, time.Time{})
 	if err != nil {
 		s.writeErr(w, http.StatusInternalServerError, "INTERNAL", err.Error(), nil)
 		return
 	}
+	cluster := s.namedCluster(ctx)
 	var current, next *devpodv1alpha1.NodeReservation
 	for i := range all {
 		nr := &all[i]
+		if !s.reaches(ctx, nr.Spec.Cluster) || (cluster != "" && cluster != nr.Spec.Cluster) {
+			continue
+		}
 		if nr.Spec.User != sess.User || !nr.Spec.Start.Time.Before(overAt(nr)) || !overAt(nr).After(now) {
 			continue // another's, cancelled before it began, or over
 		}
@@ -77,6 +85,7 @@ func (s *Server) handleNextReservations(w http.ResponseWriter, r *http.Request) 
 	out := map[string]any{}
 	view := func(nr *devpodv1alpha1.NodeReservation) nextReservation {
 		v := viewOfReservation(nr, sess.User, now)
+		v.Cluster = nr.Spec.Cluster
 		v.CanManage = true // one's own
 		return nextReservation{reservationView: v}
 	}
@@ -131,7 +140,7 @@ func (s *Server) hibernatedAtEnd(ctx context.Context, nr *devpodv1alpha1.NodeRes
 // shares). A preemptible job's ranks in its way are stopped with their
 // job, not listed here.
 func (s *Server) clearedAtStart(ctx context.Context, sess Session, nr *devpodv1alpha1.NodeReservation, all []devpodv1alpha1.NodeReservation, now time.Time, notice time.Duration) []nextCleared {
-	if nr.Annotations[devpodv1alpha1.ClearsAnnotation] != "true" {
+	if nr.Annotations[devpodv1alpha1.ClearsAnnotation] != "true" || nr.Annotations[creditResourceKey] != "" || s.creditReservations(ctx, nr.Spec.Cluster) {
 		return nil
 	}
 	cc := s.clientsOf(nr.Spec.Cluster)
@@ -157,7 +166,7 @@ func (s *Server) clearedAtStart(ctx context.Context, sess Session, nr *devpodv1a
 	start := nr.Spec.Start.Time
 	at := later(start, now.Add(notice))
 	var out []nextCleared
-	for _, p := range toClear(capacityOf(&node), rs, on[nr.Spec.Node], s.othersOn(nr.Spec.Cluster)[nr.Spec.Node], start) {
+	for _, p := range toClear(capacityOf(&node), devPodShares(rs, false), on[nr.Spec.Node], s.othersOn(nr.Spec.Cluster)[nr.Spec.Node], start) {
 		if p.Job != nil {
 			continue
 		}

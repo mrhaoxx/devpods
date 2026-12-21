@@ -13,6 +13,8 @@ export function ConfirmDialog({
   confirmLabel,
   requireText,
   danger,
+  disabled,
+  wide,
   onConfirm,
 }: {
   open: boolean;
@@ -22,6 +24,8 @@ export function ConfirmDialog({
   confirmLabel: string;
   requireText?: string;
   danger?: boolean;
+  disabled?: boolean;
+  wide?: boolean;
   onConfirm: () => void;
 }) {
   const [typed, setTyped] = useState("");
@@ -38,7 +42,7 @@ export function ConfirmDialog({
         <Dialog.Overlay className="fixed inset-0 z-40 bg-black/30" />
         <Dialog.Content
           aria-describedby={undefined}
-          className="fixed left-1/2 top-1/3 z-50 w-[min(92vw,420px)] -translate-x-1/2 space-y-3 rounded-lg border border-line bg-surface p-4 shadow-xl"
+          className={`fixed left-1/2 z-50 -translate-x-1/2 space-y-3 rounded-lg border border-line bg-surface p-4 shadow-xl ${wide ? "top-1/2 max-h-[92dvh] w-[min(92vw,520px)] -translate-y-1/2 overflow-y-auto" : "top-1/3 w-[min(92vw,420px)]"}`}
         >
           <Dialog.Title className="text-sm font-semibold">{title}</Dialog.Title>
           {children && <div className="text-xs text-muted">{children}</div>}
@@ -54,7 +58,7 @@ export function ConfirmDialog({
             </Dialog.Close>
             <Button
               variant={danger ? "danger" : "primary"}
-              disabled={!ok}
+              disabled={disabled || !ok}
               onClick={() => {
                 setTyped("");
                 onConfirm();

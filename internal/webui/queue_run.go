@@ -639,6 +639,7 @@ func (s *Server) queueViewFor(ctx context.Context, cc *clusters.ClusterClients, 
 		return queueView{}, nil, err
 	}
 	cluster := s.resCluster(ctx)
+	credit := s.creditReservations(ctx, cluster)
 	others := s.othersOn(cluster) // what other workloads hold, by machine
 	room := map[string]int64{}    // the cores Kubernetes has left, by machine
 	activeByID := map[string]*devpodv1alpha1.Job{}
@@ -681,7 +682,14 @@ func (s *Server) queueViewFor(ctx context.Context, cc *clusters.ClusterClients, 
 		// other pods' cards are no one's; their cores are not counted
 		// against a job, whose ranks are made to fit beside them (a
 		// DevPod's room counts them: planQueue)
-		machines = append(machines, qMachine{Name: n.Name, Cap: c, Interactive: loadAt(c, rs, interactive, now, "").with(amount{GPU: others[n.Name].GPU}).outside(), Rs: rs, Reservable: reservable,
+		outside := func(reservations []*devpodv1alpha1.NodeReservation) amount {
+			return loadAt(c, reservations, interactive, now, "").with(amount{GPU: others[n.Name].GPU}).outside()
+		}
+		var load *devPodLoad
+		if shares := devPodShares(rs, credit); len(shares) != len(rs) {
+			load = &devPodLoad{reservations: shares, interactive: outside(shares)}
+		}
+		machines = append(machines, qMachine{Name: n.Name, Cap: c, Interactive: outside(rs), Rs: rs, Reservable: reservable, DevPodLoad: load,
 			Models: gpures.Models(n), OthersCPU: others[n.Name].CPU, DevPods: devpods})
 		left := c.CPU - others[n.Name].CPU
 		for _, p := range on[n.Name] {

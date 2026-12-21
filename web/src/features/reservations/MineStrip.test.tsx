@@ -15,6 +15,17 @@ afterEach(() => {
 });
 
 describe("MineStrip", () => {
+  it("keeps current and upcoming reservations in separate caches per mode", async () => {
+    stubFetch({
+      "/api/reservations/next": (url: URL) => url.searchParams.get("mode") === "legacy"
+        ? { current: res({ gpu: 4 }) }
+        : { current: res({ node: "g100", resourceType: "gpu" }) },
+    });
+    renderWithProviders(<><MineStrip mode="legacy" /><MineStrip mode="credit" /></>);
+    expect(await screen.findByText("m801 · 4 卡")).toBeTruthy();
+    expect(await screen.findByText("g100 · GPU only")).toBeTruthy();
+  });
+
   it("counts down the reservation one is in, and says what its end does", async () => {
     stubFetch({ "/api/reservations/next": { current: res({ gpu: 4, atEnd: ["alice-dev"] }) } });
     renderWithProviders(<MineStrip />);

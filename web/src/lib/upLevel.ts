@@ -10,6 +10,7 @@ export function parentOf(path: string): string | null {
   const p = path.replace(/\/+$/, "") || "/";
   if (/^\/devpods\/[^/]+\/[^/]+$/.test(p)) return "/";
   if (/^\/configs\/[^/]+$/.test(p)) return "/configs";
+  if (p === "/credit-reservations/mine") return "/credit-reservations";
   if (/^\/sessions\/[^/]+$/.test(p)) return "/sessions";
   if (/^\/admin\/[^/]+$/.test(p)) return "/admin";
   return null;

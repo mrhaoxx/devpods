@@ -296,12 +296,29 @@ queue:
 jobs:
   enabled: false
 
-# Node reservations: a user holds a whole node for a time slot; only
-# their DevPods run on it meanwhile, others' are hibernated at the start
-# and the holder's at the end. Nodes are made reservable by label
-# devpod.io/reservable=true (the console's node page). The controller and
-# the webui read the same rules.
+# The console manages reservations of nodes labelled devpod.io/reservable=true.
+# Clusters without a credit override inherit credit.defaultEnabled.
 reservation:
+  credit:
+    defaultEnabled: false
+    # Granted once per user every Monday across all participating clusters.
+    weeklyGrant: 25
+    validityDays: 28
+    # Credit reservations use whole hours in Asia/Shanghai.
+    workingHours:
+      start: "10:00"
+      end: "21:00"
+    priorityAdvance: 24h
+    openAdvance: 2h
+    dailyOpenTime: "18:00"
+    pricing:
+      whole: 1
+      gpu: 0.75
+      cpu: 0.25
+      offPeakMultiplier: 0.25
+    cancellation:
+      fullRefundAdvance: 2h
+      partialRefundRatio: 0.75
   enabled: false
   granularity: 10m         # starts and ends align to this
   maxDuration: 0           # longest single reservation; 0 = no limit

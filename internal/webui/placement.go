@@ -35,7 +35,7 @@ type judge struct {
 	reserved map[string]bool // machines the owner holds a reservation of now
 }
 
-func (s *Server) judgeFor(ctx context.Context, owner string) (*judge, error) {
+func (s *Server) policyJudge(ctx context.Context, owner string) (*judge, error) {
 	j := &judge{owner: owner, cluster: s.resCluster(ctx)}
 	// an admin's rules are none, but their reservations are theirs too
 	if j.admin = s.ownerIsAdmin(ctx, owner); !j.admin {
@@ -45,6 +45,15 @@ func (s *Server) judgeFor(ctx context.Context, owner string) (*judge, error) {
 		}
 	}
 	j.reserved = map[string]bool{}
+	return j, nil
+}
+
+// Only placement needs live reservation permits. Visibility checks use policyJudge.
+func (s *Server) judgeFor(ctx context.Context, owner string) (*judge, error) {
+	j, err := s.policyJudge(ctx, owner)
+	if err != nil {
+		return nil, err
+	}
 	if s.Reservations != nil {
 		now := s.Reservations.now()
 		all, err := s.nodeReservations(ctx)

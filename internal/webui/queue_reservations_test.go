@@ -143,6 +143,12 @@ func TestJobsFreeAndHolds(t *testing.T) {
 	if h := list.Jobs[0]; h.ID != id || h.Owner != "rf-alice" || h.Node != p.n1 || h.GPU != 4 || h.Mine || h.End.Sub(h.Start) != 2*time.Hour {
 		t.Fatalf("hold %+v", h)
 	}
+	for mode, want := range map[string]int{"legacy": 1, "credit": 0} {
+		rec = doJSON(t, p.s.Routes().ServeHTTP, "GET", "/api/reservations?mode="+mode, nil, p.as("rf-bob"), "")
+		if rec.Code != http.StatusOK || json.Unmarshal(rec.Body.Bytes(), &list) != nil || len(list.Jobs) != want {
+			t.Fatalf("timeline %s: %d %s", mode, rec.Code, rec.Body)
+		}
+	}
 }
 
 // A reservation made between the round's plan and its start of a job

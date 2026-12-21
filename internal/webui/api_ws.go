@@ -113,13 +113,25 @@ var wsTopics = map[string]wsTopic{
 		return "/api/cluster", topicParams(raw, &p)
 	}},
 	"reservations.mine": {every: time.Second, path: func(raw json.RawMessage) (string, error) {
-		var p struct{}
-		return "/api/reservations/next", topicParams(raw, &p)
+		var p struct {
+			Mode string `json:"mode"`
+		}
+		if err := topicParams(raw, &p); err != nil {
+			return "", err
+		}
+		if err := validateReservationMode(p.Mode); err != nil {
+			return "", err
+		}
+		if p.Mode == "" {
+			return "/api/reservations/next", nil
+		}
+		return "/api/reservations/next?mode=" + url.QueryEscape(p.Mode), nil
 	}},
 	"reservations": {every: time.Second, path: func(raw json.RawMessage) (string, error) {
 		var p struct {
 			From string `json:"from"`
 			To   string `json:"to"`
+			Mode string `json:"mode"`
 		}
 		if err := topicParams(raw, &p); err != nil {
 			return "", err
@@ -129,7 +141,14 @@ var wsTopics = map[string]wsTopic{
 				return "", errors.New("from, to: RFC 3339 times")
 			}
 		}
-		return "/api/reservations?" + url.Values{"from": {p.From}, "to": {p.To}}.Encode(), nil
+		if err := validateReservationMode(p.Mode); err != nil {
+			return "", err
+		}
+		q := url.Values{"from": {p.From}, "to": {p.To}}
+		if p.Mode != "" {
+			q.Set("mode", p.Mode)
+		}
+		return "/api/reservations?" + q.Encode(), nil
 	}},
 }
 
@@ -150,7 +169,14 @@ func clusterKinds() []client.Object {
 func (s *Server) watchForTopics(ctx context.Context) {
 	wctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 	defer cancel()
-	for _, obj := range append(consoleKinds(), clusterKinds()...) {
+	kinds := append(consoleKinds(), clusterKinds()...)
+	if s.Reservations != nil {
+		kinds = append(kinds, &devpodv1alpha1.UserCredit{})
+	}
+	if s.Clusters != nil {
+		kinds = append(kinds, &devpodv1alpha1.Cluster{})
+	}
+	for _, obj := range kinds {
 		if err := s.bus().watch(wctx, s.Cache, obj); err != nil {
 			slog.Warn("ws_watch", "cluster", "", "kind", typeName(obj), "err", err)
 		}

@@ -5,6 +5,7 @@
 package webui
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -58,6 +59,9 @@ type adminClusterView struct {
 	DefaultQuota      *devpodv1alpha1.UserQuota `json:"defaultQuota,omitempty"`
 	// PartialReservations: reservations here may be of part of a machine.
 	PartialReservations bool `json:"partialReservations,omitempty"`
+	// Effective setting, and the explicit override if the cluster has one.
+	CreditReservations         bool  `json:"creditReservations"`
+	CreditReservationsOverride *bool `json:"creditReservationsOverride,omitempty"`
 	// Partitions: the partitions the cluster is in.
 	Partitions []string  `json:"partitions,omitempty"`
 	CreatedAt  time.Time `json:"createdAt"`
@@ -91,7 +95,9 @@ func (s *Server) adminClusterView(c *devpodv1alpha1.Cluster) adminClusterView {
 		clusterView: s.clusterView(c), Joined: c.Spec.AgentPublicKey != "",
 		AgentVersion: c.Status.AgentVersion, ControllerVersion: c.Status.ControllerVersion,
 		KubernetesVersion: c.Status.KubernetesVersion, DefaultQuota: c.Spec.DefaultQuota, PartialReservations: c.Spec.PartialReservations, Partitions: c.Spec.Partitions,
-		CreatedAt: c.CreationTimestamp.Time,
+		CreatedAt:                  c.CreationTimestamp.Time,
+		CreditReservations:         s.creditMode(c.Spec.CreditReservations),
+		CreditReservationsOverride: c.Spec.CreditReservations,
 	}
 	if in, ok := s.Clusters.Info(c.Name); ok {
 		v.AgentVersion, v.ControllerVersion, v.KubernetesVersion = in.AgentVersion, in.ControllerVersion, in.KubernetesVersion
@@ -254,24 +260,62 @@ func (s *Server) handleClusterToken(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
+// creditMode resolves an unset override to the shared console default.
+func (s *Server) creditMode(override *bool) bool {
+	if override != nil {
+		return *override
+	}
+	return s.Reservations != nil && s.Reservations.Credit.DefaultEnabled
+}
+
+// Reservations must use the current mode, including immediately after an
+// admin switches it. A failed read must never authorize an uncharged write.
+func (s *Server) creditReservationsChecked(ctx context.Context, cluster string) (bool, error) {
+	if s.Reservations == nil {
+		return false, nil
+	}
+	if cluster == "" {
+		return s.creditMode(nil), nil
+	}
+	var c devpodv1alpha1.Cluster
+	if err := s.Reader.Get(ctx, types.NamespacedName{Name: cluster}, &c); err != nil {
+		return false, err
+	}
+	return s.creditMode(c.Spec.CreditReservations), nil
+}
+
+func (s *Server) creditReservations(ctx context.Context, cluster string) bool {
+	enabled, _ := s.creditReservationsChecked(ctx, cluster)
+	return enabled
+}
+
 // handlePatchCluster: PATCH /api/admin/clusters/{name}.
 func (s *Server) handlePatchCluster(w http.ResponseWriter, r *http.Request) {
 	if !s.clusterAdmin(w, r) {
 		return
 	}
 	var req struct {
-		DisplayName         *string     `json:"displayName,omitempty"`
-		Paused              *bool       `json:"paused,omitempty"`
-		DefaultQuota        *quotaPatch `json:"defaultQuota,omitempty"`
-		Gateway             *string     `json:"gateway,omitempty"`
-		PartialReservations *bool       `json:"partialReservations,omitempty"`
-		Partitions          *[]string   `json:"partitions,omitempty"`
+		DisplayName         *string         `json:"displayName,omitempty"`
+		Paused              *bool           `json:"paused,omitempty"`
+		DefaultQuota        *quotaPatch     `json:"defaultQuota,omitempty"`
+		Gateway             *string         `json:"gateway,omitempty"`
+		PartialReservations *bool           `json:"partialReservations,omitempty"`
+		CreditReservations  json.RawMessage `json:"creditReservations,omitempty"`
+		Partitions          *[]string       `json:"partitions,omitempty"`
 		// Env: the cluster's environment, whole (given, it replaces it)
 		Env *[]devpodv1alpha1.ClusterEnvVar `json:"env,omitempty"`
 	}
 	if apiErr := decodeStrict(r, &req); apiErr != nil {
 		s.writeServerErr(w, apiErr)
 		return
+	}
+	// An omitted field leaves the override alone. JSON null restores inheritance.
+	var credit *bool
+	if req.CreditReservations != nil {
+		if err := json.Unmarshal(req.CreditReservations, &credit); err != nil {
+			s.writeServerErr(w, badRequest("creditReservations must be true, false or null"))
+			return
+		}
 	}
 	var quota *devpodv1alpha1.UserQuota
 	if req.DefaultQuota != nil {
@@ -305,7 +349,18 @@ func (s *Server) handlePatchCluster(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
+	if req.CreditReservations != nil && s.Reservations != nil {
+		var done func()
+		r, done = s.bookingWrite(w, r)
+		if done == nil {
+			return
+		}
+		defer done()
+	}
 	c, ok := s.editCluster(w, r, func(c *devpodv1alpha1.Cluster) {
+		if req.CreditReservations != nil {
+			c.Spec.CreditReservations = credit
+		}
 		if req.Gateway != nil {
 			c.Spec.Gateway = *req.Gateway
 		}
@@ -330,6 +385,13 @@ func (s *Server) handlePatchCluster(w http.ResponseWriter, r *http.Request) {
 	})
 	if !ok {
 		return
+	}
+	if credit != nil && c.Spec.CreditReservations == nil {
+		s.writeErr(w, http.StatusConflict, "CLUSTER_CRD_OUTDATED", "update the Cluster CRD before enabling credit reservations", nil)
+		return
+	}
+	if req.CreditReservations != nil && s.creditMode(c.Spec.CreditReservations) {
+		s.ensureCreditEpoch(r.Context())
 	}
 	if c.Spec.Paused {
 		s.Clusters.Disconnect(c.Name)

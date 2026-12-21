@@ -42,6 +42,21 @@ type qMachine struct {
 	// ranks ask Kubernetes for what is left: startJob). Their cards are in
 	// Interactive, against both.
 	OthersCPU int64
+	// DevPodLoad is only needed when jobs and interactive workloads
+	// have different reservation rules.
+	DevPodLoad *devPodLoad
+}
+
+type devPodLoad struct {
+	reservations []*devpodv1alpha1.NodeReservation
+	interactive  amount
+}
+
+func (m qMachine) forDevPod() qMachine {
+	if m.DevPodLoad != nil {
+		m.Rs, m.Interactive = m.DevPodLoad.reservations, m.DevPodLoad.interactive
+	}
+	return m
 }
 
 // qDevPod: a DevPod on a machine outside the jobs running, and what it asks.
@@ -435,6 +450,7 @@ func planQueue(v queueView) queuePlan {
 	devView := v
 	devView.Machines = make([]qMachine, len(v.Machines))
 	for i, m := range v.Machines {
+		m = m.forDevPod()
 		m.Interactive.CPU += m.OthersCPU
 		devView.Machines[i] = m
 	}
