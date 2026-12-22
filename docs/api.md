@@ -233,6 +233,14 @@ The `labels` shown are the built-in ones (`node-role.kubernetes.io/*`,
 ending in `*` (`*` alone: every label). Every user who can see the node sees
 them.
 
+For browser sessions, `GET /api/reservations` includes the holder's current
+`displayName` when available. Both calendars fall back to the username
+(`user` for reservations, `owner` for queue jobs). Ownership and permissions
+always use the username.
+The browser calendar shows the booking `channel` (`priority` or `open`)
+and `purpose` for visible Credit reservations. Only the holder receives
+`bookingId` and `paidUnits`.
+
 ### Credit reservations
 
 Enable reservations with `reservation.enabled: true` in the console chart.

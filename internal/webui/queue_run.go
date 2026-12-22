@@ -926,6 +926,7 @@ func (s *Server) queueFreeFor(r *http.Request, sess Session) []queueFree {
 // jobHoldView: a running job's rank on a machine, as the reservation
 // timeline draws it — what it takes there and until when at most.
 type jobHoldView struct {
+	DisplayName string    `json:"displayName,omitempty"`
 	Cluster     string    `json:"cluster,omitempty"`
 	ID          string    `json:"id"`
 	Title       string    `json:"title,omitempty"`

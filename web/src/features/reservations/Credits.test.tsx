@@ -462,22 +462,29 @@ describe("shared reservation credit", () => {
   });
 
   it("shows both owners in the same hour and keeps booked whole machines as one cell", async () => {
-    const cpu = { ...r, id: "cpu", user: "bob", resourceType: "cpu", mine: false, canManage: false };
-    const whole = { ...r, id: "whole", cluster: "beta", user: "carol", resourceType: "whole", mine: false, canManage: false };
-    stubFetch({ ...stubs, "/api/reservations": { items: [cpu, whole, r], credit } });
+    const gpu = { ...r, displayName: "小艾", purpose: "模型训练" };
+    const cpu = { ...r, id: "cpu", user: "bob", displayName: "小博", resourceType: "cpu", mine: false, canManage: false, channel: "open", purpose: "数据处理" };
+    const whole = { ...r, id: "whole", cluster: "beta", user: "carol", displayName: "  ", resourceType: "whole", mine: false, canManage: false, purpose: "跑基准" };
+    stubFetch({ ...stubs, "/api/reservations": { items: [cpu, whole, gpu], credit } });
     renderWithProviders(<CreditReservationsPage />);
     await screen.findByRole("group", { name: "alpha/n1 的预约" });
     const halves = screen.getAllByRole("button", { name: /^alpha\/n1 · 11-12 12:00 ·/ });
+    expect(halves.map((b) => b.textContent)).toEqual(["小艾", "小博"]);
+    expect(halves.map((b) => b.title)).toEqual(["优先预约 · 模型训练", "开放预约 · 数据处理"]);
+    fireEvent.pointerOver(halves[1]);
+    expect(screen.getByText("开放预约 · 数据处理")).toBeTruthy();
     expect(halves.map((b) => b.getAttribute("aria-label"))).toEqual([
-      "alpha/n1 · 11-12 12:00 · GPU · 0.75 Credit · alice 已预约",
-      "alpha/n1 · 11-12 12:00 · CPU · 0.25 Credit · bob 已预约",
+      "alpha/n1 · 11-12 12:00 · GPU · 0.75 Credit · 小艾（alice） 已预约",
+      "alpha/n1 · 11-12 12:00 · CPU · 0.25 Credit · 小博（bob） 已预约",
     ]);
     const full = screen.getAllByRole("button", { name: /^beta\/n1 · 11-12 12:00 ·/ });
     expect(full).toHaveLength(1);
+    expect(full[0].title).toBe("优先预约 · 跑基准");
+    expect(within(full[0]).getByText("carol")).toBeTruthy();
     expect(full[0].getAttribute("aria-label")).toContain("整机 · 1 Credit · carol 已预约");
     fireEvent.click(halves[1]);
     const details = within(await screen.findByRole("dialog"));
-    expect(details.getByText("bob")).toBeTruthy();
+    expect(details.getByText("小博（bob）")).toBeTruthy();
     expect(details.getByText("CPU only")).toBeTruthy();
   });
 
@@ -620,7 +627,7 @@ describe("shared reservation credit", () => {
     stubFetch({ ...stubs, "/api/reservations": { items: [r], credit: { alpha: false } } });
     renderWithProviders(<ReservationsPage />);
     const track = (await screen.findAllByRole("group", { name: "n1 的预约" }))[0];
-    expect(within(track).queryByRole("button", { name: /我 · 12:00/ })).toBeNull();
+    expect(within(track).queryByRole("button", { name: /alice · 12:00/ })).toBeNull();
     expect(await screen.findByText("你还没有预约")).toBeTruthy();
   });
 

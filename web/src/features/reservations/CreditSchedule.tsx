@@ -3,7 +3,7 @@ import type { NodeChoice, Reservation, ResourceType } from "../../data/api";
 import { keyOf } from "../../data/cluster";
 import { Button } from "../../design/Button";
 import { EmptyState } from "../../design/EmptyState";
-import { dayStart, fmtDay, fmtTime, isWhole, resourceLabels } from "../../lib/reservations";
+import { dayStart, fmtDay, fmtTime, isWhole, reservationAccount, reservationName, resourceLabels } from "../../lib/reservations";
 import { clock, DAY, HOUR, periodText, permits, price, windowAt, type Hour, type Period, type holdsFor } from "./creditSlots";
 import { credits } from "./Credits";
 
@@ -16,6 +16,11 @@ const styles = {
   selected: "bg-accent text-white",
 };
 const legends = { open: "已开放", priority: "仅优先", closed: "未开放", held: "已占用", mine: "我的预约", selected: "已选" };
+function bookingHint(b: Reservation): string {
+  const channel = b.channel === "priority" ? "优先预约" : b.channel === "open" ? "开放预约" : "预约方式未知";
+  return `${channel} · ${b.purpose?.trim() || "未填写用途"}`;
+}
+
 const hourLabel = (h: Hour, now: number) => {
   const state = windowAt(h, now);
   if (state === "open") return "优先、开放均可预约";
@@ -361,16 +366,17 @@ function HourCell({
     const state = holder ? (holder.mine ? "mine" : "held") : selected ? "selected" : windowAt(hour, now);
     const target = wholeAvailable ? "whole" : kind;
     const label = kind === "whole" ? "整机" : kind.toUpperCase();
-    const status = holder ? busy.map((b) => b.user).join("、") + " 已预约" : hourLabel(hour, now);
+    const status = holder ? busy.map(reservationAccount).join("、") + " 已预约" : hourLabel(hour, now);
     const action = wholeAvailable && kind !== "whole" ? `${label} · 点选整机` : label;
-    const note = `${key} · ${fmtTime(hour.time).slice(0, 11)} · ${action} · ${credits(price(hour, target))} Credit · ${status}`;
+    const cellLabel = `${key} · ${fmtTime(hour.time).slice(0, 11)} · ${action} · ${credits(price(hour, target))} Credit · ${status}`;
+    const note = holder ? busy.map(bookingHint).join("；") : cellLabel;
     return (
       <button
         type="button"
         disabled={disabled || (!permits(node) && !holder)}
         className={`flex min-h-0 flex-1 items-center justify-center gap-0.5 px-0.5 text-[11px] transition-colors hover:ring-1 hover:ring-accent hover:ring-inset focus-visible:ring-2 focus-visible:ring-accent focus-visible:ring-inset disabled:cursor-default ${styles[state]} ${selected && holder ? "ring-2 ring-fail ring-inset" : ""} ${kind === "whole" ? "flex-col" : ""}`}
         title={note}
-        aria-label={note}
+        aria-label={cellLabel}
         aria-pressed={selected}
         onPointerEnter={() => {
           hint(note);
@@ -383,7 +389,7 @@ function HourCell({
       >
         {holder ? (
           <span className="truncate">
-            {holder.mine ? "我" : holder.user}
+            {reservationName(holder)}
             {busy.length > 1 && `+${busy.length - 1}`}
           </span>
         ) : selected ? (

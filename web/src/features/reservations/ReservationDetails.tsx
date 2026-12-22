@@ -6,7 +6,7 @@
 import * as Dialog from "@radix-ui/react-dialog";
 import type { Reservation } from "../../data/api";
 import { Button } from "../../design/Button";
-import { fmtAmount, fmtSpan, fmtTime } from "../../lib/reservations";
+import { fmtAmount, fmtSpan, fmtTime, reservationAccount, reservationName } from "../../lib/reservations";
 import { credits } from "./Credits";
 
 export const phaseLabel: Record<Reservation["phase"], string> = {
@@ -45,11 +45,11 @@ export function ReservationDetails({
           className="fixed left-1/2 top-1/4 z-50 w-[min(92vw,420px)] -translate-x-1/2 space-y-3 rounded-lg border border-line bg-surface p-4 shadow-xl"
         >
           <Dialog.Title className="text-sm font-semibold">
-            {b.node} · {b.mine ? "我的预约" : `${b.user} 的预约`}
+            {b.node} · {b.mine ? "我的预约" : `${reservationName(b)} 的预约`}
           </Dialog.Title>
           <dl className="space-y-1.5 text-xs">
             {row("机器", <span className="mono">{b.cluster ? `${b.cluster} · ${b.node}` : b.node}</span>)}
-            {row("预约人", b.user)}
+            {row("预约人", reservationAccount(b))}
             {b.phase === "Cancelled" && Date.parse(b.end) <= Date.parse(b.start)
               ? row("计划开始", fmtTime(b.start))
               : row(

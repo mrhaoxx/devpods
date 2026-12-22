@@ -87,6 +87,10 @@ func TestCreditIndexedReads(t *testing.T) {
 	check("alice", "GET", base+"/credits", "", 200, "alice")
 	check("alice", "POST", base+"/quote", order, 409, "alice")
 	waitFor(t, func() bool { return len(calendar()) == 1 })
+	other := calendar()[0].(map[string]any)
+	if other["channel"] != "priority" || other["purpose"] != "testing" || other["paidUnits"] != nil || other["bookingId"] != nil {
+		t.Fatalf("another user's calendar entry: %v", other)
+	}
 	check("bob", "POST", base+"/quote", order, 409, "bob")
 	release := fmt.Sprintf(`{"targets":[{"node":%q}],"id":%q,"release":true}`, node, id)
 	check("alice", "POST", base+"/quote", release, 200, "alice")

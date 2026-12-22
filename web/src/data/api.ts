@@ -662,6 +662,7 @@ export type ReservationMode = "legacy" | "credit";
 export type ReservationChannel = "priority" | "open";
 export type Reservation = {
   cluster?: string;
+  displayName?: string;
   id: string;
   node: string;
   user: string;
@@ -688,7 +689,7 @@ export type Reservation = {
   job?: { id: string; title?: string; preemptible?: boolean };
 };
 /** a running queue job's rank on a machine, as the timeline draws it */
-export type JobHold = { cluster?: string; id: string; title?: string; owner: string; mine: boolean; rank: number; node: string; gpu: number; cpu: number; start: string; end: string; preemptible?: boolean };
+export type JobHold = { cluster?: string; displayName?: string; id: string; title?: string; owner: string; mine: boolean; rank: number; node: string; gpu: number; cpu: number; start: string; end: string; preemptible?: boolean };
 export type ReservationRules = {
   granularitySeconds: number;
   maxDurationSeconds: number;

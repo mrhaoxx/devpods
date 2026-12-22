@@ -341,14 +341,17 @@ describe("ReservationsPage", () => {
     stubFetch({
       "/api/reservations/rules": rules,
       "/api/nodes": { items: [node("g206")] },
-      "/api/reservations": { items: [block({ id: "b1", user: "bob", mine: false, canManage: false, purpose: "跑基准" })] },
+      "/api/reservations": { items: [block({ id: "b1", user: "bob", displayName: "小博", mine: false, canManage: false, purpose: "跑基准" }), block({})] },
     });
     renderWithProviders(<ReservationsPage />, { me: me() });
     const row = await screen.findByRole("group", { name: "g206 的预约" });
-    fireEvent.click(await within(row).findByRole("button", { name: /bob/ }));
+    expect(await within(row).findByRole("button", { name: /alice · 12:00/ })).toBeTruthy();
+    const other = await within(row).findByRole("button", { name: /小博 · 12:00/ });
+    expect(other.title).toContain("小博（bob）");
+    fireEvent.click(other);
     const dialog = within(await screen.findByRole("dialog"));
     expect(dialog.getByText(/跑基准/)).toBeTruthy();
-    expect(dialog.getAllByText(/bob/).length).toBeGreaterThan(0);
+    expect(dialog.getByText("小博（bob）")).toBeTruthy();
     for (const name of [/修改/, /取消预约/, /提前释放/, /取消这个预约/]) expect(dialog.queryByRole("button", { name })).toBeNull();
   });
 

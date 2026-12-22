@@ -60,6 +60,8 @@ import {
   fromNow,
   isWhole,
   periodError,
+  reservationAccount,
+  reservationName,
   selection,
   slotStart,
   stackBand,
@@ -695,17 +697,17 @@ function Row({
                   ...(b.job ? { backgroundImage: "repeating-linear-gradient(135deg, var(--color-line) 0 2px, transparent 2px 7px)" } : {}),
                 };
                 const title = b.job
-                  ? `队列任务 ${b.job.id}${b.job.title ? ` · ${b.job.title}` : ""}：${b.user} · ${fmtAmount(b)} · 最晚到 ${fmtTime(b.end)}${
+                  ? `队列任务 ${b.job.id}${b.job.title ? ` · ${b.job.title}` : ""}：${reservationAccount(b)} · ${fmtAmount(b)} · 最晚到 ${fmtTime(b.end)}${
                       b.job.preemptible ? "\n可被抢占：预约开始时它会重新排队" : "\n不可抢占：预约要给它留出空间"
                     }`
-                  : `${b.user}：${fmtTime(b.start)} – ${fmtTime(b.end)}（${phaseLabel[b.phase]}）· ${fmtAmount(b)}${bad ? " · 超出机器容量" : ""}${b.purpose ? `\n${b.purpose}` : ""}`;
+                  : `${reservationAccount(b)}：${fmtTime(b.start)} – ${fmtTime(b.end)}（${phaseLabel[b.phase]}）· ${fmtAmount(b)}${bad ? " · 超出机器容量" : ""}${b.purpose ? `\n${b.purpose}` : ""}`;
                 const hover = { onMouseEnter: () => setHot(b.id), onMouseLeave: () => setHot(null) };
                 const common = { "data-res": b.id, "data-hot": hot === b.id ? "true" : undefined, title, style, ...hover };
                 if (primary(b) !== band.key)
                   return <div key={b.id} aria-hidden {...common} onClick={() => onPick(b)} className={`pointer-events-auto absolute cursor-pointer overflow-hidden rounded border ${cls}`} />;
                 const text = b.job
-                  ? `${b.job.preemptible ? "⚡" : ""}队列 ${b.job.id} · ${b.mine ? "我" : b.user} · 至 ${fmtClock(b.end)}`
-                  : `${b.mine ? "我" : b.user} · ${fmtClock(b.start)}–${fmtClock(b.end)}${b.purpose ? ` · ${b.purpose}` : ""}`;
+                  ? `${b.job.preemptible ? "⚡" : ""}队列 ${b.job.id} · ${reservationName(b)} · 至 ${fmtClock(b.end)}`
+                  : `${reservationName(b)} · ${fmtClock(b.start)}–${fmtClock(b.end)}${b.purpose ? ` · ${b.purpose}` : ""}`;
                 return (
                   <button
                     key={b.id}
@@ -874,6 +876,7 @@ export function ReservationsPage() {
     id: `job-${h.id}-${h.rank}`,
     node: h.node,
     user: h.owner,
+    displayName: h.displayName,
     start: h.start,
     end: h.end,
     phase: "Active",
@@ -1133,7 +1136,7 @@ export function ReservationsPage() {
         {cancel && (
           <>
             {cancel.node}，{fmtTime(cancel.start)} – {fmtTime(cancel.end)}
-            {!cancel.mine && `，预约人 ${cancel.user}`}。
+            {!cancel.mine && `，预约人 ${reservationAccount(cancel)}`}。
             {cancel.resourceType && "按原订单逐小时结算，返还不超过实付额度，已过期的部分不恢复。"}
             {cancel.phase === "Active" && "释放后，预约人在这台机器上只靠这份预约运行的 DevPod 会被自动休眠。"}
           </>

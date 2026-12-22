@@ -2,6 +2,15 @@
 // to the granularity in Asia/Shanghai, which is also how they are shown.
 import type { NodeChoice, Reservation, ReservationRules, ResourceType } from "../data/api";
 
+export function reservationName(b: Reservation): string {
+  return b.displayName?.trim() || b.user;
+}
+
+export function reservationAccount(b: Reservation): string {
+  const name = reservationName(b);
+  return name === b.user ? name : `${name}（${b.user}）`;
+}
+
 export const TZ = "Asia/Shanghai";
 const TZ_OFFSET_MS = 8 * 3600_000; // no daylight saving
 

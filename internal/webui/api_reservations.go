@@ -145,6 +145,7 @@ type reservationView struct {
 	ID          string    `json:"id"`
 	Node        string    `json:"node"`
 	User        string    `json:"user"`
+	DisplayName string    `json:"displayName,omitempty"`
 	Start       time.Time `json:"start"`
 	End         time.Time `json:"end"`
 	Phase       string    `json:"phase"` // Upcoming | Active | Ended | Cancelled
@@ -375,6 +376,30 @@ func (s *Server) reservationModeFilter(w http.ResponseWriter, r *http.Request) (
 	return modes, true
 }
 
+// Resolve only visible holders, once per username per response, from the
+// hub's User cache. Keep the username usable even if the User is gone.
+func (s *Server) reservationNames(ctx context.Context, items []reservationView, holds []jobHoldView) {
+	names := make(map[string]string)
+	lookup := func(user string) string {
+		if name, ok := names[user]; ok {
+			return name
+		}
+		var u devpodv1alpha1.User
+		var name string
+		if err := s.Client.Get(ctx, types.NamespacedName{Name: user}, &u); err == nil {
+			name = strings.TrimSpace(u.Spec.DisplayName)
+		}
+		names[user] = name
+		return name
+	}
+	for i := range items {
+		items[i].DisplayName = lookup(items[i].User)
+	}
+	for i := range holds {
+		holds[i].DisplayName = lookup(holds[i].Owner)
+	}
+}
+
 // handleListReservations serves GET /api/reservations?from=&to=[&node=]:
 // the timeline, visible to everyone (who reserved is public).
 func (s *Server) handleListReservations(w http.ResponseWriter, r *http.Request) {
@@ -558,6 +583,11 @@ func (s *Server) handleListReservations(w http.ResponseWriter, r *http.Request) 
 			}
 			if v.Start.Before(to) && from.Before(v.End) {
 				v.Cluster = s.clusterLabel(cc)
+				// The calendar shows the booking channel alongside the purpose.
+				// The booking ID and amount paid remain private to the holder.
+				if enabled && !v.Mine && sess.Via == "" {
+					v.Channel = nr.Annotations[creditChannelKey]
+				}
 				if !enabled && now.Before(overAt(nr)) {
 					v.Overbooked = overbookedOn(nr.Spec.Node)[nr.Name]
 				}
@@ -574,6 +604,9 @@ func (s *Server) handleListReservations(w http.ResponseWriter, r *http.Request) 
 	}
 	if limit == 0 && after == nil {
 		sort.SliceStable(items, func(i, j int) bool { return items[i].Start.Before(items[j].Start) })
+		if sess.Via == "" {
+			s.reservationNames(r.Context(), items, holds)
+		}
 		out := map[string]any{"items": items, "partial": partial, "credit": credit}
 		if !mine && s.Queue != nil {
 			out["jobs"] = holds
@@ -593,6 +626,9 @@ func (s *Server) handleListReservations(w http.ResponseWriter, r *http.Request) 
 		items = items[:limit]
 		out["items"] = items
 		out["next"] = cursorOf(items[limit-1]).String()
+	}
+	if sess.Via == "" {
+		s.reservationNames(r.Context(), items, nil)
 	}
 	s.writeJSON(w, http.StatusOK, out)
 }
