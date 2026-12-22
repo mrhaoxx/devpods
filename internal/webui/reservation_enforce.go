@@ -707,7 +707,7 @@ func (s *Server) closeMachine(ctx context.Context, cc *clusters.ClusterClients, 
 		if nr.Spec.Cluster != cluster || nr.Spec.Node != n.Name || !now.Before(overAt(nr)) {
 			continue
 		}
-		if err := s.cancelReservation(ctx, nr, "machine-closed", now); err != nil {
+		if err := s.cancelReservation(ctx, nr, "machine-closed"); err != nil {
 			slog.Warn("machine_closed_reservation", "node", n.Name, "reservation", nr.Name, "err", err)
 			done = false
 			continue

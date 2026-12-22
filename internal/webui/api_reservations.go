@@ -1077,7 +1077,7 @@ func (s *Server) handleDeleteReservation(w http.ResponseWriter, r *http.Request)
 
 // cancelReservation: one not begun is deleted; one under way is cancelled
 // now (its end is then handled as any end is).
-func (s *Server) cancelReservation(ctx context.Context, nr *devpodv1alpha1.NodeReservation, by string, now time.Time) error {
+func (s *Server) cancelReservation(ctx context.Context, nr *devpodv1alpha1.NodeReservation, by string) error {
 	ctx, unlock, err := s.bookingWriter(ctx)
 	if err != nil {
 		return err
@@ -1094,7 +1094,7 @@ func (s *Server) cancelReservation(ctx context.Context, nr *devpodv1alpha1.NodeR
 		}
 		nr = &latest
 	}
-	now = s.Reservations.now()
+	now := s.Reservations.now()
 	if !now.Before(overAt(nr)) {
 		return nil
 	}
