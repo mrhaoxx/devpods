@@ -1,8 +1,6 @@
-// 设置 (UI spec §5.11): SSH keys — each with when it was last used; changed
-// here only where they are kept here — and the password, where there is
-// one to change.
+// Account details and credentials. Only locally managed credentials are editable.
 import { useEffect, useState } from "react";
-import { changePassword, getPubkeys, putPubkeys, ApiFailure, type KeyView } from "../../data/api";
+import { changePassword, getPubkeys, putPubkeys, ApiFailure, type KeyView, type Me } from "../../data/api";
 import { useMe } from "../../data/queries";
 import { Button } from "../../design/Button";
 import { Field, Input, Textarea } from "../../design/Form";
@@ -11,6 +9,39 @@ import { fmtTime } from "../../lib/reservations";
 import { Tokens } from "./Tokens";
 import { Registries } from "./Registries";
 import { Cli } from "./Cli";
+
+const loginMethods = { password: "用户名密码", ldap: "LDAP" };
+
+function Profile({ me }: { me: Me }) {
+  const provider = me.oidcName || "OIDC";
+  const fields = [
+    ["用户名", me.user],
+    ["显示名", me.displayName?.trim() || "未设置"],
+    ["登录方式", me.loginMethod === "oidc" ? provider : me.loginMethod ? loginMethods[me.loginMethod] : "未记录"],
+  ];
+  if (me.features.oidcAuth) fields.push([`${provider} 姓名`, me.oidcDisplayName?.trim() || "暂未同步"]);
+
+  return (
+    <Panel
+      title="个人信息"
+      actions={
+        <div className="flex items-center gap-2 text-xs text-muted">
+          账号角色
+          <span className="rounded bg-sunk px-2 py-0.5 text-ink">{me.admin ? "管理员" : "普通用户"}</span>
+        </div>
+      }
+    >
+      <dl className="grid gap-x-6 gap-y-3 p-3 text-xs sm:grid-cols-2">
+        {fields.map(([label, value]) => (
+          <div key={label} className="flex min-w-0 gap-3">
+            <dt className="w-20 shrink-0 text-muted">{label}</dt>
+            <dd className="min-w-0 break-all text-ink">{value}</dd>
+          </div>
+        ))}
+      </dl>
+    </Panel>
+  );
+}
 
 function Keys({ editable }: { editable: boolean }) {
   const [text, setText] = useState("");
@@ -131,6 +162,7 @@ export function SettingsPage() {
   if (!me) return null;
   return (
     <div className="max-w-3xl space-y-4 p-4">
+      <Profile me={me} />
       <Panel title="SSH 公钥">
         <Keys editable={me.features.pubkeySelfService} />
       </Panel>
@@ -141,7 +173,7 @@ export function SettingsPage() {
       <Panel title="镜像仓库凭证">
         <Registries />
       </Panel>
-      {/* a password kept elsewhere (a directory's, GitLab's) is not changed here: nothing to show */}
+      {/* a password kept elsewhere (a directory's, an OIDC provider's) is not changed here: nothing to show */}
       {me.features.passwordAuth && me.hasPassword && (
         <Panel title="密码">
           <Password />

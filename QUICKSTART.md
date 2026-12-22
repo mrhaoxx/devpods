@@ -168,31 +168,23 @@ DevPod, the gateway will authenticate from LDAP.
 
 ## 6b. (Optional) Enable the Web UI
 
-Browser self-service with GitLab OAuth login: list/create/hibernate/wake/
-delete DevPods, manage SSH pubkeys, per-user quotas. GitLab user `xxxx`
-acts as DevPod user `<prefix>xxxx` (prefix configurable).
+Browser self-service: list/create/hibernate/wake/delete DevPods, manage
+SSH pubkeys, per-user quotas. People sign in with a password the console
+keeps (below), the directory's (`webui.ldapAuth`), or an OIDC provider
+such as GitLab (see "Sign-in by an OIDC provider").
 
 ```bash
-# 1. Register an OAuth application in your GitLab instance:
-#    redirect URI = https://devpod.example.com/auth/callback
-#    scopes = openid profile   (confidential application)
-
-# 2. Provide the two Secrets
-kubectl -n devpod-system create secret generic devpod-webui-oauth \
-    --from-literal=client-secret='<gitlab application secret>'
+# 1. Provide the session key
 kubectl -n devpod-system create secret generic devpod-webui-session \
     --from-literal=session-key="$(openssl rand -base64 48)"
 
-# 3. Re-helm with the webui enabled
+# 2. Re-helm with the webui enabled
 helm upgrade --install devpod ./deploy/chart \
     --reuse-values \
     --set webui.enabled=true \
     --set webui.baseURL=https://devpod.example.com \
-    --set webui.userPrefix=gl- \
+    --set webui.passwordAuth=true \
     --set 'webui.admins={youradmin}' \
-    --set webui.gitlab.issuerURL=https://gitlab.example.com \
-    --set webui.gitlab.clientID=<application id> \
-    --set webui.gitlab.clientSecretSecret.name=devpod-webui-oauth \
     --set webui.sessionKeySecret.name=devpod-webui-session
 ```
 
@@ -225,6 +217,96 @@ config and mark it official (配置 page).
 Per-user quotas live on `User.spec.quota` (defaults from
 `webui.defaultQuota`). Quota is webui-layer policy — anyone holding a
 kubeconfig bypasses it.
+
+### Sign-in by an OIDC provider
+
+Leave `webui.oidc.enabled` off to keep the existing login methods. When
+enabled, people sign in to the console by the provider; where
+`webui.passwordAuth` or `webui.ldapAuth` is on, a password still signs in
+an admin, and only an admin: the login page does not show the form, an
+admin opens `<baseURL>/login?admin`. SSH, the CLI
+and API tokens keep their existing authentication.
+
+Register the console with the provider as a confidential client
+(authorization code with PKCE), with these URLs in this example.
+
+| Provider setting | Value |
+|---|---|
+| Sign-in entry (where one is asked for) | `https://devpod.example.com/auth/oidc/login` |
+| Redirect URI | `https://devpod.example.com/auth/oidc/callback` |
+| Scopes | `openid` and those of `webui.oidc.scopes` (default `profile`) |
+
+Use the complete issuer URL, including its path. Use HTTPS for both the
+provider and the console; loopback HTTP is supported for local testing.
+Store the client secret in the system namespace.
+
+```bash
+kubectl -n devpod-system create secret generic devpod-webui-oidc \
+    --from-file=client-secret=/path/to/client-secret
+```
+
+Merge this into the existing Helm values. Keep the shared session key
+from the Web UI setup above.
+
+```yaml
+webui:
+  enabled: true
+  baseURL: https://devpod.example.com
+  sessionKeySecret: {name: devpod-webui-session}
+  oidc:
+    enabled: true
+    name: GitLab        # what the console calls it: "使用 GitLab 登录"
+    issuerURL: https://gitlab.example.com
+    clientID: devpods
+    clientSecretSecret: {name: devpod-webui-oidc}
+    scopes: [profile]    # besides openid; [] asks for openid alone
+```
+
+On first sign-in, a person chooses a new username or proves ownership
+of an existing User and confirms the link. Keep any of the following
+settings enabled to offer them **only for account verification**.
+
+| Setting | Verification |
+|---|---|
+| `webui.passwordAuth` | Existing DevPods username and password |
+| `webui.ldapAuth` | Directory credentials using the existing gateway LDAP setup |
+
+Verification requires an existing User object. Before switching, create
+User objects for directory-only accounts that need to retain their names
+and access. Reserve any names referenced by existing grants or resources.
+With no verification method enabled, only new registration is offered.
+With `webui.passwordAuth` on, admins still create users, reset passwords
+and import CSV in the console; such an account is then linked by its
+password.
+
+A link stores the provider's subject (the `sub` claim) in
+`User.spec.oidcSubject` and the issuer in the `devpod.io/oidc-issuer`
+annotation. Linking preserves the existing username, keys, quota and admin
+status. No CRD upgrade is needed. An identity is linked to one User: of
+two links made at the same moment for one identity, one or both are taken
+back and the person tries again; an identity found on two Users (written
+by hand) signs in as neither until one is cleared.
+
+The person's name is the ID token's `name` claim or, without one, the
+provider's UserInfo endpoint's. The console keeps it in the
+`devpod.io/oidc-display-name` annotation and sets `User.spec.displayName`
+to it at registration or linking and whenever the provider's name changes.
+Users cannot supply a name. A display name an admin sets stays until the
+provider's name next changes. If no name can be had, sign-in continues
+without changing either field and the console looks again on the next
+sign-in.
+
+Admin access still comes from `webui.admins` or `User.spec.admin`.
+Names reserved by `webui.admins` cannot be self-registered. For a new
+installation, have the intended admin register first, verify the binding
+and then grant admin rights to that username.
+
+The pending sign-in expires after 10 minutes. Subsequent logins go
+straight to the console. Signing out at the provider and changes of who
+it lets in do not revoke an existing console session (24 hours). To
+revoke Web access, remove the person's access at the provider and
+invalidate the local binding. Deleting a User alone allows a
+still-authorized person to register again.
 
 ---
 

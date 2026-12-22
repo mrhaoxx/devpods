@@ -89,9 +89,8 @@ func (s *Server) routes() http.Handler {
 		s.writeErr(w, http.StatusNotFound, "NOT_FOUND", "the dp program is at /dp/download/<os>/<arch>: "+strings.Join(dpSystems, ", "), nil)
 	})
 
-	if s.OAuth != nil {
-		mux.HandleFunc("GET /auth/login", s.OAuth.HandleLogin)
-		mux.HandleFunc("GET /auth/callback", s.OAuth.HandleCallback)
+	if s.OIDC != nil {
+		s.oidcRoutes(mux)
 	}
 	// logout works for any login path; password login + config are
 	// always registered (they self-gate on s.PasswordAuth).

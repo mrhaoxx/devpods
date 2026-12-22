@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it } from "vitest";
-import { act, screen, waitFor } from "@testing-library/react";
+import { act, screen, waitFor, within } from "@testing-library/react";
 import { useLocation } from "react-router-dom";
 import { vi } from "vitest";
 import { AppRoutes } from "./routes";
@@ -24,6 +24,37 @@ const empty = { items: [], pods: {} };
 
 describe("console shell and routes", () => {
   afterEach(() => vi.unstubAllGlobals());
+
+  it("shows a read-only profile, keeping the display name and the provider's apart", async () => {
+    stubFetch({ "/api/me/pubkeys": { pubkeys: [] }, "/api/devpods": empty });
+    const me = stubMe({ displayName: "小张", oidcDisplayName: "张三", loginMethod: "oidc", oidcName: "GitLab" });
+    me.features.oidcAuth = true;
+    me.features.passwordAuth = false;
+    renderWithProviders(app(), { route: "/settings", me });
+    const profile = (await screen.findByRole("heading", { name: "个人信息" })).closest("section")!;
+    for (const text of ["alice", "小张", "GitLab", "GitLab 姓名", "张三", "普通用户"]) {
+      expect(within(profile).getByText(text)).toBeTruthy();
+    }
+    expect(profile.querySelector("input, select, textarea, button, [contenteditable]")).toBeNull();
+    const account = screen.getByRole("link", { name: "小张（alice）" });
+    expect(account.getAttribute("href")).toBe("/settings");
+    expect(account.title).toBe("小张（alice）");
+  });
+
+  it.each([["password", "用户名密码"], ["ldap", "LDAP"], ["", "未记录"]] as const)(
+    "shows the current %s login and falls back to the username without a display name",
+    async (loginMethod, label) => {
+      stubFetch({ "/api/me/pubkeys": { pubkeys: [] }, "/api/devpods": empty });
+      const me = stubMe({ loginMethod, admin: true, displayName: " ", oidcDisplayName: "old name" });
+      renderWithProviders(app(), { route: "/settings", me });
+      expect(await screen.findByText(label)).toBeTruthy();
+      expect(screen.getByText("管理员")).toBeTruthy();
+      expect(screen.getByText("未设置")).toBeTruthy();
+      expect(screen.queryByText(/姓名$/)).toBeNull();
+      expect(screen.queryByText("old name")).toBeNull();
+      expect(screen.getByRole("link", { name: "alice" })).toBeTruthy();
+    },
+  );
 
   it("redirects /settings/pubkeys and /settings/password to /settings", async () => {
     stubFetch({ "/api/me/pubkeys": { pubkeys: [] }, "/api/devpods": empty });
@@ -127,9 +158,9 @@ describe("console shell and routes", () => {
   it("the settings entry has a label short enough for the sidebar", async () => {
     stubFetch({ "/api/devpods": empty });
     renderWithProviders(app(), { route: "/" });
-    const link = await screen.findByRole("link", { name: /密钥与凭证/ });
+    const link = await screen.findByRole("link", { name: /账号与凭证/ });
     expect(link.getAttribute("href")).toBe("/settings");
-    expect(link.getAttribute("title")).toBe("SSH 公钥、访问令牌、镜像仓库凭证");
+    expect(link.getAttribute("title")).toBe("个人信息、SSH 公钥、访问令牌、镜像仓库凭证");
   });
 
   // Visually hidden labels in a long table are absolutely positioned: with

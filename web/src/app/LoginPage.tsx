@@ -1,10 +1,11 @@
 import { useEffect, useState, type FormEvent } from "react";
+import { useSearchParams } from "react-router-dom";
 import { authConfig, passwordLogin, ApiFailure, type AuthConfig } from "../data/api";
 import { Button } from "../design/Button";
 import { Field, Input, Notice } from "../design/Form";
 
 /** loginError: a failed sign-in said plainly. */
-function loginError(e: unknown): string {
+export function loginError(e: unknown): string {
   if (!(e instanceof ApiFailure)) return String(e);
   if (e.body.code === "UNAUTHORIZED") return "用户名或密码不对";
   if (e.body.code === "TOO_MANY_ATTEMPTS") {
@@ -14,18 +15,21 @@ function loginError(e: unknown): string {
   return e.body.message;
 }
 
-/** Login (UI spec §5.11): password, GitLab or both, per /api/auth/config. */
+/** Login (UI spec §5.11): a password, an OIDC provider, per /api/auth/config. */
 export function LoginPage() {
   const [cfg, setCfg] = useState<AuthConfig | null>(null);
   const [username, setUsername] = useState("");
   const [password, setPassword] = useState("");
   const [err, setErr] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  // where sign-in is by an OIDC provider, the password form is for admins:
+  // not shown, they open /login?admin
+  const adminForm = useSearchParams()[0].has("admin");
 
   useEffect(() => {
     authConfig()
       .then(setCfg)
-      .catch(() => setCfg({ password: false, oauth: true }));
+      .catch(() => setErr("登录配置加载失败，请刷新页面重试"));
   }, []);
 
   const submit = async (e: FormEvent) => {
@@ -51,7 +55,13 @@ export function LoginPage() {
           <span className="mono text-lg font-semibold">devpod</span>
         </div>
         <div className="space-y-4 rounded-lg border border-line bg-surface p-5">
-          {cfg?.password && (
+          {cfg?.oidc && (
+            <a href="/auth/oidc/login" className="flex h-9 items-center justify-center rounded-md bg-accent text-sm font-medium text-white hover:bg-accent-hi">
+              使用 {cfg.oidcName || "OIDC"} 登录
+            </a>
+          )}
+          {!cfg && err && <Notice>{err}</Notice>}
+          {(cfg?.password || (cfg?.adminPassword && adminForm)) && (
             <form onSubmit={submit} className="space-y-3">
               <Field label="用户名">
                 <Input value={username} onChange={(e) => setUsername(e.target.value)} autoComplete="username" className="mono" required />
@@ -65,16 +75,7 @@ export function LoginPage() {
               </Button>
             </form>
           )}
-          {cfg?.password && cfg?.oauth && <div className="text-center text-[11px] text-faint">或</div>}
-          {cfg?.oauth && (
-            <a
-              href="/auth/login"
-              className="flex h-8 w-full items-center justify-center rounded-md border border-line-strong text-sm font-medium hover:bg-sunk"
-            >
-              使用 GitLab 登录
-            </a>
-          )}
-          {cfg && !cfg.password && !cfg.oauth && <Notice tone="warm">没有启用任何登录方式，请检查服务端配置。</Notice>}
+          {cfg && !cfg.oidc && !cfg.password && <Notice tone="warm">没有启用任何登录方式，请检查服务端配置。</Notice>}
         </div>
       </div>
     </main>

@@ -140,6 +140,7 @@ func (s *Server) handleMe(w http.ResponseWriter, r *http.Request) {
 			"kore":              s.KoreEnabled,
 			"clusters":          s.Clusters != nil,
 			"passwordAuth":      s.PasswordAuth,
+			"oidcAuth":          s.OIDC != nil,
 			"audit":             s.Audit != nil,
 			"telemetry":         s.Live != nil && s.Live.Hub != nil,
 			"webshell":          s.Webshell != nil,
@@ -157,6 +158,19 @@ func (s *Server) handleMe(w http.ResponseWriter, r *http.Request) {
 	// the CLI over SSH, while it is on: run here, or by a gateway with the key
 	if s.CLIUser != "" && (s.CLI != nil || len(s.CLIKey) > 0) {
 		me["cli"] = s.CLIUser
+	}
+	if s.OIDC != nil {
+		me["oidcName"] = s.OIDC.name // what the provider is called
+	}
+	// All token scopes can call /api/me. Keep personal details browser-only.
+	if sess.Via == "" {
+		me["loginMethod"] = sess.Src
+		if userPtr != nil {
+			me["displayName"] = u.Spec.DisplayName
+			if sess.Src == SignedInWithOIDC && sess.Binding == oidcBinding(&u) {
+				me["oidcDisplayName"] = u.Annotations[oidcNameKey]
+			}
+		}
 	}
 	s.writeJSON(w, http.StatusOK, me)
 }

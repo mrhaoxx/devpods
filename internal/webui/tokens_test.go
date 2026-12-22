@@ -28,6 +28,7 @@ func TestAccessTokens(t *testing.T) {
 	ctx := context.Background()
 	for _, name := range []string{"tk-alice", "tk-bob", "tk-root"} {
 		u := &devpodv1alpha1.User{ObjectMeta: metav1.ObjectMeta{Name: name}}
+		u.Spec.DisplayName = "Token owner"
 		if err := k8sClient.Create(ctx, u); err != nil {
 			t.Fatal(err)
 		}
@@ -114,7 +115,10 @@ func TestAccessTokens(t *testing.T) {
 			t.Fatalf("list: %d items", len(items))
 		}
 		call("GET", "/api/devpods/tk-alice-dev1", read, "", http.StatusOK)
-		call("GET", "/api/me", read, "", http.StatusOK)
+		me := call("GET", "/api/me", read, "", http.StatusOK)
+		if me["displayName"] != nil || me["oidcDisplayName"] != nil || me["loginMethod"] != nil {
+			t.Fatal("browser profile returned to API token")
+		}
 		call("PATCH", "/api/devpods/tk-alice-dev1", read, `{"running":false}`, http.StatusForbidden)
 		call("DELETE", "/api/devpods/tk-alice-dev1", read, "", http.StatusForbidden)
 		call("GET", "/api/me/pubkeys", read, "", http.StatusForbidden)

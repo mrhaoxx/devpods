@@ -2,7 +2,7 @@
 //
 // SPDX-License-Identifier: Apache-2.0
 
-// Package webui implements the DevPod web UI backend: OAuth login,
+// Package webui implements the DevPod web UI backend: sign-in,
 // session cookies, template-mediated DevPod CRUD, quota enforcement,
 // and the JSON API consumed by the embedded SPA.
 package webui
@@ -20,15 +20,14 @@ var dns1123Label = regexp.MustCompile(`^[a-z0-9]([-a-z0-9]*[a-z0-9])?$`)
 // dns1123Subdomain: a Pod's name.
 var dns1123Subdomain = regexp.MustCompile(`^[a-z0-9]([-a-z0-9.]*[a-z0-9])?$`)
 
-// MapUsername maps a GitLab username to the DevPod user name by
-// prepending the configured prefix. The result must be a valid
-// DNS-1123 label AND leave at least one character of DevPod name
-// budget; otherwise login is refused with an explicit error.
-func MapUsername(prefix, gitlabUsername string) (string, error) {
-	if gitlabUsername == "" {
-		return "", fmt.Errorf("empty GitLab username")
+// MapUsername is prefix+username as a DevPod user name. The result must
+// be a valid DNS-1123 label AND leave at least one character of DevPod
+// name budget; otherwise it is refused with an explicit error.
+func MapUsername(prefix, username string) (string, error) {
+	if username == "" {
+		return "", fmt.Errorf("empty username")
 	}
-	name := prefix + gitlabUsername
+	name := prefix + username
 	if !dns1123Label.MatchString(name) {
 		return "", fmt.Errorf("mapped username %q is not a valid DNS-1123 label (lowercase alphanumerics and '-' only)", name)
 	}
