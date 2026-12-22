@@ -17,12 +17,23 @@ describe("OIDC login", () => {
     expect(screen.queryByLabelText("密码")).toBeNull();
   });
 
-  it("keeps the password form for admins behind a link", async () => {
+  it("shows the password form to admins at /login?admin only", async () => {
     stubFetch({ "/api/auth/config": { oidc: true, oidcName: "GitLab", adminPassword: true, password: false } });
-    renderWithProviders(<LoginPage />);
-    fireEvent.click(await screen.findByRole("button", { name: "密码登录（仅管理员）" }));
-    expect(screen.getByLabelText("密码")).toBeTruthy();
-    expect(screen.getByText("使用 GitLab 登录").getAttribute("href")).toBe("/auth/oidc/login");
+    const plain = renderWithProviders(<LoginPage />, { route: "/login" });
+    expect((await screen.findByText("使用 GitLab 登录")).getAttribute("href")).toBe("/auth/oidc/login");
+    expect(screen.queryByLabelText("密码")).toBeNull();
+    expect(screen.queryByText(/管理员/)).toBeNull();
+    plain.unmount();
+    renderWithProviders(<LoginPage />, { route: "/login?admin" });
+    expect(await screen.findByLabelText("密码")).toBeTruthy();
+    expect(screen.getByText("使用 GitLab 登录")).toBeTruthy();
+  });
+
+  it("shows no password form at /login?admin where passwords sign no one in", async () => {
+    stubFetch({ "/api/auth/config": { oidc: true, oidcName: "GitLab", adminPassword: false, password: false } });
+    renderWithProviders(<LoginPage />, { route: "/login?admin" });
+    await screen.findByText("使用 GitLab 登录");
+    expect(screen.queryByLabelText("密码")).toBeNull();
   });
 
   for (const method of ["password", "ldap"] as const) {

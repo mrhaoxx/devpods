@@ -1,4 +1,5 @@
 import { useEffect, useState, type FormEvent } from "react";
+import { useSearchParams } from "react-router-dom";
 import { authConfig, passwordLogin, ApiFailure, type AuthConfig } from "../data/api";
 import { Button } from "../design/Button";
 import { Field, Input, Notice } from "../design/Form";
@@ -21,8 +22,9 @@ export function LoginPage() {
   const [password, setPassword] = useState("");
   const [err, setErr] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
-  // where sign-in is by an OIDC provider: the password form, for admins, on request
-  const [adminForm, setAdminForm] = useState(false);
+  // where sign-in is by an OIDC provider, the password form is for admins:
+  // not shown, they open /login?admin
+  const adminForm = useSearchParams()[0].has("admin");
 
   useEffect(() => {
     authConfig()
@@ -59,11 +61,6 @@ export function LoginPage() {
             </a>
           )}
           {!cfg && err && <Notice>{err}</Notice>}
-          {cfg?.oidc && cfg.adminPassword && !adminForm && (
-            <button type="button" className="block w-full text-center text-xs text-muted hover:text-ink" onClick={() => setAdminForm(true)}>
-              密码登录（仅管理员）
-            </button>
-          )}
           {(cfg?.password || (cfg?.adminPassword && adminForm)) && (
             <form onSubmit={submit} className="space-y-3">
               <Field label="用户名">

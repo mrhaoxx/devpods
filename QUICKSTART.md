@@ -223,7 +223,8 @@ kubeconfig bypasses it.
 Leave `webui.oidc.enabled` off to keep the existing login methods. When
 enabled, people sign in to the console by the provider; where
 `webui.passwordAuth` or `webui.ldapAuth` is on, a password still signs in
-an admin, and only an admin. SSH, the CLI
+an admin, and only an admin: the login page does not show the form, an
+admin opens `<baseURL>/login?admin`. SSH, the CLI
 and API tokens keep their existing authentication.
 
 Register the console with the provider as a confidential client
