@@ -1,4 +1,5 @@
 {{- if .Values.webui.enabled }}
+{{- $oidc := .Values.webui.oidc | default dict }}
 apiVersion: v1
 kind: ConfigMap
 metadata:
@@ -65,6 +66,18 @@ spec:
         - --instance-selector=app.kubernetes.io/name=devpod-webui
         - --instance-namespace={{ .Values.namespaces.system }}
         {{- end }}
+        {{- if $oidc.enabled }}
+        {{- if not .Values.webui.baseURL }}{{ fail "webui.baseURL is required for webui.oidc" }}{{ end }}
+        - --oidc-issuer-url={{ required "webui.oidc.issuerURL is required" $oidc.issuerURL }}
+        - --oidc-client-id={{ required "webui.oidc.clientID is required" $oidc.clientID }}
+        - --oidc-client-secret-file=/etc/devpod/webui/oidc/client-secret
+        {{- with $oidc.name }}
+        - --oidc-name={{ . }}
+        {{- end }}
+        {{- if hasKey $oidc "scopes" }}
+        - --oidc-scopes={{ join "," $oidc.scopes }}
+        {{- end }}
+        {{- end }}
         {{- if .Values.webui.passwordAuth }}
         - --password-auth=true
         - --password-min-length={{ .Values.webui.passwordMinLength }}
@@ -72,13 +85,6 @@ spec:
         {{- if .Values.webui.ldapAuth }}
         {{- if not .Values.gateway.ldap.enabled }}{{ fail "webui.ldapAuth needs gateway.ldap.enabled: the console signs users in against the gateway's LDAP directory" }}{{ end }}
         - --ldap-auth=true
-        {{- end }}
-        {{- if .Values.webui.gitlab.issuerURL }}
-        - --gitlab-issuer-url={{ .Values.webui.gitlab.issuerURL }}
-        - --oauth-client-id={{ required "webui.gitlab.clientID is required when gitlab.issuerURL is set" .Values.webui.gitlab.clientID }}
-        - --oauth-client-secret-file=/etc/devpod/webui/oauth/client-secret
-        - --redirect-url={{ required "webui.baseURL is required for OAuth" .Values.webui.baseURL }}/auth/callback
-        - --user-prefix={{ .Values.webui.userPrefix }}
         {{- end }}
         {{- if hasKey .Values.webui "pubkeySelfService" }}
         - --pubkey-self-service={{ .Values.webui.pubkeySelfService }}
@@ -184,8 +190,8 @@ spec:
           capabilities: {drop: [ALL]}
           readOnlyRootFilesystem: true
         volumeMounts:
-        {{- if .Values.webui.gitlab.issuerURL }}
-        - {name: oauth, mountPath: /etc/devpod/webui/oauth, readOnly: true}
+        {{- if $oidc.enabled }}
+        - {name: oidc, mountPath: /etc/devpod/webui/oidc, readOnly: true}
         {{- end }}
         - {name: session, mountPath: /etc/devpod/webui/session, readOnly: true}
         {{- if .Values.webui.ldapAuth }}
@@ -224,10 +230,10 @@ spec:
               - key: password
                 path: password
       {{- end }}
-      {{- if .Values.webui.gitlab.issuerURL }}
-      - name: oauth
+      {{- if $oidc.enabled }}
+      - name: oidc
         secret:
-          secretName: {{ required "webui.gitlab.clientSecretSecret.name is required for OAuth" .Values.webui.gitlab.clientSecretSecret.name }}
+          secretName: {{ required "webui.oidc.clientSecretSecret.name is required" ($oidc.clientSecretSecret | default dict).name }}
       {{- end }}
       - name: session
         secret:

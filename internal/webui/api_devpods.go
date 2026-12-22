@@ -95,7 +95,7 @@ type Server struct {
 	Cache        cache.Cache // informers for the SSE watch
 	NS           string      // devpods namespace
 	Sessions     *SessionManager
-	OAuth        *OAuth
+	OIDC         *OIDC // when set, how people sign in: the other methods prove who owns an account, and a password signs an admin in
 	DefaultQuota devpodv1alpha1.UserQuota
 	KoreEnabled  bool
 	Origin       string // allowed Origin for mutating requests
@@ -288,6 +288,30 @@ func (s *Server) sessionFrom(w http.ResponseWriter, r *http.Request) (Session, b
 // stands. A password user whose object is gone has been deleted: their
 // password went with it, and so does the session.
 func (s *Server) refreshSession(ctx context.Context, sess Session) (Session, error) {
+	if sess.Src == SignedInWithOIDC {
+		if s.OIDC == nil {
+			return Session{}, errors.New("login method changed")
+		}
+		u, ok := s.boundUser(ctx, sess)
+		if !ok {
+			return Session{}, errors.New("this sign-in's account binding no longer stands")
+		}
+		sess.Admin = s.adminFor(sess.User, u)
+		return sess, nil
+	}
+	// Where sign-in is by an OIDC provider, a password's session is an
+	// admin's alone, and for as long as they are one.
+	if s.OIDC != nil && sess.Src != SignedInWithPassword && sess.Src != SignedInWithLDAP {
+		return Session{}, errors.New("login method changed")
+	}
+	sess, err := s.refreshFromUser(ctx, sess)
+	if err == nil && s.OIDC != nil && !sess.Admin {
+		return Session{}, errors.New("only admins sign in with a password here")
+	}
+	return sess, err
+}
+
+func (s *Server) refreshFromUser(ctx context.Context, sess Session) (Session, error) {
 	var u devpodv1alpha1.User
 	err := s.Client.Get(ctx, types.NamespacedName{Name: sess.User}, &u)
 	switch {

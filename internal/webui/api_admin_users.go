@@ -64,7 +64,7 @@ type adminUser struct {
 	LiveUsage *liveUsage `json:"liveUsage,omitempty"`
 	// LastSession is the user's latest SSH session (absent without ClickHouse).
 	LastSession *time.Time `json:"lastSession,omitempty"`
-	// Source: oidc (GitLab login), password (built-in), ldap (neither:
+	// Source: oidc (bound to an OIDC identity), password (built-in), ldap (neither:
 	// keys and identity come from LDAP or kubectl).
 	Source       string `json:"source"`
 	CustomPolicy bool   `json:"customPolicy"`

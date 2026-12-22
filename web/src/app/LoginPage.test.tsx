@@ -10,7 +10,7 @@ describe("LoginPage", () => {
 
   it("after too many failed sign-ins, says how long to wait", async () => {
     stubFetch({
-      "/api/auth/config": { password: true, oauth: false },
+      "/api/auth/config": { password: true },
       "POST /api/auth/password": () => json(429, { code: "TOO_MANY_ATTEMPTS", message: "too many failed sign-ins: try again in 125 s", detail: { retryAfter: 125 } }),
     });
     renderWithProviders(<LoginPage />);
@@ -22,7 +22,7 @@ describe("LoginPage", () => {
 
   it("a wrong password is said plainly", async () => {
     stubFetch({
-      "/api/auth/config": { password: true, oauth: false },
+      "/api/auth/config": { password: true },
       "POST /api/auth/password": () => json(401, { code: "UNAUTHORIZED", message: "invalid username or password" }),
     });
     renderWithProviders(<LoginPage />);

@@ -7,7 +7,7 @@ import { useClusterFilter } from "../../data/clusterFilter";
 import { useQueryClient } from "@tanstack/react-query";
 import type { ColumnDef, SortingState } from "@tanstack/react-table";
 import { createUser, ApiFailure, type AdminUserRow, type BatchOp, type UserQuota } from "../../data/api";
-import { qk, useUsers } from "../../data/queries";
+import { qk, useMe, useUsers } from "../../data/queries";
 import { DataTable } from "../../design/DataTable";
 import { Chip } from "../../design/Chip";
 import { Button } from "../../design/Button";
@@ -35,7 +35,7 @@ const schema = {
   sort: { kind: "string", default: "name" },
 } satisfies Schema;
 
-const sourceLabel = { oidc: "GitLab", password: "密码", ldap: "LDAP" } as const;
+const sourceLabel = { oidc: "OIDC", password: "密码", ldap: "LDAP" } as const;
 
 function BarCell({ b, fmt }: { b: Bar | null; fmt: (n: number) => string }) {
   if (!b) return <span className="text-faint">不限</span>;
@@ -86,6 +86,7 @@ export function UsersPage() {
   const [dialog, setDialog] = useState<"import" | "new" | null>(null);
   const items = q.data?.items ?? [];
   const def: UserQuota = q.data?.defaultQuota ?? {};
+  const oidcName = useMe().data?.oidcName || sourceLabel.oidc;
 
   const columns = useMemo<ColumnDef<AdminUserRow, unknown>[]>(
     () => [
@@ -104,7 +105,7 @@ export function UsersPage() {
           </span>
         ),
       },
-      { id: "source", header: "来源", accessorKey: "source", meta: { priority: 6, width: 60 }, cell: ({ row }) => sourceLabel[row.original.source] },
+      { id: "source", header: "来源", accessorKey: "source", meta: { priority: 6, width: 60 }, cell: ({ row }) => (row.original.source === "oidc" ? oidcName : sourceLabel[row.original.source]) },
       {
         id: "devpods",
         header: "DevPod",
@@ -129,7 +130,7 @@ export function UsersPage() {
       },
       { id: "policy", header: "策略", accessorFn: (u) => u.customPolicy, meta: { priority: 8, width: 60 }, cell: ({ row }) => (row.original.customPolicy ? <Badge tone="warm">自定义</Badge> : null) },
     ],
-    [def, now, filter],
+    [def, now, filter, oidcName],
   );
 
   const shown = items.filter(

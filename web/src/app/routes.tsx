@@ -3,6 +3,7 @@
 import { ClustersPage } from "../features/clusters/ClustersPage";
 import { Navigate, Route, Routes, useParams } from "react-router-dom";
 import { Shell } from "./Shell";
+import { OIDCLinkPage } from "./OIDCLinkPage";
 import { LoginPage } from "./LoginPage";
 import { RequireAdmin, RequireAudit, RequirePermission } from "./RequireAdmin";
 import { SettingsPage } from "../features/settings/SettingsPage";
@@ -40,6 +41,7 @@ export function AppRoutes() {
   return (
     <Routes>
       <Route path="/login" element={<LoginPage />} />
+      <Route path="/login/link" element={<OIDCLinkPage />} />
       {/* the web terminal fills its own tab, outside the console shell */}
       <Route path="/devpods/:cluster/:name/shell" element={<ShellPage />} />
       <Route element={<Shell />}>
