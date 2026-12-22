@@ -20,7 +20,7 @@ describe("OIDC login", () => {
   it("keeps the password form for admins behind a link", async () => {
     stubFetch({ "/api/auth/config": { oidc: true, oidcName: "GitLab", adminPassword: true, password: false } });
     renderWithProviders(<LoginPage />);
-    fireEvent.click(await screen.findByText("密码登录"));
+    fireEvent.click(await screen.findByRole("button", { name: "密码登录（仅管理员）" }));
     expect(screen.getByLabelText("密码")).toBeTruthy();
     expect(screen.getByText("使用 GitLab 登录").getAttribute("href")).toBe("/auth/oidc/login");
   });

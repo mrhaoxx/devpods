@@ -61,7 +61,7 @@ export function LoginPage() {
           {!cfg && err && <Notice>{err}</Notice>}
           {cfg?.oidc && cfg.adminPassword && !adminForm && (
             <button type="button" className="block w-full text-center text-xs text-muted hover:text-ink" onClick={() => setAdminForm(true)}>
-              密码登录
+              密码登录（仅管理员）
             </button>
           )}
           {(cfg?.password || (cfg?.adminPassword && adminForm)) && (
