@@ -2,7 +2,7 @@ import { useEffect, useState, type ReactNode } from "react";
 import { useQuery, type UseQueryResult } from "@tanstack/react-query";
 import { quoteReservation, type CreditAccount, type CreditOrder, type CreditQuote, type ResourceType } from "../../data/api";
 import { Badge } from "../../design/Badge";
-import { Field, Input, Notice } from "../../design/Form";
+import { Field, Notice, Textarea } from "../../design/Form";
 import { fmtTime, resourceLabels } from "../../lib/reservations";
 
 // 512 units per Credit. The conversion is exact; the server calculates all charges.
@@ -17,13 +17,19 @@ export function validCreditPurpose(value: string) {
 export function CreditPurpose({ value, onChange }: { value: string; onChange: (value: string) => void }) {
   return (
     <Field label="用途（必填）" hint={`最多 ${purposeLimit} 字`} error={value && !value.trim() ? "用途不能只有空格" : undefined}>
-      <Input
+      <Textarea
         aria-label="用途"
+        rows={3}
+        className="resize-none"
         required
         maxLength={purposeLimit}
-        placeholder="填写任务或项目名称"
+        placeholder="填写预约算力的具体用途"
         value={value}
-        onChange={(e) => onChange(e.target.value)}
+        onKeyDown={(e) => {
+          if (e.key === "Enter" && !e.nativeEvent.isComposing) e.preventDefault();
+        }}
+        // Keep pasted text on one logical line while allowing visual wrapping.
+        onChange={(e) => onChange(e.target.value.replace(/[\r\n\t\u2028\u2029]+/g, " "))}
       />
     </Field>
   );

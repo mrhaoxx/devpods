@@ -57,7 +57,7 @@ const selectTime = (name: string) => screen.getByRole("combobox", { name }) as H
 const ordered = (calls: ReturnType<typeof stubFetch>) => calls.filter((c) => c.url.pathname === "/api/reservations/book");
 const quoted = (calls: ReturnType<typeof stubFetch>) => JSON.parse(calls.filter((c) => c.url.pathname === "/api/reservations/quote").at(-1)!.body!);
 const fillPurpose = () => fireEvent.change(screen.getByLabelText("用途"), { target: { value: "跑基准" } });
-const input = (d: ReturnType<typeof within>, name: string) => d.getByLabelText(name) as HTMLInputElement;
+const input = (d: ReturnType<typeof within>, name: string) => d.getByLabelText(name) as HTMLInputElement | HTMLTextAreaElement;
 const slot = (cluster: string, hour: number, resource: "GPU" | "CPU" | "整机" = "GPU") =>
   within(screen.getByRole("group", { name: `${cluster}/n1 的预约` })).getByRole("button", {
     name: new RegExp(`^${cluster}/n1 · 11-12 ${hour}:00 · ${resource} ·`),
@@ -244,8 +244,13 @@ describe("shared reservation credit", () => {
     expect(submit.disabled).toBe(true);
     expect(await screen.findByText(/开放预约将扣除剩余额度/)).toBeTruthy();
     expect(screen.getByText("1.5 Credit")).toBeTruthy();
-    const purpose = screen.getByLabelText("用途") as HTMLInputElement;
+    const purpose = screen.getByLabelText<HTMLTextAreaElement>("用途");
     expect(screen.getByText("用途（必填）")).toBeTruthy();
+    expect(purpose.rows).toBe(3);
+    expect(purpose.placeholder).toBe("填写预约算力的具体用途");
+    expect(fireEvent.keyDown(purpose, { key: "Enter" })).toBe(false);
+    expect(fireEvent.keyDown(purpose, { key: "Enter", shiftKey: true })).toBe(false);
+    expect(fireEvent.keyDown(purpose, { key: "Enter", isComposing: true })).toBe(true);
     expect(purpose.required).toBe(true);
     expect(purpose.maxLength).toBe(200);
     expect(submit.disabled).toBe(true); // a quote can be previewed before filling in a purpose
@@ -254,16 +259,17 @@ describe("shared reservation credit", () => {
     expect(submit.disabled).toBe(true);
     fireEvent.submit(form);
     expect(ordered(calls)).toHaveLength(0);
-    fireEvent.change(purpose, { target: { value: "  跑基准  " } });
+    fireEvent.change(purpose, { target: { value: "  跑基准\n测试吞吐量  " } });
+    expect(purpose.value).toBe("  跑基准 测试吞吐量  ");
     await waitFor(() => expect(submit.disabled).toBe(false));
-    expect(quoted(calls).purpose).toBe("跑基准");
+    expect(quoted(calls).purpose).toBe("跑基准 测试吞吐量");
     fireEvent.click(submit);
     await waitFor(() => expect(ordered(calls)).toHaveLength(1));
     const body = JSON.parse(ordered(calls)[0].body!);
     expect(body).toEqual({
       targets: [{ cluster: "alpha", node: "n1" }, { cluster: "beta", node: "n1" }],
       start: "2026-11-12T02:00:00.000Z", end: "2026-11-12T03:00:00.000Z",
-      resourceType: "gpu", purpose: "跑基准", requestId: expect.stringMatching(/^[0-9a-f]{32}$/), quoteId: "q1",
+      resourceType: "gpu", purpose: "跑基准 测试吞吐量", requestId: expect.stringMatching(/^[0-9a-f]{32}$/), quoteId: "q1",
     });
     expect(calls.filter((c) => c.url.pathname.endsWith("/book") || (c.method === "POST" && c.url.pathname.endsWith("/reservations")))).toHaveLength(1);
     const reads = calls.filter((c) => c.method === "GET" && c.url.pathname === "/api/reservations");
@@ -476,9 +482,9 @@ describe("shared reservation credit", () => {
     expect(save.disabled).toBe(true);
     fireEvent.submit(purpose.form!);
     expect(calls.some((c) => c.method === "PATCH")).toBe(false);
-    fireEvent.change(purpose, { target: { value: "　新用途 " } });
+    fireEvent.change(purpose, { target: { value: "　新用途\n微调 " } });
     fireEvent.click(save);
-    await waitFor(() => expect(calls.find((c) => c.method === "PATCH")?.body).toBe('{"purpose":"新用途"}'));
+    await waitFor(() => expect(calls.find((c) => c.method === "PATCH")?.body).toBe('{"purpose":"新用途 微调"}'));
   });
 
   it("does not show a legacy order in Credit history after a switch", async () => {
