@@ -31,6 +31,18 @@ describe("Sidebar", () => {
     expect(booking.hasAttribute("aria-current")).toBe(false);
   });
 
+  it("places Credit management after users for admins with reservations enabled", () => {
+    stubFetch({});
+    const me = stubMe({ admin: true, features: { ...stubMe().features, reservations: true } });
+    const view = renderWithProviders(<Sidebar me={me} />, { me });
+    const links = screen.getAllByRole("link");
+    const next = links[links.indexOf(screen.getByRole("link", { name: /用户与配额/ })) + 1];
+    expect(next.getAttribute("href")).toBe("/admin/credits");
+    view.unmount();
+    renderWithProviders(<Sidebar me={{ ...me, admin: false }} />, { me: { ...me, admin: false } });
+    expect(screen.queryByRole("link", { name: "Credit 管理" })).toBeNull();
+  });
+
   it("a non-admin with grants sees what they grant", async () => {
     stubFetch({ "/api/devpods": { items: [] } });
     const me = stubMe({ permissions: { viewAudit: true, setReservable: true, disconnectSessions: false } });

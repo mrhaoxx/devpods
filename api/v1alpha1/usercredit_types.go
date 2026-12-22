@@ -49,6 +49,7 @@ type UserCreditSpec struct {
 type CreditGrant struct {
 	IssuedAt       metav1.Time `json:"issuedAt"`
 	ExpiresAt      metav1.Time `json:"expiresAt"`
+	IssuedUnits    int64       `json:"issuedUnits,omitempty"`
 	RemainingUnits int64       `json:"remainingUnits"`
 }
 

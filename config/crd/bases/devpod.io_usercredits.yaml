@@ -349,6 +349,9 @@ spec:
                     issuedAt:
                       format: date-time
                       type: string
+                    issuedUnits:
+                      format: int64
+                      type: integer
                     remainingUnits:
                       format: int64
                       type: integer

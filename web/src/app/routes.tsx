@@ -28,6 +28,7 @@ import { AdminQueuePage } from "../features/queue/AdminQueuePage";
 import { AccessPage } from "../features/access/AccessPage";
 import { GroupsPage } from "../features/access/GroupsPage";
 import { AdminReservationsPage } from "../features/reservations/AdminReservationsPage";
+import { AdminCreditsPage } from "../features/reservations/AdminCreditsPage";
 import { ImagesPage } from "../features/images/ImagesPage";
 import { ShellPage } from "../features/shell/ShellPage";
 import { ConfigsPage } from "../features/configs/ConfigsPage";
@@ -89,6 +90,7 @@ export function AppRoutes() {
           <Route path="admin/nodes" element={<NodesPage />} />
           <Route path="admin/topology" element={<Navigate to="/admin/nodes" replace />} />
           <Route path="admin/users" element={<UsersPage />} />
+          <Route path="admin/credits" element={<AdminCreditsPage />} />
           <Route path="admin/clusters" element={<ClustersPage />} />
           <Route path="admin/images" element={<ImagesPage everyone />} />
           <Route path="admin/configs" element={<ConfigsPage everyone />} />

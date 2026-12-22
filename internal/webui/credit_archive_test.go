@@ -13,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
@@ -135,6 +136,24 @@ func TestCreditArchiveRecovery(t *testing.T) {
 		}
 	}
 	book := func() []any { return call(user, "POST", base+"/book", order, 201)["items"].([]any) }
+	const directory = "/api/admin/credits?q=archive%20TESTER"
+	call(user, "GET", directory, "", 403)
+	call("root", "GET", "/api/admin/credits?page=0", "", 400)
+	account := func() map[string]any {
+		t.Helper()
+		out := call("root", "GET", directory, "", 200)
+		if out["total"] != float64(1) {
+			t.Fatal(out)
+		}
+		return out["items"].([]any)[0].(map[string]any)
+	}
+	before := account()
+	if before["user"] != user || before["balanceUnits"] != float64(25*512) || before["grants"].([]any)[0].(map[string]any)["issuedUnits"] != float64(25*512) {
+		t.Fatal(before)
+	}
+	if err := s.Reader.Get(ctx, client.ObjectKey{Name: user}, &api.UserCredit{}); !apierrors.IsNotFound(err) {
+		t.Fatal("listing created an account", err)
+	}
 	initial := book()
 	first := initial[0].(map[string]any)["id"].(string)
 	last := initial[1].(map[string]any)["id"].(string)
@@ -173,6 +192,24 @@ func TestCreditArchiveRecovery(t *testing.T) {
 	}
 	call(user, "POST", base+"/book", strings.Replace(order, "training", "changed again", 1), 409)
 	call(user, "GET", audit, "", 403)
+	after := account()
+	if after["balanceUnits"] != float64(25*512-768) || after["totalUsedUnits"] != float64(768) || after["bookings"] != nil {
+		t.Fatal(after)
+	}
+	call("root", "GET", audit+"?view=unknown", "", 400)
+	// The cancelled order was paid and refunded before the reserved period.
+	booked := call("root", "GET", audit+"?view=bookings&from=2026-11-12T05:00:00Z&limit=1", "", 200)
+	cancelled := call("root", "GET", audit+"?view=bookings&from=2026-11-12T05:00:00Z&limit=1&cursor="+booked["next"].(string), "", 200)["items"].([]any)[0].(map[string]any)
+	if cancelled["phase"] != "Cancelled" || cancelled["id"] != first || cancelled["purpose"] != "changed" || cancelled["booking"] != nil {
+		t.Fatal(cancelled)
+	}
+	entries := call("root", "GET", audit+"?view=entries&to=2026-11-12T04:00:00Z", "", 200)["items"].([]any)
+	if len(entries) != 2 || len(entries[1].(map[string]any)["entries"].([]any)) != 2 || entries[1].(map[string]any)["booking"] != nil {
+		t.Fatal(entries)
+	}
+	if rows := call("root", "GET", audit+"?view=entries&from=2026-11-12T05:00:00Z", "", 200)["items"].([]any); len(rows) != 0 {
+		t.Fatal(rows)
+	}
 	// A new append must be invisible until publication, including on the
 	// second page of a read that began while the append was pending.
 	call(user, "DELETE", base+"/"+last, "", 204)

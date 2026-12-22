@@ -1,8 +1,9 @@
 import { useRef, useState } from "react";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
-import { bookReservation, type ResourceType } from "../../data/api";
-import { refOfKey } from "../../data/cluster";
+import { bookReservation, type CreditOrder, type CreditQuote, type ResourceType } from "../../data/api";
+import { keyOf, refOfKey } from "../../data/cluster";
 import { Button } from "../../design/Button";
+import { ConfirmDialog } from "../../design/ConfirmDialog";
 import { Field, Input, Notice, Select } from "../../design/Form";
 import { fmtDay, resourceLabels } from "../../lib/reservations";
 import { CreditPurpose, credits, QuoteSummary, useCreditQuote, validCreditPurpose } from "./Credits";
@@ -11,6 +12,37 @@ import { clock, HOUR, periodText, price, type Hour, type Period } from "./credit
 const requestID = () => Array.from(crypto.getRandomValues(new Uint8Array(16)), (n) => n.toString(16).padStart(2, "0")).join("");
 const at = (time: number) => `${fmtDay(time)} ${clock(time)}`;
 const resources: ResourceType[] = ["gpu", "cpu", "whole"];
+
+type OrderReview = { order: CreditOrder & { purpose: string }; quote: CreditQuote };
+
+function OrderSummary({ order, quote }: OrderReview) {
+  const period = { start: Date.parse(order.start), end: Date.parse(order.end) };
+  const nodes = order.targets.map(({ cluster, node }) => keyOf({ cluster, name: node }));
+  return (
+    <div className="space-y-4 text-ink">
+      <dl className="grid grid-cols-[auto_minmax(0,1fr)] items-baseline gap-x-5 gap-y-3 text-sm [&_dt]:text-muted">
+        <dt>预约人</dt>
+        <dd className="break-all">{order.user || "本人"}</dd>
+        <dt>资源类型</dt>
+        <dd className="font-medium">{resourceLabels[order.resourceType]}</dd>
+        <dt>预约节点</dt>
+        <dd className="flex flex-wrap items-center gap-1.5">
+          {nodes.map((node) => (
+            <span key={node} className="mono break-all rounded-md border border-line bg-paper px-2 py-1 text-xs">{node}</span>
+          ))}
+        </dd>
+        <dt>预约时段</dt>
+        <dd className="tabular-nums">
+          {periodText(period)}
+          <div className="mt-1 text-xs text-muted">北京时间 · {nodes.length} 台 × {(period.end - period.start) / HOUR} 小时</div>
+        </dd>
+        <dt>预约用途</dt>
+        <dd className="break-words">{order.purpose}</dd>
+      </dl>
+      <QuoteSummary quote={quote} error={null} forUser={order.user} />
+    </div>
+  );
+}
 
 export function CreditOrderPanel({
   hours,
@@ -65,6 +97,9 @@ export function CreditOrderPanel({
         }
       : undefined;
   const quote = useCreditQuote(order);
+  const [review, setReview] = useState<OrderReview>();
+  const orderKey = JSON.stringify(order);
+  const changed = review && (orderKey !== JSON.stringify(review.order) || quote.data?.quoteId !== review.quote.quoteId);
   const retry = useRef<{ key: string; id: string }>();
   const submit = useMutation({
     mutationFn: bookReservation,
@@ -73,7 +108,8 @@ export function CreditOrderPanel({
       retry.current = undefined;
       setUser("");
       setPurpose("");
-      onBooked(`已预约 ${result.items.length} 台 · ${resourceLabels[sent.resourceType]} · ${periodText(period)}`);
+      const booked = { start: Date.parse(sent.start), end: Date.parse(sent.end) };
+      onBooked(`已预约 ${result.items.length} 台 · ${resourceLabels[sent.resourceType]} · ${periodText(booked)}`);
     },
     onSettled: () => {
       setPending(false);
@@ -92,10 +128,7 @@ export function CreditOrderPanel({
       aria-label="本次预约"
       onSubmit={(event) => {
         event.preventDefault();
-        if (!order || !ready || !quote.data) return;
-        const key = JSON.stringify(order);
-        if (retry.current?.key !== key) retry.current = { key, id: requestID() };
-        submit.mutate({ ...order, quoteId: quote.data.quoteId, requestId: retry.current.id });
+        if (!review && order && ready && quote.data) setReview({ order, quote: quote.data });
       }}
     >
       <div className="mb-3 flex items-center justify-between">
@@ -229,11 +262,33 @@ export function CreditOrderPanel({
             <span className="text-sm font-semibold">— Credit</span>
           </div>
         )}
-        {submit.error && retry.current?.key === JSON.stringify(order) && <Notice>{submit.error.message}</Notice>}
+        {submit.error && retry.current?.key === orderKey && <Notice>{submit.error.message}</Notice>}
         <Button variant="primary" type="submit" size="md" disabled={!ready} className="!h-10 w-full">
           {submit.isPending ? "提交中…" : selected.length ? `确认预约 · ${selected.length} 台` : "请选择节点"}
         </Button>
       </fieldset>
+      {review && (
+        <ConfirmDialog
+          open
+          wide
+          title="确认预约订单"
+          confirmLabel="确认提交"
+          disabled={!ready || changed}
+          onOpenChange={(open) => !open && setReview(undefined)}
+          onConfirm={() => {
+            if (!ready || changed) return;
+            if (retry.current?.key !== orderKey) retry.current = { key: orderKey, id: requestID() };
+            setReview(undefined);
+            submit.mutate({ ...review.order, quoteId: review.quote.quoteId, requestId: retry.current.id });
+          }}
+        >
+          {changed || error || quote.isError ? (
+            <Notice>{error || quote.error?.message || "预约信息或报价已变化，请返回核对后重新确认。"}</Notice>
+          ) : (
+            <OrderSummary {...review} />
+          )}
+        </ConfirmDialog>
+      )}
     </form>
   );
 }

@@ -86,6 +86,7 @@ export function Sidebar({ me, onNavigate }: { me: Me; onNavigate?: () => void })
     { to: "/admin/devpods", label: "全部 DevPod", icon: "▤", count: all.data ? `${running}/${allItems.length}` : undefined },
     { to: "/admin/nodes", label: "节点", icon: "⬡", count: nodes.data ? String(nodes.data.items.length) : undefined },
     { to: "/admin/users", label: "用户与配额", icon: "☺", count: users.data ? String(users.data.items.length) : undefined },
+    ...(me.features.reservations ? [{ to: "/admin/credits", label: "Credit 管理", icon: "◈" }] : []),
     ...(me.features.clusters ? [{ to: "/admin/clusters", label: "集群", icon: "◈" }] : []),
     // every user's snapshots (saving, failed, done) and configs, private ones too
     ...(me.features.snapshots ? [{ to: "/admin/images", label: "全部镜像", icon: "◫" }] : []),

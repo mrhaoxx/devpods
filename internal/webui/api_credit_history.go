@@ -45,9 +45,15 @@ func (s *Server) handleCreditAudit(w http.ResponseWriter, r *http.Request) {
 // clusters. Personal history returns only the ordinary reservation view.
 func (s *Server) creditHistoryPage(w http.ResponseWriter, r *http.Request, user string, modes map[string]bool) {
 	q := r.URL.Query()
+	projection := ""
 	limit, maxLimit := 10, 10
 	if modes == nil {
 		limit, maxLimit = 50, 200 // Admin audit exports.
+		projection = q.Get("view")
+		if projection != "" && projection != "bookings" && projection != "entries" {
+			s.writeServerErr(w, badRequest("invalid credit history view"))
+			return
+		}
 	}
 	if v := q.Get("limit"); v != "" {
 		n, err := strconv.Atoi(v)
@@ -67,6 +73,10 @@ func (s *Server) creditHistoryPage(w http.ResponseWriter, r *http.Request, user 
 			}
 			*dst = t
 		}
+	}
+	if !to.IsZero() && !from.Before(to) {
+		s.writeServerErr(w, badRequest("invalid credit history time range"))
+		return
 	}
 	ctx := r.Context()
 	var a api.UserCredit
@@ -120,8 +130,10 @@ func (s *Server) creditHistoryPage(w http.ResponseWriter, r *http.Request, user 
 	}
 	view := func(row api.CreditHistoryRecord) any {
 		b := row.Booking
-		if b == nil {
-			if modes != nil {
+		// The ledger is filtered by transaction date, even for orders
+		// scheduled outside the range. Keep each node's entries together.
+		if b == nil || projection == "entries" {
+			if modes != nil || projection == "bookings" {
 				return nil
 			}
 			filtered := api.CreditHistoryRecord{}
@@ -140,13 +152,20 @@ func (s *Server) creditHistoryPage(w http.ResponseWriter, r *http.Request, user 
 		}
 		nr := creditReservation(b)
 		v := viewOfReservation(&nr, user, now)
+		if projection == "bookings" {
+			// A cancellation can precede the scheduled start. The admin
+			// view displays and filters by the reserved period in that case.
+			v.End = b.Reservation.End.Time.UTC()
+			v.Mine = false
+			v.CanManage = false
+		}
 		if !from.Before(v.End) || !to.IsZero() && !v.Start.Before(to) {
 			return nil
 		}
-		if modes == nil {
+		if modes == nil && projection == "" {
 			return row
 		}
-		if (b.UserUID != "" && b.UserUID != uid) || (activeOnly && (b.Status.Ended || !now.Before(overAt(&nr)))) {
+		if (modes != nil && b.UserUID != "" && b.UserUID != uid) || (activeOnly && (b.Status.Ended || !now.Before(overAt(&nr)))) {
 			return nil
 		}
 		v.Cluster = b.Reservation.Cluster
@@ -163,7 +182,7 @@ func (s *Server) creditHistoryPage(w http.ResponseWriter, r *http.Request, user 
 			x, y := live[i].Booking, live[j].Booking
 			return x.Reservation.Start.After(y.Reservation.Start.Time)
 		})
-		if modes == nil {
+		if modes == nil && projection != "bookings" {
 			byKey := entriesByBooking(&a)
 			for i := range live {
 				live[i].Entries = byKey[bookingKey(live[i].Booking)]

@@ -54,6 +54,8 @@ const stubs = {
 const renderMine = () => renderWithProviders(<CreditReservationsPage view="mine" />, { route: "/credit-reservations/mine" });
 const selectNode = async (name: string) => fireEvent.click(await screen.findByRole("checkbox", { name }));
 const selectTime = (name: string) => screen.getByRole("combobox", { name }) as HTMLSelectElement;
+const orderDialog = () => within(screen.getByRole("dialog", { name: "确认预约订单" }));
+const confirmOrder = () => fireEvent.click(orderDialog().getByRole("button", { name: "确认提交" }));
 const ordered = (calls: ReturnType<typeof stubFetch>) => calls.filter((c) => c.url.pathname === "/api/reservations/book");
 const quoted = (calls: ReturnType<typeof stubFetch>) => JSON.parse(calls.filter((c) => c.url.pathname === "/api/reservations/quote").at(-1)!.body!);
 const fillPurpose = () => fireEvent.change(screen.getByLabelText("用途"), { target: { value: "跑基准" } });
@@ -264,6 +266,14 @@ describe("shared reservation credit", () => {
     await waitFor(() => expect(submit.disabled).toBe(false));
     expect(quoted(calls).purpose).toBe("跑基准 测试吞吐量");
     fireEvent.click(submit);
+    expect(ordered(calls)).toHaveLength(0);
+    const review = orderDialog();
+    for (const text of ["GPU only", "alpha/n1", "beta/n1", "跑基准 测试吞吐量", "开放预约", "1.5 Credit", "0.001953125 Credit", "0 Credit"]) {
+      expect(review.getByText(text)).toBeTruthy();
+    }
+    expect(review.getByText(/11\/12 四 10:00 – 11:00/)).toBeTruthy();
+    expect(review.getByText(/2 台 × 1 小时/)).toBeTruthy();
+    confirmOrder();
     await waitFor(() => expect(ordered(calls)).toHaveLength(1));
     const body = JSON.parse(ordered(calls)[0].body!);
     expect(body).toEqual({
@@ -304,6 +314,7 @@ describe("shared reservation credit", () => {
     };
     expect(quoted(calls)).toMatchObject(order);
     fireEvent.click(submit);
+    confirmOrder();
     await waitFor(() => expect(ordered(calls)).toHaveLength(1));
     expect(JSON.parse(ordered(calls)[0].body!)).toMatchObject({ ...order, quoteId: "q1" });
   });
@@ -366,6 +377,7 @@ describe("shared reservation credit", () => {
     const submit = screen.getByRole("button", { name: "确认预约 · 2 台" }) as HTMLButtonElement;
     await waitFor(() => expect(submit.disabled).toBe(false));
     fireEvent.click(submit);
+    confirmOrder();
     await waitFor(() => expect(ordered(calls)).toHaveLength(1));
     expect(JSON.parse(ordered(calls)[0].body!)).toMatchObject({
       targets: [{ cluster: "alpha", node: "n1" }, { cluster: "beta", node: "n1" }],
@@ -394,6 +406,8 @@ describe("shared reservation credit", () => {
     await waitFor(() => expect(submit.disabled).toBe(false));
     expect(quoted(calls).resourceType).toBe("cpu");
     fireEvent.click(submit);
+    expect(orderDialog().getByText("CPU only")).toBeTruthy();
+    confirmOrder();
     await waitFor(() => expect(ordered(calls)).toHaveLength(1));
     expect(JSON.parse(ordered(calls)[0].body!)).toMatchObject({
       resourceType: "cpu", targets: [{ cluster: "alpha", node: "n1" }, { cluster: "delta", node: "n1" }],
@@ -549,6 +563,37 @@ describe("shared reservation credit", () => {
     const submit = screen.getByRole("button", { name: "确认预约 · 1 台" }) as HTMLButtonElement;
     await waitFor(() => expect(submit.disabled).toBe(false));
     expect(quoted(calls)).toMatchObject({ resourceType: "whole", targets: [{ cluster: "alpha", node: "n1" }] });
+    fireEvent.click(submit);
+    expect(orderDialog().getByText("整机")).toBeTruthy();
+    fireEvent.click(orderDialog().getByRole("button", { name: "取消" }));
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(ordered(calls)).toHaveLength(0);
+    expect((screen.getByLabelText("用途") as HTMLTextAreaElement).value).toBe("跑基准");
+    expect(slot("alpha", 11, "整机").getAttribute("aria-pressed")).toBe("true");
+  });
+
+  it("requires a fresh confirmation when the quote changes during review", async () => {
+    let current = quote;
+    const calls = stubFetch({ ...stubs, "POST /api/reservations/quote": () => current });
+    const { client } = renderWithProviders(<CreditReservationsPage />);
+    await selectNode("alpha/n1");
+    fillPurpose();
+    const submit = screen.getByRole("button", { name: "确认预约 · 1 台" }) as HTMLButtonElement;
+    await waitFor(() => expect(submit.disabled).toBe(false));
+    fireEvent.click(submit);
+    expect(orderDialog().getByText("优先预约")).toBeTruthy();
+    current = { ...quote, quoteId: "q2", chargeUnits: 256, balanceUnits: 256, channel: "open" };
+    await client.invalidateQueries({ queryKey: ["reservations", "quote"] });
+    expect(await orderDialog().findByRole("alert")).toBeTruthy();
+    expect((orderDialog().getByRole("button", { name: "确认提交" }) as HTMLButtonElement).disabled).toBe(true);
+    confirmOrder();
+    expect(ordered(calls)).toHaveLength(0);
+    fireEvent.click(orderDialog().getByRole("button", { name: "取消" }));
+    fireEvent.click(submit);
+    expect(orderDialog().getByText("0.5 Credit")).toBeTruthy();
+    confirmOrder();
+    await waitFor(() => expect(ordered(calls)).toHaveLength(1));
+    expect(JSON.parse(ordered(calls)[0].body!).quoteId).toBe("q2");
   });
 
   it("allows a CPU order alongside a booked GPU but blocks conflicting GPU and whole-machine orders", async () => {
@@ -577,6 +622,7 @@ describe("shared reservation credit", () => {
     fireEvent.click(resourceRadio("CPU only"));
     await waitFor(() => expect(submit.disabled).toBe(false));
     fireEvent.click(submit);
+    confirmOrder();
     await waitFor(() => expect(ordered(calls)).toHaveLength(1));
     expect(JSON.parse(ordered(calls)[0].body!)).toMatchObject({
       targets: [{ cluster: "alpha", node: "n1" }], resourceType: "cpu",
@@ -678,6 +724,10 @@ describe("shared reservation credit", () => {
     await form.findByText(/按预约人的余额结算/);
     expect(form.queryByText(/预计余额/)).toBeNull();
     fireEvent.click(form.getByRole("button", { name: "确认预约 · 1 台" }));
+    expect(orderDialog().getByText("bob")).toBeTruthy();
+    expect(orderDialog().getByText(/按预约人的余额结算/)).toBeTruthy();
+    expect(orderDialog().queryByText("预计余额")).toBeNull();
+    confirmOrder();
     await waitFor(() => expect(ordered(calls)).toHaveLength(1));
     expect(JSON.parse(ordered(calls)[0].body!)).toMatchObject({ user: "bob", quoteId: "hidden" });
   });

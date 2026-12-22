@@ -54,6 +54,17 @@ func (s *Server) ensureCreditEpoch(ctx context.Context) {
 	}
 }
 
+func (s *Server) creditEpoch(ctx context.Context, now time.Time) (time.Time, error) {
+	var lease coordination.Lease
+	if err := s.Reader.Get(ctx, s.creditEpochKey(), &lease); err != nil && !apierrors.IsNotFound(err) {
+		return time.Time{}, err
+	}
+	if !lease.CreationTimestamp.IsZero() && lease.CreationTimestamp.Time.Before(now) {
+		return lease.CreationTimestamp.Time, nil
+	}
+	return now, nil
+}
+
 func (s *Server) creditAccount(ctx context.Context, user string, now time.Time) (*api.UserCredit, error) {
 	var a api.UserCredit
 	err := s.Reader.Get(ctx, types.NamespacedName{Name: user}, &a)
@@ -64,12 +75,8 @@ func (s *Server) creditAccount(ctx context.Context, user string, now time.Time) 
 	a.Spec.Replays = slices.DeleteFunc(a.Spec.Replays, func(r api.CreditReplay) bool { return r.Until <= now.Unix() })
 	since := now
 	if len(a.Spec.Grants) == 0 {
-		var lease coordination.Lease
-		if err := s.Reader.Get(ctx, s.creditEpochKey(), &lease); err == nil {
-			if !lease.CreationTimestamp.IsZero() && lease.CreationTimestamp.Time.Before(now) {
-				since = lease.CreationTimestamp.Time
-			}
-		} else if !apierrors.IsNotFound(err) {
+		since, err = s.creditEpoch(ctx, now)
+		if err != nil {
 			return nil, err
 		}
 		var u api.User

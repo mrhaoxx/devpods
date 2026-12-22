@@ -110,7 +110,7 @@ func (c CreditRules) accrue(a *api.UserCreditSpec, since, now time.Time) {
 	for t := week.AddDate(0, 0, -7*(c.ValidityDays/7)); !t.After(week); t = t.AddDate(0, 0, 7) {
 		expires := t.AddDate(0, 0, c.ValidityDays)
 		if !t.Before(first) && now.Before(expires) {
-			a.Grants = append(a.Grants, api.CreditGrant{IssuedAt: metav1.NewTime(t.UTC()), ExpiresAt: metav1.NewTime(expires.UTC()), RemainingUnits: c.WeeklyGrant * creditScale})
+			a.Grants = append(a.Grants, api.CreditGrant{IssuedAt: metav1.NewTime(t.UTC()), ExpiresAt: metav1.NewTime(expires.UTC()), IssuedUnits: c.WeeklyGrant * creditScale, RemainingUnits: c.WeeklyGrant * creditScale})
 		}
 	}
 }

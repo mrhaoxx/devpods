@@ -221,6 +221,7 @@ var apiRoutes = []apiRoute{
 	{"GET /api/admin/nodes/recent", "admin:read", "Node CPU and memory of the last 15 minutes"},
 	{"GET /api/admin/nodes/{name}", "admin:read", "One node and its DevPods"},
 	{"GET /api/kore/topology", "admin:read", "CPU topology of the cluster"},
+	{"GET /api/admin/credits", "admin:read", "Credit balances, cumulative usage and current grants by user"},
 	{"GET /api/admin/users/{name}/credit-history", "admin:read", "Credit reservation history and transactions for one user"},
 	{"GET /api/admin/users", "admin:read", "Users with quota and usage"},
 	{"POST /api/admin/users", "admin:write", "Create a user"},

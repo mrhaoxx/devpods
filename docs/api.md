@@ -284,6 +284,18 @@ can read its original rows until the original end time.
 
 #### Credit history and audit
 
+The read-only administrator page at `/admin/credits` uses
+`GET /api/admin/credits?q={name}&page=1`. This requires an administrator
+and the `admin:read` scope for tokens. The optional case-insensitive search
+matches usernames and display names. Each page lists up to ten users in
+username order, including those who have never booked. The response
+contains `items`, `total`, `page`, `pageSize` and `weeklyUnits`. Each item
+includes the username, display name, shared balance, cumulative spending
+net of refunds, and unexpired grants. Amounts are in units of 1/512 Credit.
+Grants issued before the `issuedUnits` field was added may lack the
+original amount. The list uses the controller cache and may briefly lag
+writes. Viewing it does not create accounts or persist grants.
+
 `GET /api/reservations?mine=1&mode=credit` returns the holder's current
 bookings and pending records first, then committed history in reverse
 archive order. Add `active=1` to read only upcoming and in-progress bookings.
@@ -298,6 +310,14 @@ actor, time, allocated payments, charges and refunds. The holder UID and
 display name are captured at creation when a User exists. A multi-node
 order shares a bookingId. A surviving transaction from a previously pruned
 booking can appear in a record with only entries.
+
+On the admin endpoint, `view=bookings` returns compact reservation rows
+filtered by the scheduled period, including bookings cancelled before
+their start. With `view=entries`, the date range applies to transaction
+timestamps instead. Each item groups matching charges and refunds for
+one node of an order, or contains surviving entries without a booking.
+The range includes `from` and excludes `to`. Omit `view` for the full audit
+records described above.
 
 Both history views support `node`, `cluster`, `from`, `to`, `limit` and an opaque
 `cursor`. Personal history defaults to 10 records per page and caps requests

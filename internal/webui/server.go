@@ -102,6 +102,7 @@ func (s *Server) routes() http.Handler {
 	mux.HandleFunc("PUT /api/me/password", s.handleChangePassword)
 	mux.HandleFunc("GET /api/me/pubkeys", s.handleGetPubkeys)
 	mux.HandleFunc("PUT /api/me/pubkeys", s.handlePutPubkeys)
+	mux.HandleFunc("GET /api/admin/credits", s.handleAdminCredits)
 	mux.HandleFunc("GET /api/admin/users/{name}/credit-history", s.handleCreditAudit)
 	mux.HandleFunc("GET /api/admin/users", s.handleListUsers)
 	mux.HandleFunc("POST /api/admin/users", s.handleCreateUser)

@@ -1073,3 +1073,27 @@ export const listPartitions = () =>
     if (e instanceof ApiFailure && e.status === 404) return { items: [] as Partition[] };
     throw e;
   });
+
+export type AdminCredit = {
+  user: string;
+  displayName?: string;
+  balanceUnits: number;
+  totalUsedUnits: number;
+  grants: (CreditAccount["grants"][number] & { issuedUnits?: number })[] | null;
+};
+
+export const listAdminCredits = (search: string, page: number) =>
+  req<{ items: AdminCredit[]; total: number; page: number; pageSize: number; weeklyUnits: number }>(
+    "GET", `/api/admin/credits?${new URLSearchParams({ q: search, page: String(page) })}`,
+  );
+
+export type CreditAuditView = "bookings" | "entries";
+export type CreditEntryGroup = { entries: CreditAccount["entries"] };
+
+export function listCreditAudit(user: string, view: CreditAuditView, filters: Record<string, string>) {
+  const params = new URLSearchParams({ view, limit: "10" });
+  for (const [key, value] of Object.entries(filters)) if (value) params.set(key, value);
+  return req<{ items: (Reservation | CreditEntryGroup)[]; next?: string }>(
+    "GET", `/api/admin/users/${encodeURIComponent(user)}/credit-history?${params}`,
+  );
+}
