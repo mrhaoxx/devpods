@@ -91,14 +91,15 @@ type Server struct {
 	Client client.Client // cached manager client
 	Reader client.Reader // uncached APIReader: events, live Pod readback
 	// accessLogged: the access rules' problems logged already (once each)
-	accessLogged sync.Map
-	Cache        cache.Cache // informers for the SSE watch
-	NS           string      // devpods namespace
-	Sessions     *SessionManager
-	OIDC         *OIDC // when set, how people sign in: the other methods prove who owns an account, and a password signs an admin in
-	DefaultQuota devpodv1alpha1.UserQuota
-	KoreEnabled  bool
-	Origin       string // allowed Origin for mutating requests
+	accessLogged   sync.Map
+	Cache          cache.Cache // informers for the SSE watch
+	NS             string      // devpods namespace
+	LeaseNamespace string      // WebUI write locks and credit epoch; defaults to NS
+	Sessions       *SessionManager
+	OIDC           *OIDC // when set, how people sign in: the other methods prove who owns an account, and a password signs an admin in
+	DefaultQuota   devpodv1alpha1.UserQuota
+	KoreEnabled    bool
+	Origin         string // allowed Origin for mutating requests
 
 	// Clusters, when set, makes this the console of other clusters: their
 	// agents connect here. Nil: the console of the cluster it runs in.

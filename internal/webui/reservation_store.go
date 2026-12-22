@@ -186,7 +186,7 @@ type bookingEvents []store.ReservationEventRow
 
 func (s *Server) bookingWriter(ctx context.Context) (context.Context, func(), error) {
 	ctx, cancel := context.WithTimeout(readReservationsAfresh(ctx), 25*time.Second)
-	unlock, err := s.lockBookings(ctx)
+	unlock, err := s.lockWrites(ctx, "devpod-reservation-write-lock")
 	if err != nil {
 		cancel()
 		return nil, nil, err

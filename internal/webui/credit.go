@@ -35,13 +35,12 @@ type CreditRules struct {
 	WorkingStart, WorkingEnd, DailyOpen             int
 	WholeUnits, GPUUnits, CPUUnits                  int64
 	OffPeakMultiplier, PartialRefundRatio           float64
-	LockNamespace                                   string
 }
 
 func (ru *ReservationRules) creditRules() CreditRules {
 	c := ru.Credit
 	if c.WeeklyGrant == 0 {
-		c = CreditRules{DefaultEnabled: c.DefaultEnabled, LockNamespace: c.LockNamespace, WeeklyGrant: 25, ValidityDays: 28, PriorityAdvance: 24 * time.Hour, OpenAdvance: 2 * time.Hour, FullRefundAdvance: 2 * time.Hour, WorkingStart: 10, WorkingEnd: 21, DailyOpen: 18, WholeUnits: 512, GPUUnits: 384, CPUUnits: 128, OffPeakMultiplier: 0.25, PartialRefundRatio: 0.75}
+		c = CreditRules{DefaultEnabled: c.DefaultEnabled, WeeklyGrant: 25, ValidityDays: 28, PriorityAdvance: 24 * time.Hour, OpenAdvance: 2 * time.Hour, FullRefundAdvance: 2 * time.Hour, WorkingStart: 10, WorkingEnd: 21, DailyOpen: 18, WholeUnits: 512, GPUUnits: 384, CPUUnits: 128, OffPeakMultiplier: 0.25, PartialRefundRatio: 0.75}
 	}
 	return c
 }

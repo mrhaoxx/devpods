@@ -207,16 +207,17 @@ func main() {
 
 	sm := webui.NewSessionManager(sessionKey, 24*time.Hour)
 	srv := &webui.Server{
-		DPDir:        dpDir,
-		Client:       mgr.GetClient(),
-		Reader:       mgr.GetAPIReader(),
-		LocalConfig:  restCfg,
-		Cache:        mgr.GetCache(),
-		NS:           devpodNamespace,
-		Sessions:     sm,
-		DefaultQuota: defaultQuota,
-		KoreEnabled:  koreEnabled,
-		Origin:       origin,
+		DPDir:          dpDir,
+		Client:         mgr.GetClient(),
+		Reader:         mgr.GetAPIReader(),
+		LocalConfig:    restCfg,
+		Cache:          mgr.GetCache(),
+		NS:             devpodNamespace,
+		LeaseNamespace: tf.leaderNamespace,
+		Sessions:       sm,
+		DefaultQuota:   defaultQuota,
+		KoreEnabled:    koreEnabled,
+		Origin:         origin,
 
 		PubkeySelfService: pubkeySelfService,
 		SSHHost:           sshHost,
@@ -249,9 +250,6 @@ func main() {
 	if srv.Reservations, err = rf.build(); err != nil {
 		slog.Error("reservations", "err", err)
 		os.Exit(1)
-	}
-	if srv.Reservations != nil {
-		srv.Reservations.Credit.LockNamespace = tf.leaderNamespace
 	}
 	if srv.Queue, err = qf.build(); err != nil {
 		slog.Error("queue", "err", err)

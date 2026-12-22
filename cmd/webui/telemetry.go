@@ -47,7 +47,7 @@ func addTelemetryFlags(fs *flag.FlagSet) *telemetryFlags {
 	tf := &telemetryFlags{}
 	fs.StringVar(&tf.ingestListen, "ingest-listen", fmt.Sprintf(":%d", render.IngestPort), "telemetry ingest + internal live listener")
 	fs.StringVar(&tf.ingestKeyFile, "ingest-key-file", "", "shared telemetry ingest HMAC key; empty = telemetry off")
-	fs.StringVar(&tf.leaderNamespace, "leader-election-namespace", "devpod-system", "namespace of the webui leader Lease and the ingest EndpointSlice")
+	fs.StringVar(&tf.leaderNamespace, "leader-election-namespace", "devpod-system", "namespace of the webui Leases and the ingest EndpointSlice")
 	fs.StringVar(&tf.ingestService, "ingest-service", "devpod-webui-ingest", "selectorless Service the leader publishes itself behind")
 	fs.Float64Var(&tf.idleCPUPct, "idle-cpu-pct", 5, "a DevPod is idle below this average CPU % (of its limit) over 24 h")
 	fs.Float64Var(&tf.idleGPUPct, "idle-gpu-pct", 5, "… and below this average GPU utilisation %")
