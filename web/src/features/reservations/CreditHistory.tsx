@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { useInfiniteQuery } from "@tanstack/react-query";
+import { useQuery } from "@tanstack/react-query";
 import { listMyReservations, type Reservation } from "../../data/api";
 import { Badge } from "../../design/Badge";
 import { Button } from "../../design/Button";
@@ -11,25 +11,33 @@ import { live, nodeKey } from "./creditSlots";
 import { phaseLabel } from "./ReservationDetails";
 
 export function CreditHistory({
+  cluster,
   visible,
   inspect,
   edit,
   release,
 }: {
+  cluster: string;
   visible: (row: Reservation) => boolean;
   inspect: (row: Reservation) => void;
   edit: (row: Reservation) => void;
   release: (rows: Reservation[]) => void;
 }) {
   const [checked, setChecked] = useState<string[]>([]);
-  const history = useInfiniteQuery({
-    queryKey: ["reservations", "mine", "credit"],
-    queryFn: ({ pageParam }) => listMyReservations(pageParam || undefined, 50, "credit"),
-    initialPageParam: "",
-    getNextPageParam: (last) => last.next || undefined,
+  const [cursors, setCursors] = useState<string[]>([""]);
+  const cursor = cursors.at(-1);
+  const history = useQuery({
+    queryKey: ["reservations", "mine", "credit", cluster, cursor],
+    queryFn: () => listMyReservations(cursor, 10, "credit", cluster),
     refetchInterval: 30_000,
+    retry: false,
   });
-  const rows = history.data?.pages.flatMap((p) => p.items).filter((r) => r.mine && r.resourceType && visible(r)) ?? [];
+  const rows = history.data?.items.filter((r) => r.mine && r.resourceType && visible(r)) ?? [];
+  const next = history.data?.next;
+  function changePage(stack: string[]) {
+    setChecked([]);
+    setCursors(stack);
+  }
   const selected = rows.filter((r) => live(r) && checked.includes(r.id));
   return (
     <section className="overflow-hidden rounded-xl border border-line bg-surface" aria-label="我的预约">
@@ -41,7 +49,12 @@ export function CreditHistory({
           </Button>
         )}
       </div>
-      {history.error && <Notice>{history.error.message}</Notice>}
+      {history.error && (
+        <Notice>
+          {history.error.message}{" "}
+          {cursor && <button className="underline" onClick={() => changePage([""])}>返回第一页</button>}
+        </Notice>
+      )}
       {!rows.length ? (
         <EmptyState title={history.isLoading ? "加载中…" : "暂无配额预约"} />
       ) : (
@@ -120,12 +133,16 @@ export function CreditHistory({
           </table>
         </div>
       )}
-      {history.hasNextPage && (
-        <div className="p-2 text-center">
-          <Button disabled={history.isFetchingNextPage} onClick={() => void history.fetchNextPage()}>
-            加载更多
+      {(cursors.length > 1 || next) && (
+        <nav aria-label="预约翻页" className="flex items-center justify-center gap-3 border-t border-line p-2">
+          <Button disabled={cursors.length === 1} onClick={() => changePage(cursors.slice(0, -1))}>
+            上一页
           </Button>
-        </div>
+          <span className="text-xs text-muted" aria-live="polite">第 {cursors.length} 页</span>
+          <Button disabled={!next} onClick={() => next && changePage([...cursors, next])}>
+            下一页
+          </Button>
+        </nav>
       )}
     </section>
   );

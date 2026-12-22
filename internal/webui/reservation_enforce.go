@@ -46,6 +46,7 @@ func (s *Server) RunReservations(ctx context.Context, leads func() bool) {
 	if s.Reservations == nil {
 		return
 	}
+	go s.runCreditArchive(ctx, leads)
 	t := time.NewTicker(reservationTick)
 	defer t.Stop()
 	for {
@@ -106,10 +107,7 @@ func (s *Server) EnforceReservations(ctx context.Context) {
 		if now.Before(over) {
 			continue
 		}
-		if now.Sub(over) > keptFor {
-			if nr.Annotations[creditResourceKey] != "" {
-				continue // stored in the credit ledger
-			}
+		if now.Sub(over) > keptFor && nr.Annotations[creditResourceKey] == "" {
 			if err := s.deleteReservation(ctx, nr.Name); err != nil {
 				slog.Warn("reservation_prune", "reservation", nr.Name, "err", err)
 			}
@@ -474,7 +472,9 @@ func (s *Server) endIn(ctx context.Context, cluster string, candidates map[strin
 		}
 		var names []string
 		done := true
-		if nr.Spec.Start.Time.Before(overAt(nr)) && len(on[nr.Spec.Node]) > 0 { // it was in force, and someone is there
+		// Very old, previously unprocessed Credit orders need to be
+		// archived without reviving their expired hibernation actions.
+		if now.Sub(overAt(nr)) <= keptFor && nr.Spec.Start.Time.Before(overAt(nr)) && len(on[nr.Spec.Node]) > 0 { // it was in force, and someone is there
 			var node corev1.Node
 			if err := cc.Client.Get(ctx, types.NamespacedName{Name: nr.Spec.Node}, &node); err != nil && !apierrors.IsNotFound(err) {
 				slog.Warn("reservation_end", "reservation", nr.Name, "err", err)

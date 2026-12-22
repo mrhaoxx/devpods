@@ -422,6 +422,10 @@ func (s *Server) handleListReservations(w http.ResponseWriter, r *http.Request) 
 	// limit=N: a page of them, the latest start first, `next` naming the
 	// page after (cursor=)
 	mine := q.Get("mine") == "1" || q.Get("mine") == "true"
+	if mine && q.Get("mode") == "credit" {
+		s.creditHistoryPage(w, r, sess.User, modes)
+		return
+	}
 	if mine {
 		from, to = time.Time{}, time.Date(9999, 1, 1, 0, 0, 0, 0, time.UTC)
 	}

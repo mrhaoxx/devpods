@@ -182,6 +182,34 @@ describe("shared reservation credit", () => {
     expect(screen.queryByRole("region", { name: "额度明细" })).toBeNull();
   });
 
+  it("paginates personal Credit reservations ten at a time without stacking rows or selections", async () => {
+    const items = Array.from({ length: 11 }, (_, i) => ({ ...r, id: `id-${i}`, node: `n${i + 1}` }));
+    const calls = stubFetch({
+      ...stubs,
+      "/api/reservations": (url: URL) => {
+        if (!url.searchParams.has("mine")) return { items: [], credit };
+        return url.searchParams.get("cursor") === "page/2" ? { items: items.slice(10) } : { items: items.slice(0, 10), next: "page/2" };
+      },
+    });
+    renderMine();
+    const history = within(await screen.findByRole("region", { name: "我的预约" }));
+    const next = await history.findByRole("button", { name: "下一页" });
+    expect(history.getAllByRole("checkbox")).toHaveLength(10);
+    fireEvent.click(history.getAllByRole("checkbox")[0]);
+    expect(history.getByRole("button", { name: "取消所选（1）" })).toBeTruthy();
+    fireEvent.click(next);
+    expect(await history.findByText("alpha/n11")).toBeTruthy();
+    expect(history.getAllByRole("checkbox")).toHaveLength(1);
+    expect((history.getByRole("button", { name: "下一页" }) as HTMLButtonElement).disabled).toBe(true);
+    fireEvent.click(history.getByRole("button", { name: "上一页" }));
+    expect(await history.findByText("alpha/n1")).toBeTruthy();
+    expect(history.getAllByRole("checkbox")).toHaveLength(10);
+    expect(history.queryByRole("button", { name: /取消所选/ })).toBeNull();
+    const pages = calls.filter((c) => c.url.searchParams.has("mine"));
+    expect(pages.length).toBeGreaterThanOrEqual(2);
+    expect(pages.every((c) => c.url.searchParams.get("limit") === "10")).toBe(true);
+  });
+
   it.each([
     { totalUsedUnits: undefined, display: "—" },
     { totalUsedUnits: 0, display: "0" },

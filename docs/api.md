@@ -245,10 +245,14 @@ and `purpose` for visible Credit reservations. Only the holder receives
 
 Enable reservations with `reservation.enabled: true` in the console chart.
 The default for `reservation.credit.defaultEnabled` is `false`. To upgrade
-an existing console, apply the updated CRDs before upgrading the release.
+an existing Credit console, stop all old WebUI writers first. Older binaries
+can drop fields they do not understand, including the history pointer. Back up
+the hub data and apply the CRDs before starting the new release. Helm does
+not upgrade an installed CRD on its own.
 
 ```sh
 kubectl apply -f deploy/chart/crds/devpod.io_clusters.yaml
+kubectl apply -f deploy/chart/crds/devpod.io_usercredithistories.yaml
 kubectl apply -f deploy/chart/crds/devpod.io_usercredits.yaml
 ```
 
@@ -271,11 +275,57 @@ without transferring or refunding them. Inactive orders are excluded from
 the calendar, edits, conflict checks, permits, queue and end-of-booking
 actions. Switching back restores visibility and any still-valid reservations.
 
-Each WebUI replica indexes Credit bookings from its Kubernetes informer.
+Each WebUI replica indexes live Credit bookings from its Kubernetes informer.
 Calendars and quote availability can briefly lag other users' writes.
-Personal history, balances and quote amounts read the relevant account
-directly. The server rechecks availability under the writer lease before
-committing a booking.
+Balances and quote amounts read the relevant account directly. The server
+rechecks availability against the live accounts under the writer lease.
+A new order never scans historical shards. A retry of an archived order
+can read its original rows until the original end time.
+
+#### Credit history and audit
+
+`GET /api/reservations?mine=1&mode=credit` returns the holder's current
+bookings and pending records first, then committed history in reverse
+archive order. Add `active=1` to read only upcoming and in-progress bookings.
+The calendar and the legacy reservation API do not read the archive.
+
+`GET /api/admin/users/{name}/credit-history` requires an administrator
+and the `admin:read` scope for tokens. It returns records for one username,
+including orders from clusters that have switched to legacy mode. Each
+record contains a per-node `booking` with its ordered events and the
+associated debit and refund `entries`. Events snapshot the reservation,
+actor, time, allocated payments, charges and refunds. The holder UID and
+display name are captured at creation when a User exists. A multi-node
+order shares a bookingId. A surviving transaction from a previously pruned
+booking can appear in a record with only entries.
+
+Both history views support `node`, `cluster`, `from`, `to`, `limit` and an opaque
+`cursor`. Personal history defaults to 10 records per page and caps requests
+at 10. Admin history defaults to 50 and allows up to 200. Pass `next` unchanged as the
+next cursor with the same filters until it is absent. A filtered page
+can be empty. Restart paging on a 409 if the live account changed.
+The balance endpoint keeps a recent view of up to 50 archived transactions
+plus unarchived ones within 90 days. The audit endpoint has no time cutoff.
+
+The leader checks for settled bookings every 15 seconds. Each
+`UserCreditHistory` shard belongs to one UserCredit UID and archive month
+(Shanghai time). A new shard starts at 512 KiB of serialized spec or when
+the month changes. An indivisible record larger than this target gets its
+own shard. The WebUI appends with a resourceVersion check. The account
+stores the planned IDs, target offset and checksum before the append.
+After read-back verification, one account update advances the published
+record count and removes the corresponding source rows. Failures leave
+the source available for retry, including across restarts. A mismatching
+suffix blocks publication and logs a warning. Never remove an account,
+a pending plan or a shard to resolve an archive failure.
+
+The archive has no expiry, automatic deletion or owner reference. Retain
+and back up both CRDs and their objects together. Avoid mixed-version
+writers and rolling back to a binary that predates this format. Existing
+settled rows migrate automatically when Credit is enabled. Data already
+pruned by earlier versions and pre-upgrade edits cannot be recovered.
+
+#### Credit policy and booking
 
 `GET /api/reservations/rules` includes the server time and `creditHours`.
 The `creditPolicy` object reports the deployed `weeklyUnits`, `validityDays`,
@@ -291,8 +341,8 @@ recent transactions. `totalUsedUnits` is the user's cumulative booking
 charges across all credit clusters minus actual refunds. It includes
 upcoming bookings already paid for and excludes unused credits that expired.
 The API reads the counter directly from `UserCredit.spec.totalUsedUnits`.
-Charges and refunds update it in the same write as the booking. Trimming
-the history leaves it unchanged. Existing accounts start at zero without
+Charges and refunds update it in the same write as the booking. Archiving
+leaves it unchanged. Existing accounts start at zero without
 a historical backfill. Update the UserCredit CRD before deploying this version.
 One Credit equals 512 units. The default grant is 25 Credits
 every Monday at 00:00 in Asia/Shanghai. Each grant expires after 28 days.

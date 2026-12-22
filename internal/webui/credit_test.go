@@ -114,15 +114,8 @@ func TestCreditHistoryProtectsActiveOrders(t *testing.T) {
 	for i := 0; i < 5000; i++ {
 		a.Spec.Bookings = append(a.Spec.Bookings, api.CreditBooking{ID: "settled", PaidUnits: 1, Reservation: api.NodeReservationSpec{End: metav1.NewTime(now.Add(-time.Hour))}, Status: api.NodeReservationStatus{Ended: true}})
 	}
-	if !trimCreditHistory(a, now) || a.Spec.Bookings[0].ID != "active" || a.Spec.Bookings[1].ID != "cancelled" || len(a.Spec.Bookings) >= 5002 {
-		t.Fatalf("retained %d rows", len(a.Spec.Bookings))
-	}
-	if a.Spec.TotalUsedUnits != 5000 {
-		t.Fatalf("usage after size-based trim: %d", a.Spec.TotalUsedUnits)
-	}
-	trimCreditHistory(a, now.Add(keptFor+24*time.Hour))
-	if a.Spec.TotalUsedUnits != 5000 {
-		t.Fatalf("usage after time-based trim: %d", a.Spec.TotalUsedUnits)
+	if creditFits(a) || len(a.Spec.Bookings) != 5002 || a.Spec.TotalUsedUnits != 5000 {
+		t.Fatal("size check discarded records")
 	}
 }
 

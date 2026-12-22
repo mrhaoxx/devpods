@@ -123,7 +123,7 @@ func (s *Server) displayReservations(ctx context.Context, modes map[string]bool,
 			if err := s.Reader.Get(ctx, types.NamespacedName{Name: viewer}, &a); err != nil {
 				return nil, client.IgnoreNotFound(err)
 			}
-			return accountReservations(nil, &a, now), nil
+			return accountReservations(nil, &a), nil
 		}
 		idx, err := s.bookingIndexForRead(ctx)
 		if err != nil {

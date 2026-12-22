@@ -293,12 +293,11 @@ func TestCreditTotalUsageAcrossWeeks(t *testing.T) {
 	now = now.AddDate(0, 0, 7)
 	check(0, 384)
 	storedCreditUsage(t, s, user, 384)
-	// A write after the retention period removes the first booking and
-	// its transactions. Read back from the API server to check persistence.
+	// Neither time nor a subsequent write may erase unarchived records.
 	now = now.AddDate(0, 0, 91)
 	book("second")
 	account := storedCreditUsage(t, s, user, 768)
-	if len(account.Bookings) != 1 || len(account.Entries) != 1 || account.Bookings[0].PaidUnits != 384 {
+	if len(account.Bookings) != 2 || len(account.Entries) != 2 || account.Bookings[0].PaidUnits != 384 {
 		t.Fatalf("unexpected account after cleanup %+v", account)
 	}
 	check(384, 768)

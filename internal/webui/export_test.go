@@ -347,3 +347,7 @@ func SetSlowRequestForTest(d time.Duration) func() {
 
 // IssuerForTest: the issuer a binding to this provider names.
 func (o *OIDC) IssuerForTest() string { return o.issuer }
+
+func (s *Server) ArchiveAccountForTest(ctx context.Context, user string) error {
+	return s.archiveAccount(ctx, user)
+}

@@ -22,12 +22,16 @@ import (
 // permission check nested inside a quote must not fetch all accounts.
 type creditReadProbe struct {
 	client.Reader
-	gets   []string
-	lists  int
-	legacy int
+	gets    []string
+	lists   int
+	legacy  int
+	history int
 }
 
 func (p *creditReadProbe) Get(ctx context.Context, k client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
+	if _, ok := obj.(*api.UserCreditHistory); ok {
+		p.history++
+	}
 	if _, ok := obj.(*api.UserCredit); ok {
 		p.gets = append(p.gets, k.Name)
 	}
@@ -36,6 +40,8 @@ func (p *creditReadProbe) Get(ctx context.Context, k client.ObjectKey, obj clien
 
 func (p *creditReadProbe) List(ctx context.Context, list client.ObjectList, opts ...client.ListOption) error {
 	switch list.(type) {
+	case *api.UserCreditHistoryList:
+		p.history++
 	case *api.UserCreditList:
 		p.lists++
 	case *api.NodeReservationList:
@@ -106,7 +112,7 @@ func TestCreditIndexedReads(t *testing.T) {
 	check("alice", "POST", base+"/quote", order, 200, "alice")
 	waitFor(t, func() bool {
 		rows := calendar()
-		return len(rows) == 1 && rows[0].(map[string]any)["phase"] == "Cancelled"
+		return len(rows) == 0
 	})
 	check("bob", "POST", base+"/quote", order, 200, "bob")
 	if err := k8sClient.Delete(context.Background(), &api.UserCredit{ObjectMeta: metav1.ObjectMeta{Name: "alice"}}); err != nil {

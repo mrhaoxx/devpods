@@ -1,0 +1,216 @@
+// Copyright 2026 The DevPod Authors.
+//
+// SPDX-License-Identifier: Apache-2.0
+
+package webui
+
+import (
+	"crypto/hmac"
+	"encoding/base64"
+	"encoding/json"
+	"net/http"
+	"sort"
+	"strconv"
+	"strings"
+	"time"
+
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/apimachinery/pkg/util/validation"
+
+	api "github.com/mrhaoxx/devpod/api/v1alpha1"
+)
+
+// A signed cursor cannot point past the committed prefix or into another
+// account. Once paging archives it is independent of subsequent appends.
+type creditPage struct {
+	LiveVersion string
+	Offset      int
+	History     *api.CreditHistoryRef
+}
+
+func (s *Server) handleCreditAudit(w http.ResponseWriter, r *http.Request) {
+	if _, ok := s.requireAdmin(w, r); !ok {
+		return
+	}
+	user := r.PathValue("name")
+	if len(validation.IsDNS1123Subdomain(user)) != 0 {
+		s.writeServerErr(w, badRequest("用户名无效"))
+		return
+	}
+	s.creditHistoryPage(w, r, user, nil)
+}
+
+// nil modes is the admin audit view, including inactive and removed
+// clusters. Personal history returns only the ordinary reservation view.
+func (s *Server) creditHistoryPage(w http.ResponseWriter, r *http.Request, user string, modes map[string]bool) {
+	q := r.URL.Query()
+	limit, maxLimit := 10, 10
+	if modes == nil {
+		limit, maxLimit = 50, 200 // Admin audit exports.
+	}
+	if v := q.Get("limit"); v != "" {
+		n, err := strconv.Atoi(v)
+		if err != nil || n < 1 {
+			s.writeServerErr(w, badRequest("invalid limit"))
+			return
+		}
+		limit = min(n, maxLimit)
+	}
+	var from, to time.Time
+	for name, dst := range map[string]*time.Time{"from": &from, "to": &to} {
+		if v := q.Get(name); v != "" {
+			t, err := time.Parse(time.RFC3339, v)
+			if err != nil {
+				s.writeServerErr(w, badRequest("invalid %s", name))
+				return
+			}
+			*dst = t
+		}
+	}
+	ctx := r.Context()
+	var a api.UserCredit
+	if err := s.Reader.Get(ctx, types.NamespacedName{Name: user}, &a); err != nil {
+		if apierrors.IsNotFound(err) {
+			s.writeJSON(w, 200, map[string]any{"items": []any{}})
+			return
+		}
+		s.writeServerErr(w, creditUnavailable(err))
+		return
+	}
+	page := creditPage{LiveVersion: a.ResourceVersion, History: a.Spec.History}
+	sign := func(payload string) string { return s.Sessions.sign("credit-page:" + string(a.UID) + ":" + payload) }
+	if v := q.Get("cursor"); v != "" {
+		data, mac, ok := strings.Cut(v, ".")
+		raw, err := base64.RawURLEncoding.DecodeString(data)
+		if !ok || err != nil || !hmac.Equal([]byte(mac), []byte(sign(data))) || json.Unmarshal(raw, &page) != nil {
+			s.writeServerErr(w, badRequest("invalid credit history cursor"))
+			return
+		}
+		if page.LiveVersion != "" && page.LiveVersion != a.ResourceVersion {
+			s.writeServerErr(w, bookingConflict("预约已更新，请刷新后重试"))
+			return
+		}
+	}
+	now := time.Now()
+	if s.Reservations != nil {
+		now = s.Reservations.now()
+	}
+	var uid string
+	if modes != nil {
+		holder, err := s.creditIdentity(ctx, user)
+		if err != nil {
+			s.writeServerErr(w, creditUnavailable(err))
+			return
+		}
+		uid = string(holder.UID)
+	}
+	items := []any{}
+	activeOnly := modes != nil && q.Get("active") == "1"
+	if activeOnly {
+		page.History = nil
+	}
+	only := q.Get("cluster")
+	if sc, _ := ctx.Value(scopeKey{}).(*reqScope); sc != nil && sc.cc != nil && !sc.implied {
+		only = sc.cc.Name
+	}
+
+	accept := func(cluster, node string) bool {
+		return s.reaches(ctx, cluster) && (modes == nil || modes[cluster]) && (q.Get("node") == "" || q.Get("node") == node) && (only == "" || only == cluster)
+	}
+	view := func(row api.CreditHistoryRecord) any {
+		b := row.Booking
+		if b == nil {
+			if modes != nil {
+				return nil
+			}
+			filtered := api.CreditHistoryRecord{}
+			for _, e := range row.Entries {
+				if accept(e.Cluster, e.Node) && !e.At.Time.Before(from) && (to.IsZero() || e.At.Time.Before(to)) {
+					filtered.Entries = append(filtered.Entries, e)
+				}
+			}
+			if len(filtered.Entries) > 0 {
+				return filtered
+			}
+			return nil
+		}
+		if b.Reservation.User != user || !accept(b.Reservation.Cluster, b.Reservation.Node) {
+			return nil
+		}
+		nr := creditReservation(b)
+		v := viewOfReservation(&nr, user, now)
+		if !from.Before(v.End) || !to.IsZero() && !v.Start.Before(to) {
+			return nil
+		}
+		if modes == nil {
+			return row
+		}
+		if (b.UserUID != "" && b.UserUID != uid) || (activeOnly && (b.Status.Ended || !now.Before(overAt(&nr)))) {
+			return nil
+		}
+		v.Cluster = b.Reservation.Cluster
+		v.DisplayName = b.DisplayName
+		return v
+	}
+	if page.LiveVersion != "" {
+		live := make([]api.CreditHistoryRecord, 0, len(a.Spec.Bookings))
+		for i := range a.Spec.Bookings {
+			b := &a.Spec.Bookings[i]
+			live = append(live, api.CreditHistoryRecord{Booking: b})
+		}
+		sort.SliceStable(live, func(i, j int) bool {
+			x, y := live[i].Booking, live[j].Booking
+			return x.Reservation.Start.After(y.Reservation.Start.Time)
+		})
+		if modes == nil {
+			byKey := entriesByBooking(&a)
+			for i := range live {
+				live[i].Entries = byKey[bookingKey(live[i].Booking)]
+			}
+			if entries := orphanEntries(&a); len(entries) > 0 {
+				live = append(live, api.CreditHistoryRecord{Entries: entries})
+			}
+		}
+		for page.Offset < len(live) {
+			if v := view(live[page.Offset]); v != nil {
+				if len(items) == limit {
+					break
+				}
+				items = append(items, v)
+			}
+			page.Offset++
+		}
+		if page.Offset >= len(live) {
+			page.LiveVersion = ""
+			page.Offset = 0
+		}
+	}
+	// Bound work even if a filter excludes an entire shard.
+	for reads := 0; reads < 4 && page.History != nil && len(items) < limit; reads++ {
+		h, err := s.historyShard(ctx, &a, *page.History)
+		if err != nil {
+			s.writeServerErr(w, creditUnavailable(err))
+			return
+		}
+		for page.History.Count > 0 {
+			if v := view(h.Spec.Records[page.History.Count-1]); v != nil {
+				if len(items) == limit {
+					break
+				}
+				items = append(items, v)
+			}
+			page.History.Count--
+		}
+		if page.History.Count == 0 {
+			page.History = h.Spec.Previous
+		}
+	}
+	out := map[string]any{"items": items}
+	if page.LiveVersion != "" || page.History != nil {
+		raw, _ := json.Marshal(page)
+		data := base64.RawURLEncoding.EncodeToString(raw)
+		out["next"] = data + "." + sign(data)
+	}
+	s.writeJSON(w, 200, out)
+}

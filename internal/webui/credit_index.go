@@ -107,6 +107,9 @@ func (idx *creditIndex) replace(old, cur *api.UserCredit) {
 	}
 	if cur != nil {
 		for i := range cur.Spec.Bookings {
+			if cur.Spec.Bookings[i].Status.Ended || cur.Spec.Bookings[i].Reservation.Cancelled != nil {
+				continue
+			}
 			nr := creditReservation(&cur.Spec.Bookings[i])
 			key := creditTarget{nr.Spec.Cluster, nr.Spec.Node}
 			if idx.byNode[key] == nil {
@@ -140,7 +143,7 @@ func (idx *creditIndex) calendar(modes map[string]bool, now, from, to time.Time,
 			if nr.Spec.User != viewer && (!from.Before(nr.Spec.End.Time) || (!to.IsZero() && !nr.Spec.Start.Time.Before(to))) {
 				continue
 			}
-			if now.Sub(overAt(nr)) <= keptFor {
+			if now.Before(overAt(nr)) {
 				rows = append(rows, *nr)
 			}
 		}
@@ -165,7 +168,7 @@ func (idx *creditIndex) conflicts(req creditOrder, account *api.UserCredit) []ap
 	// Read our own writes immediately, even on a different replica.
 	for i := range account.Spec.Bookings {
 		b := &account.Spec.Bookings[i]
-		if b.Reservation.Start.Time.Before(req.End) && req.Start.Before(b.Reservation.End.Time) {
+		if !b.Status.Ended && b.Reservation.Cancelled == nil && b.Reservation.Start.Time.Before(req.End) && req.Start.Before(b.Reservation.End.Time) {
 			rows = append(rows, creditReservation(b))
 		}
 	}

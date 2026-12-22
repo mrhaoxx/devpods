@@ -12,6 +12,7 @@ import (
 	"log/slog"
 	"net/http"
 	"slices"
+	"sort"
 	"strings"
 	"time"
 
@@ -62,6 +63,14 @@ func (s *Server) handleCredits(w http.ResponseWriter, r *http.Request) {
 	entries := []api.CreditEntry{}
 	var used int64
 	week := monday(now)
+	if a.Spec.ArchivedWeek == week.Unix() {
+		used = a.Spec.ArchivedUsage
+	}
+	for _, e := range a.Spec.Recent {
+		if s.reaches(r.Context(), e.Cluster) && now.Sub(e.At.Time) <= keptFor {
+			entries = append(entries, e)
+		}
+	}
 	for _, e := range a.Spec.Entries {
 		if !e.At.Time.Before(week) {
 			used -= e.DeltaUnits
@@ -70,6 +79,7 @@ func (s *Server) handleCredits(w http.ResponseWriter, r *http.Request) {
 			entries = append(entries, e)
 		}
 	}
+	sort.SliceStable(entries, func(i, j int) bool { return entries[i].At.Time.Before(entries[j].At.Time) })
 	slices.Reverse(entries)
 	s.writeJSON(w, http.StatusOK, map[string]any{
 		"grants":            a.Spec.Grants,
@@ -253,21 +263,18 @@ func (s *Server) processCredit(w http.ResponseWriter, r *http.Request, sess Sess
 	raw, _ := json.Marshal(normalized)
 	hash := fmt.Sprintf("%x", sha256.Sum256(raw))
 	if !quote && old == nil {
-		var existing []api.CreditBooking
-		for _, b := range a.Spec.Bookings {
-			if b.BookingID == bookingID {
-				if b.RequestHash != hash {
-					s.writeServerErr(w, bookingConflict("请求编号已用于其他预约"))
-					return
-				}
-				existing = append(existing, b)
-			}
+		existing, retryErr := s.replayCredit(ctx, a, req, bookingID, hash)
+		if retryErr != nil {
+			s.writeServerErr(w, retryErr)
+			return
 		}
 		if len(existing) > 0 {
 			s.writeBookings(w, existing, sess, now, single, false)
 			return
 		}
 	}
+	// Request keys expire, but archived order IDs must stay unique.
+	bookingID += "-" + randSuffix(16)
 	var all []api.NodeReservation
 	if quote {
 		all = idx.conflicts(req, a)
@@ -283,8 +290,13 @@ func (s *Server) processCredit(w http.ResponseWriter, r *http.Request, sess Sess
 		s.writeServerErr(w, err)
 		return
 	}
-	noteChanged := old != nil && req.Purpose != nil && *req.Purpose != old.Spec.Purpose && *req.Purpose != ""
-	if (q.CostUnits > 0 || noteChanged) && !trimCreditHistory(a, now) {
+	if !quote {
+		if err := s.recordCreditChanges(ctx, a, result, sess.User, old != nil, q.RefundUnits, now); err != nil {
+			s.writeServerErr(w, creditUnavailable(err))
+			return
+		}
+	}
+	if !creditFits(a) {
 		s.writeServerErr(w, bookingConflict("当前预约记录过多，请在部分预约结束后重新提交"))
 		return
 	}
@@ -305,7 +317,7 @@ func (s *Server) processCredit(w http.ResponseWriter, r *http.Request, sess Sess
 		s.writeErr(w, 409, "QUOTE_CHANGED", "余额或预约已变化，请重新确认", nil)
 		return
 	}
-	if e := s.saveCredit(ctx, a, now); e != nil {
+	if e := s.saveCredit(ctx, a); e != nil {
 		s.writeServerErr(w, creditUnavailable(e))
 		return
 	}
@@ -440,6 +452,7 @@ func (s *Server) priceBooking(a *api.UserCredit, req creditOrder, caps []amount,
 				return nil, q, bookingConflict("预约已变化，请刷新")
 			}
 			b = &spec.Bookings[first]
+			snapshotLegacy(b, now)
 			snapshot := *b
 			old = &snapshot
 			q.Channel = b.Channel
@@ -505,4 +518,60 @@ func (s *Server) priceBooking(a *api.UserCredit, req creditOrder, caps []amount,
 		}
 	}
 	return slices.Clone(spec.Bookings[first : first+len(req.Targets)]), q, nil
+}
+
+// replayCredit only consults history for a known retry. A partially released
+// multi-node order can have rows in both stores. Preserve the request order.
+func (s *Server) replayCredit(ctx context.Context, a *api.UserCredit, req creditOrder, key, hash string) ([]api.CreditBooking, *serverErr) {
+	matches := func(id string) bool { return id == key || strings.HasPrefix(id, key+"-") }
+	byTarget := map[creditTarget]api.CreditBooking{}
+	add := func(b *api.CreditBooking) *serverErr {
+		if b == nil || !matches(b.BookingID) || b.RequestHash != hash {
+			return bookingConflict("请求编号已用于其他预约")
+		}
+		byTarget[creditTarget{b.Reservation.Cluster, b.Reservation.Node}] = *b
+		return nil
+	}
+	for i := range a.Spec.Bookings {
+		b := &a.Spec.Bookings[i]
+		if matches(b.BookingID) {
+			if err := add(b); err != nil {
+				return nil, err
+			}
+		}
+	}
+	shards := map[string]*api.UserCreditHistory{}
+	for _, retry := range a.Spec.Replays {
+		if !matches(retry.BookingID) {
+			continue
+		}
+		ref := retry.Location
+		h := shards[ref.Name]
+		if h == nil {
+			var err error
+			h, err = s.historyShard(ctx, a, ref)
+			if err != nil {
+				return nil, creditUnavailable(err)
+			}
+			shards[ref.Name] = h
+		}
+		if ref.Count < 1 || int(ref.Count) > len(h.Spec.Records) {
+			return nil, creditUnavailable(fmt.Errorf("invalid replay location %s", ref.Name))
+		}
+		if err := add(h.Spec.Records[ref.Count-1].Booking); err != nil {
+			return nil, err
+		}
+	}
+	if len(byTarget) == 0 {
+		return nil, nil
+	}
+	rows := make([]api.CreditBooking, 0, len(req.Targets))
+	for _, target := range req.Targets {
+		b, ok := byTarget[target]
+		if !ok {
+			return nil, bookingConflict("原预约记录不完整，请检查已有订单")
+		}
+		rows = append(rows, b)
+	}
+	return rows, nil
 }

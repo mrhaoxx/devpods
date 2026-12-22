@@ -403,6 +403,9 @@ docHas reservation Deployment devpod-webui "- --reservation-granularity=10m"
 docHas reservation Deployment devpod-webui "- --reservation-max-duration=0"
 docHas reservation Deployment devpod-webui "- --reservation-max-advance=336h"
 docHas reservation ClusterRole devpod-webui 'resources: ["reservations"]'
+docHas reservation ClusterRole devpod-webui 'resources: ["usercredithistories"]'
+docHas reservation ClusterRole devpod-webui 'verbs: ["get", "create", "patch"]'
+lacks defaults '"usercredithistories"'
 docHas reservation ClusterRole devpod-webui 'verbs: ["patch"]'
 lacks defaults "--reservation"
 

@@ -61,6 +61,7 @@ func (s *Server) creditAccount(ctx context.Context, user string, now time.Time) 
 		return nil, err
 	}
 	a.Name = user
+	a.Spec.Replays = slices.DeleteFunc(a.Spec.Replays, func(r api.CreditReplay) bool { return r.Until <= now.Unix() })
 	since := now
 	if len(a.Spec.Grants) == 0 {
 		var lease coordination.Lease
@@ -84,55 +85,24 @@ func (s *Server) creditAccount(ctx context.Context, user string, now time.Time) 
 	return &a, nil
 }
 
-// Keep headroom for releases and status updates below Kubernetes' object
-// size limit. Under pressure discard only settled history, oldest first.
-// Keep current-week entries for older clients of the credits API.
+// Reserve space for cancellation, enforcement and the durable archive plan.
+// Under pressure reject new work rather than evicting unarchived records.
 const bookingBudget = 896 << 10
 
-func trimCreditHistory(a *api.UserCredit, now time.Time) bool {
-	a.Spec.Bookings = slices.DeleteFunc(a.Spec.Bookings, func(b api.CreditBooking) bool {
-		return now.Unix() >= b.RequestUntil && now.Sub(overAt(&api.NodeReservation{Spec: b.Reservation})) > keptFor
-	})
-	a.Spec.Entries = slices.DeleteFunc(a.Spec.Entries, func(e api.CreditEntry) bool { return now.Sub(e.At.Time) > keptFor })
-	data, err := json.Marshal(&a.Spec)
-	if err != nil {
-		return false
-	}
-	size := len(data)
-	if size <= bookingBudget {
-		return true
-	}
-	week := monday(now)
-	a.Spec.Bookings = slices.DeleteFunc(a.Spec.Bookings, func(b api.CreditBooking) bool {
-		if size <= bookingBudget || !b.Status.Ended || now.Unix() < b.RequestUntil || now.Before(b.Reservation.End.Time) {
-			return false
-		}
-		raw, _ := json.Marshal(b)
-		size -= len(raw)
-		return true
-	})
-	a.Spec.Entries = slices.DeleteFunc(a.Spec.Entries, func(e api.CreditEntry) bool {
-		if size <= bookingBudget || !e.At.Time.Before(week) {
-			return false
-		}
-		raw, _ := json.Marshal(e)
-		size -= len(raw)
-		return true
-	})
-	return size <= bookingBudget
+func creditFits(a *api.UserCredit) bool {
+	raw, err := json.Marshal(a.Spec)
+	return err == nil && len(raw) <= bookingBudget
 }
 
-func (s *Server) saveCredit(ctx context.Context, a *api.UserCredit, now time.Time) error {
-	// Cancellations and enforcement may consume the reserved headroom.
-	trimCreditHistory(a, now)
+func (s *Server) saveCredit(ctx context.Context, a *api.UserCredit) error {
 	if a.ResourceVersion == "" {
 		return s.Client.Create(ctx, a)
 	}
 	return s.Client.Update(ctx, a)
 }
 
-// Project ledger rows into the existing reservation read model. There is
-// no second copy that could be observed half-written or need rollback.
+// Project ledger rows into the reservation read model without creating
+// separate NodeReservation objects.
 func creditReservation(b *api.CreditBooking) api.NodeReservation {
 	return api.NodeReservation{ObjectMeta: metav1.ObjectMeta{Name: b.ID, Annotations: map[string]string{
 		creditResourceKey: b.ResourceType, creditIDKey: b.BookingID, creditPaidKey: strconv.FormatInt(b.PaidUnits, 10), creditChannelKey: b.Channel, api.ClearsAnnotation: "true",
@@ -145,17 +115,16 @@ func (s *Server) liveCredits(ctx context.Context) ([]api.NodeReservation, error)
 		return nil, err
 	}
 	var out []api.NodeReservation
-	now := s.Reservations.now()
 	for i := range list.Items {
-		out = accountReservations(out, &list.Items[i], now)
+		out = accountReservations(out, &list.Items[i])
 	}
 	return out, nil
 }
 
-func accountReservations(out []api.NodeReservation, a *api.UserCredit, now time.Time) []api.NodeReservation {
+func accountReservations(out []api.NodeReservation, a *api.UserCredit) []api.NodeReservation {
 	for i := range a.Spec.Bookings {
 		nr := creditReservation(&a.Spec.Bookings[i])
-		if now.Sub(overAt(&nr)) <= keptFor {
+		if !nr.Status.Ended {
 			out = append(out, nr)
 		}
 	}
@@ -198,10 +167,10 @@ func (s *Server) setCreditStatus(ctx context.Context, nr *api.NodeReservation, n
 	}
 	fn(&b.Status)
 	if b.Status.Ended {
-		b.Payments = nil
+		creditEvent(b, now, "ended", "system", "", 0, 0)
 	}
 	ended := b.Status.Ended
-	if err := s.saveCredit(ctx, a, now); err != nil {
+	if err := s.saveCredit(ctx, a); err != nil {
 		slog.Warn("credit status", "reservation", nr.Name, "err", err)
 		return
 	}
@@ -233,11 +202,21 @@ func (s *Server) releaseCreditLocked(ctx context.Context, nr *api.NodeReservatio
 	if b.Reservation.Cancelled != nil || !now.Before(b.Reservation.End.Time) {
 		return nil
 	}
+	actor, err := s.creditIdentity(ctx, by)
+	if err != nil {
+		return err
+	}
+	snapshotLegacy(b, now)
 	refund := s.Reservations.creditRules().refund(&a.Spec, b, nil, now)
 	b.Reservation.Cancelled = &api.ReservationCancel{By: by, At: metav1.NewTime(now.UTC().Truncate(time.Second))}
+	action := "cancelled"
+	if !now.Before(b.Reservation.Start.Time) {
+		action = "released"
+	}
+	creditEvent(b, now, action, by, string(actor.UID), 0, refund)
 	entry(a, b, now, refund, "refund")
 	updated := creditReservation(b)
-	if err := s.saveCredit(ctx, a, now); err != nil {
+	if err := s.saveCredit(ctx, a); err != nil {
 		return err
 	}
 	s.reservationHistory(ctx, &updated, "changed")

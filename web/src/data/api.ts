@@ -764,9 +764,9 @@ export const bookReservation = (p: CreditOrder & { purpose: string; requestId: s
 export type NextReservation = Reservation & { atEnd?: string[]; clears?: { devpod: string; owner: string; at: string }[] };
 export const reservationsNext = (mode?: ReservationMode) =>
   req<{ current?: NextReservation; next?: NextReservation }>("GET", `/api/reservations/next${mode ? `?mode=${mode}` : ""}`);
-/** listMyReservations: a page of mine, of any time, the latest start first; `next` asks for the page after. */
-export const listMyReservations = (cursor?: string, limit = 50, mode?: ReservationMode) =>
-  req<{ items: Reservation[]; next?: string }>("GET", `/api/reservations?mine=1&limit=${limit}${cursor ? `&cursor=${encodeURIComponent(cursor)}` : ""}${mode ? `&mode=${mode}` : ""}`);
+/** listMyReservations: pass the returned next cursor to request another page. */
+export const listMyReservations = (cursor?: string, limit = 50, mode?: ReservationMode, cluster?: string) =>
+  req<{ items: Reservation[]; next?: string }>("GET", `/api/reservations?${qs({ mine: "1", limit: String(limit), cursor, mode, cluster })}`);
 type Period = {
   node: string;
   start: string;
