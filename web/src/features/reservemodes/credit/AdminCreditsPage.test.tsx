@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { fireEvent, screen, waitFor, within } from "@testing-library/react";
-import { renderWithProviders, stubFetch, stubMe } from "../../test/render";
+import { renderWithProviders, stubFetch, stubMe } from "../../../test/render";
 import { AdminCreditsPage } from "./AdminCreditsPage";
 
 const account = {
@@ -8,14 +8,14 @@ const account = {
   grants: [{ issuedAt: "2026-11-08T16:00:00Z", expiresAt: "2026-12-06T16:00:00Z", remainingUnits: 12416 }],
 };
 const directory = { items: [account], total: 1, page: 1, pageSize: 10, weeklyUnits: 12800 };
-const audit = "/api/admin/users/bob/credit-history";
+const audit = "/api/admin/reservations/credit/users/bob/history";
 
 describe("Credit 管理", () => {
   afterEach(() => vi.unstubAllGlobals());
 
   it("pages and searches the user directory without loading order history", async () => {
     const calls = stubFetch({
-      "/api/admin/credits": (url: URL) => url.searchParams.get("page") === "2"
+      "/api/admin/reservations/credit/accounts": (url: URL) => url.searchParams.get("page") === "2"
         ? { ...directory, items: [{ ...account, user: "jim" }], total: 11, page: 2 }
         : { ...directory, total: 11 },
     });
@@ -29,12 +29,12 @@ describe("Credit 管理", () => {
     await screen.findByText("bob");
     expect(calls.at(-1)?.url.searchParams.get("q")).toBe("小王");
     expect(calls.at(-1)?.url.searchParams.get("page")).toBe("1");
-    expect(calls.every((c) => c.method === "GET" && c.url.pathname === "/api/admin/credits")).toBe(true);
+    expect(calls.every((c) => c.method === "GET" && c.url.pathname === "/api/admin/reservations/credit/accounts")).toBe(true);
   });
 
   it("shows grant batches, filters by Beijing dates and pages the selected user's records", async () => {
     const calls = stubFetch({
-      "/api/admin/credits": directory,
+      "/api/admin/reservations/credit/accounts": directory,
       [audit]: (url: URL) => {
         const q = url.searchParams;
         if (q.get("view") === "entries") return { items: [{ entries: [

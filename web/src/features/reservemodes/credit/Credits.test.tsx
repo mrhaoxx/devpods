@@ -1,11 +1,9 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { Route, Routes } from "react-router-dom";
-import { renderWithProviders, stubFetch, stubMe } from "../../test/render";
-import { ReservationsPage } from "./ReservationsPage";
+import { renderWithProviders, stubFetch, stubMe } from "../../../test/render";
 import { CreditReservationsPage } from "./CreditReservationsPage";
-import { AdminReservationsPage } from "./AdminReservationsPage";
-import { dayStart } from "../../lib/reservations";
+import { dayStart } from "./lib";
 import { HOUR } from "./creditSlots";
 
 const now = "2026-11-12T02:10:00Z";
@@ -23,7 +21,7 @@ const creditHours = Array.from({ length: 4 * 24 }, (_, i) => {
 });
 const rules = {
   granularitySeconds: 600, maxDurationSeconds: 0, maxAdvanceSeconds: 1209600,
-  clearNoticeSeconds: 1800, timezone: "Asia/Shanghai", now, creditGranularitySeconds: 3600,
+  clearNoticeSeconds: 1800, timezone: "Asia/Shanghai", now, creditGranularitySeconds: 3600, clusters: ["alpha", "beta"],
   creditHours, creditFullRefundSeconds: 7200, creditPartialRefundRatio: 0.75,
   creditPolicy: {
     weeklyUnits: 25 * 512, validityDays: 28, priorityAdvanceSeconds: 24 * 3600, openAdvanceSeconds: 2 * 3600,
@@ -43,21 +41,24 @@ const account = {
 const quote = { balanceUnits: 12800, channel: "priority", chargeUnits: 512, costUnits: 512, refundUnits: 0, quoteId: "q1" };
 const r = { cluster: "alpha", id: "r1", bookingId: "book-1", node: "n1", user: "alice", start: "2026-11-12T04:00:00Z", end: "2026-11-12T06:00:00Z", phase: "Upcoming", mine: true, canManage: true, resourceType: "gpu", channel: "priority", paidUnits: 768 };
 const stubs = {
-  "/api/reservations/rules": rules,
+  "/api/reservations/credit/rules": rules,
   "/api/nodes": nodes,
   "/api/reservations": { items: [], credit },
   "/api/reservations/next": {},
-  "/api/reservations/credits": account,
-  "POST /api/reservations/quote": quote,
-  "POST /api/reservations/book": { items: [r] },
+  "/api/reservations/credit/account": account,
+  "POST /api/reservations/credit/quote": quote,
+  "POST /api/reservations/credit/book": { items: [r] },
 };
-const renderMine = () => renderWithProviders(<CreditReservationsPage view="mine" />, { route: "/credit-reservations/mine" });
+// credit's history (GET /api/reservations/credit/history) answers as the
+// timeline did when PR #3 served it as ?mine=1&mode=credit
+const stubCredit = (routes: Record<string, unknown>) => stubFetch({ "/api/reservations/credit/history": routes["/api/reservations"], ...routes });
+const renderMine = () => renderWithProviders(<CreditReservationsPage view="mine" />, { route: "/reservations/credit/mine" });
 const selectNode = async (name: string) => fireEvent.click(await screen.findByRole("checkbox", { name }));
 const selectTime = (name: string) => screen.getByRole("combobox", { name }) as HTMLSelectElement;
 const orderDialog = () => within(screen.getByRole("dialog", { name: "确认预约订单" }));
 const confirmOrder = () => fireEvent.click(orderDialog().getByRole("button", { name: "确认提交" }));
-const ordered = (calls: ReturnType<typeof stubFetch>) => calls.filter((c) => c.url.pathname === "/api/reservations/book");
-const quoted = (calls: ReturnType<typeof stubFetch>) => JSON.parse(calls.filter((c) => c.url.pathname === "/api/reservations/quote").at(-1)!.body!);
+const ordered = (calls: ReturnType<typeof stubFetch>) => calls.filter((c) => c.url.pathname === "/api/reservations/credit/book");
+const quoted = (calls: ReturnType<typeof stubFetch>) => JSON.parse(calls.filter((c) => c.url.pathname === "/api/reservations/credit/quote").at(-1)!.body!);
 const fillPurpose = () => fireEvent.change(screen.getByLabelText("用途"), { target: { value: "跑基准" } });
 const input = (d: ReturnType<typeof within>, name: string) => d.getByLabelText(name) as HTMLInputElement | HTMLTextAreaElement;
 const slot = (cluster: string, hour: number, resource: "GPU" | "CPU" | "整机" = "GPU") =>
@@ -114,7 +115,7 @@ describe("shared reservation credit", () => {
       ...rules, creditPolicy, creditFullRefundSeconds: 4 * 3600, creditPartialRefundRatio: 0.625,
       creditHours: creditHours.map((h) => ({ ...h, gpuUnits: h.gpuUnits * 2, wholeUnits: h.cpuUnits + h.gpuUnits * 2 })),
     };
-    stubFetch({ ...stubs, "/api/reservations/rules": custom });
+    stubCredit({ ...stubs, "/api/reservations/credit/rules": custom });
     renderWithProviders(<CreditReservationsPage />);
     fireEvent.click(await screen.findByRole("button", { name: "预约指南" }));
     const guide = await screen.findByRole("dialog", { name: "预约指南" });
@@ -142,29 +143,30 @@ describe("shared reservation credit", () => {
   });
 
   it("navigates between booking and personal history and loads inline credit details only on the latter", async () => {
-    const calls = stubFetch({
+    const calls = stubCredit({
       ...stubs,
-      "/api/reservations": (url: URL) => url.searchParams.get("mine") === "1" ? { items: [r] } : { items: [], credit },
+      "/api/reservations": { items: [], credit },
+      "/api/reservations/credit/history": { items: [r] },
     });
     renderWithProviders(
       <Routes>
-        <Route path="/credit-reservations" element={<CreditReservationsPage />} />
-        <Route path="/credit-reservations/mine" element={<CreditReservationsPage view="mine" />} />
+        <Route path="/reservations/credit" element={<CreditReservationsPage />} />
+        <Route path="/reservations/credit/mine" element={<CreditReservationsPage view="mine" />} />
       </Routes>,
-      { route: "/credit-reservations" },
+      { route: "/reservations/credit" },
     );
     await screen.findByRole("form", { name: "本次预约" });
     const mine = await screen.findByRole("link", { name: "我的预约与额度" });
-    expect(mine.getAttribute("href")).toBe("/credit-reservations/mine");
+    expect(mine.getAttribute("href")).toBe("/reservations/credit/mine");
     expect(screen.queryByRole("region", { name: "我的预约" })).toBeNull();
     expect(screen.queryByRole("region", { name: "额度明细" })).toBeNull();
-    const historyCalls = () => calls.filter((c) => c.url.pathname === "/api/reservations" && c.url.searchParams.get("mine") === "1");
+    const historyCalls = () => calls.filter((c) => c.url.pathname === "/api/reservations/credit/history");
     expect(historyCalls()).toHaveLength(0);
     fireEvent.click(mine);
     await screen.findByRole("heading", { level: 1, name: "我的预约与额度" });
     const history = within(await screen.findByRole("region", { name: "我的预约" }));
     expect(await history.findByRole("button", { name: "修改" })).toBeTruthy();
-    expect(historyCalls()[0].url.searchParams.get("mode")).toBe("credit");
+    // (the history is credit's own route: no ?mode=)
     expect(screen.queryByRole("form", { name: "本次预约" })).toBeNull();
     expect(screen.queryByRole("region", { name: "选择预约节点" })).toBeNull();
     expect(screen.queryByRole("slider", { name: "浏览预约时段" })).toBeNull();
@@ -177,7 +179,7 @@ describe("shared reservation credit", () => {
     expect(details.getByText("-0.5 Credit")).toBeTruthy();
     expect(details.getByText("book-1")).toBeTruthy();
     const back = screen.getByRole("link", { name: "去预约" });
-    expect(back.getAttribute("href")).toBe("/credit-reservations");
+    expect(back.getAttribute("href")).toBe("/reservations/credit");
     fireEvent.click(back);
     expect(await screen.findByRole("form", { name: "本次预约" })).toBeTruthy();
     expect(screen.queryByRole("region", { name: "我的预约" })).toBeNull();
@@ -186,12 +188,11 @@ describe("shared reservation credit", () => {
 
   it("paginates personal Credit reservations ten at a time without stacking rows or selections", async () => {
     const items = Array.from({ length: 11 }, (_, i) => ({ ...r, id: `id-${i}`, node: `n${i + 1}` }));
-    const calls = stubFetch({
+    const calls = stubCredit({
       ...stubs,
-      "/api/reservations": (url: URL) => {
-        if (!url.searchParams.has("mine")) return { items: [], credit };
-        return url.searchParams.get("cursor") === "page/2" ? { items: items.slice(10) } : { items: items.slice(0, 10), next: "page/2" };
-      },
+      "/api/reservations": { items: [], credit },
+      "/api/reservations/credit/history": (url: URL) =>
+        url.searchParams.get("cursor") === "page/2" ? { items: items.slice(10) } : { items: items.slice(0, 10), next: "page/2" },
     });
     renderMine();
     const history = within(await screen.findByRole("region", { name: "我的预约" }));
@@ -207,7 +208,7 @@ describe("shared reservation credit", () => {
     expect(await history.findByText("alpha/n1")).toBeTruthy();
     expect(history.getAllByRole("checkbox")).toHaveLength(10);
     expect(history.queryByRole("button", { name: /取消所选/ })).toBeNull();
-    const pages = calls.filter((c) => c.url.searchParams.has("mine"));
+    const pages = calls.filter((c) => c.url.pathname === "/api/reservations/credit/history");
     expect(pages.length).toBeGreaterThanOrEqual(2);
     expect(pages.every((c) => c.url.searchParams.get("limit") === "10")).toBe(true);
   });
@@ -216,7 +217,7 @@ describe("shared reservation credit", () => {
     { totalUsedUnits: undefined, display: "—" },
     { totalUsedUnits: 0, display: "0" },
   ])("shows $display for cumulative usage of $totalUsedUnits without substituting weekly usage", async ({ totalUsedUnits, display }) => {
-    stubFetch({ ...stubs, "/api/reservations/credits": { ...account, totalUsedUnits } });
+    stubCredit({ ...stubs, "/api/reservations/credit/account": { ...account, totalUsedUnits } });
     renderWithProviders(<CreditReservationsPage />);
     const summary = within(await screen.findByRole("region", { name: "机时额度" }));
     expect(summary.getByText(display)).toBeTruthy();
@@ -225,9 +226,9 @@ describe("shared reservation credit", () => {
   });
 
   it("quotes and makes one multi-cluster order, even for identically named nodes", async () => {
-    const calls = stubFetch({
+    const calls = stubCredit({
       ...stubs,
-      "POST /api/reservations/quote": { ...quote, balanceUnits: 1, channel: "open", chargeUnits: 1, costUnits: 768 },
+      "POST /api/reservations/credit/quote": { ...quote, balanceUnits: 1, channel: "open", chargeUnits: 1, costUnits: 768 },
     });
     renderWithProviders(<CreditReservationsPage />);
     const schedule = within(await screen.findByRole("region", { name: "选择预约节点" }));
@@ -284,7 +285,7 @@ describe("shared reservation credit", () => {
     expect(calls.filter((c) => c.url.pathname.endsWith("/book") || (c.method === "POST" && c.url.pathname.endsWith("/reservations")))).toHaveLength(1);
     const reads = calls.filter((c) => c.method === "GET" && c.url.pathname === "/api/reservations");
     expect(reads.some((c) => c.url.searchParams.has("from"))).toBe(true);
-    expect(reads.some((c) => c.url.searchParams.has("mine"))).toBe(false);
+    expect(reads.some((c) => c.url.pathname === "/api/reservations/credit/history")).toBe(false);
     expect(reads.every((c) => c.url.searchParams.get("mode") === "credit")).toBe(true);
   });
 
@@ -386,7 +387,7 @@ describe("shared reservation credit", () => {
   });
 
   it("keeps CPU-only machines visible and submits a CPU order from two free CPU cells", async () => {
-    const calls = stubFetch({ ...stubs, "/api/reservations": { items: [], credit: { ...credit, delta: true } } });
+    const calls = stubCredit({ ...stubs, "/api/reservations": { items: [], credit: { ...credit, delta: true } }, "/api/reservations/credit/rules": { ...rules, clusters: ["alpha", "beta", "delta"] } });
     renderWithProviders(<CreditReservationsPage />);
     const cpuRow = within(await screen.findByRole("group", { name: "delta/n1 的预约" }));
     expect(screen.queryByLabelText("gamma/n1")).toBeNull();
@@ -415,7 +416,7 @@ describe("shared reservation credit", () => {
   });
 
   it.each(["GPU only", "整机"])("does not carry a CPU-only node into a %s order", async (choice) => {
-    const calls = stubFetch({ ...stubs, "/api/reservations": { items: [], credit: { ...credit, delta: true } } });
+    const calls = stubCredit({ ...stubs, "/api/reservations": { items: [], credit: { ...credit, delta: true } }, "/api/reservations/credit/rules": { ...rules, clusters: ["alpha", "beta", "delta"] } });
     renderWithProviders(<CreditReservationsPage />);
     await screen.findByRole("group", { name: "delta/n1 的预约" });
     fireEvent.click(slot("delta", 11, "CPU"));
@@ -433,9 +434,9 @@ describe("shared reservation credit", () => {
   });
 
   it("disables a stale quote when the period changes, shows conflicts and offers no empty time", async () => {
-    const calls = stubFetch({
+    const calls = stubCredit({
       ...stubs,
-      "POST /api/reservations/quote": (_: URL, init?: RequestInit) => Date.parse(JSON.parse(String(init?.body)).end) > midnight + 11 * HOUR
+      "POST /api/reservations/credit/quote": (_: URL, init?: RequestInit) => Date.parse(JSON.parse(String(init?.body)).end) > midnight + 11 * HOUR
         ? new Response(JSON.stringify({ code: "CONFLICT", message: "GPU 已被预约" }), { status: 409 }) : quote,
     });
     renderWithProviders(<CreditReservationsPage />);
@@ -455,11 +456,11 @@ describe("shared reservation credit", () => {
   });
 
   it("previews a shortened credit order without a purpose but requires one to save the change", async () => {
-    const calls = stubFetch({
+    const calls = stubCredit({
       ...stubs,
       "/api/reservations": { items: [r], credit },
-      "POST /api/reservations/quote": { ...quote, refundUnits: 384, chargeUnits: 0, costUnits: 0 },
-      "PATCH /api/clusters/alpha/reservations/r1": r,
+      "POST /api/reservations/credit/quote": { ...quote, refundUnits: 384, chargeUnits: 0, costUnits: 0 },
+      "PATCH /api/clusters/alpha/reservations/credit/bookings/r1": r,
     });
     renderMine();
     fireEvent.click(await screen.findByRole("button", { name: "修改" }));
@@ -477,14 +478,14 @@ describe("shared reservation credit", () => {
     await waitFor(() => expect(save.disabled).toBe(false));
     expect(quoted(calls).purpose).toBe("模型评估");
     fireEvent.click(save);
-    await waitFor(() => expect(calls.find((c) => c.method === "PATCH")?.url.pathname).toBe("/api/clusters/alpha/reservations/r1"));
+    await waitFor(() => expect(calls.find((c) => c.method === "PATCH")?.url.pathname).toBe("/api/clusters/alpha/reservations/credit/bookings/r1"));
     expect(JSON.parse(calls.find((c) => c.method === "PATCH")!.body!)).toEqual({ end: "2026-11-12T05:00:00.000Z", purpose: "模型评估", resourceType: "gpu", quoteId: "q1" });
   });
 
   it("cannot clear a credit purpose, even when editing the purpose alone", async () => {
-    const calls = stubFetch({
+    const calls = stubCredit({
       ...stubs, "/api/reservations": { items: [{ ...r, purpose: "训练" }], credit },
-      "PATCH /api/clusters/alpha/reservations/r1": r,
+      "PATCH /api/clusters/alpha/reservations/credit/bookings/r1": r,
     });
     renderMine();
     fireEvent.click(await screen.findByRole("button", { name: "修改" }));
@@ -503,7 +504,7 @@ describe("shared reservation credit", () => {
 
   it("does not show a legacy order in Credit history after a switch", async () => {
     const legacy = { ...r, resourceType: undefined, channel: undefined, paidUnits: undefined, bookingId: undefined };
-    stubFetch({ ...stubs, "/api/reservations": { items: [legacy], credit } });
+    stubCredit({ ...stubs, "/api/reservations": { items: [legacy], credit } });
     renderMine();
     expect(await screen.findByText("暂无配额预约")).toBeTruthy();
     expect(screen.queryByRole("button", { name: "修改" })).toBeNull();
@@ -513,7 +514,7 @@ describe("shared reservation credit", () => {
     const gpu = { ...r, displayName: "小艾", purpose: "模型训练" };
     const cpu = { ...r, id: "cpu", user: "bob", displayName: "小博", resourceType: "cpu", mine: false, canManage: false, channel: "open", purpose: "数据处理" };
     const whole = { ...r, id: "whole", cluster: "beta", user: "carol", displayName: "  ", resourceType: "whole", mine: false, canManage: false, purpose: "跑基准" };
-    stubFetch({ ...stubs, "/api/reservations": { items: [cpu, whole, gpu], credit } });
+    stubCredit({ ...stubs, "/api/reservations": { items: [cpu, whole, gpu], credit } });
     renderWithProviders(<CreditReservationsPage />);
     await screen.findByRole("group", { name: "alpha/n1 的预约" });
     const halves = screen.getAllByRole("button", { name: /^alpha\/n1 · 11-12 12:00 ·/ });
@@ -538,7 +539,7 @@ describe("shared reservation credit", () => {
 
   it("merges a whole-machine selection without hiding other machines' simultaneous GPU and CPU bookings", async () => {
     const cpu = { ...r, id: "cpu", user: "bob", resourceType: "cpu", mine: false };
-    stubFetch({ ...stubs, "/api/reservations": { items: [r, cpu], credit } });
+    stubCredit({ ...stubs, "/api/reservations": { items: [r, cpu], credit } });
     renderWithProviders(<CreditReservationsPage />);
     await screen.findByRole("group", { name: "beta/n1 的预约" });
     fireEvent.click(resourceRadio("CPU only"));
@@ -574,7 +575,7 @@ describe("shared reservation credit", () => {
 
   it("requires a fresh confirmation when the quote changes during review", async () => {
     let current = quote;
-    const calls = stubFetch({ ...stubs, "POST /api/reservations/quote": () => current });
+    const calls = stubCredit({ ...stubs, "POST /api/reservations/credit/quote": () => current });
     const { client } = renderWithProviders(<CreditReservationsPage />);
     await selectNode("alpha/n1");
     fillPurpose();
@@ -597,7 +598,7 @@ describe("shared reservation credit", () => {
   });
 
   it("allows a CPU order alongside a booked GPU but blocks conflicting GPU and whole-machine orders", async () => {
-    const calls = stubFetch({ ...stubs, "/api/reservations": { items: [r], credit } });
+    const calls = stubCredit({ ...stubs, "/api/reservations": { items: [r], credit } });
     renderWithProviders(<CreditReservationsPage />);
     await screen.findByRole("group", { name: "alpha/n1 的预约" });
     fireEvent.click(slot("alpha", 12, "GPU"));
@@ -631,17 +632,17 @@ describe("shared reservation credit", () => {
   });
 
   it("previews the refund for cancelling the selected node without releasing it before confirmation", async () => {
-    const calls = stubFetch({
+    const calls = stubCredit({
       ...stubs, "/api/reservations": { items: [r], credit },
-      "DELETE /api/clusters/alpha/reservations/r1": new Response(null, {status: 204}),
-      "POST /api/reservations/quote": { ...quote, refundUnits: 672, chargeUnits: 0, costUnits: 0 },
+      "DELETE /api/clusters/alpha/reservations/credit/bookings/r1": new Response(null, {status: 204}),
+      "POST /api/reservations/credit/quote": { ...quote, refundUnits: 672, chargeUnits: 0, costUnits: 0 },
     });
     renderMine();
     fireEvent.click(await screen.findByRole("button", { name: "取消预约" }));
     const d = within(await screen.findByRole("dialog"));
     await d.findByText(/预计返还/);
     expect(await d.findByText(/1\.3125 Credit/)).toBeTruthy();
-    const request = calls.find((c) => c.url.pathname === "/api/reservations/quote");
+    const request = calls.find((c) => c.url.pathname === "/api/reservations/credit/quote");
     expect(JSON.parse(request!.body!)).toMatchObject({
       id: "r1", targets: [{ cluster: "alpha", node: "n1" }], release: true,
     });
@@ -658,12 +659,12 @@ describe("shared reservation credit", () => {
     const active = { ...r, phase: "Active", start: "2026-11-12T02:00:00Z" };
     const refund = { ...account.entries[0], reason: "refund", deltaUnits: 512 };
     let released = false;
-    const calls = stubFetch({
+    const calls = stubCredit({
       ...stubs,
       "/api/reservations": () => ({ items: released ? [{ ...active, phase: "Cancelled" }] : [active], credit }),
-      "/api/reservations/credits": () => released ? { ...account, balanceUnits: 13313, entries: [refund] } : account,
-      "POST /api/reservations/quote": { refundUnits: refund.deltaUnits },
-      "DELETE /api/clusters/alpha/reservations/r1": () => {
+      "/api/reservations/credit/account": () => released ? { ...account, balanceUnits: 13313, entries: [refund] } : account,
+      "POST /api/reservations/credit/quote": { refundUnits: refund.deltaUnits },
+      "DELETE /api/clusters/alpha/reservations/credit/bookings/r1": () => {
         released = true;
         return new Response(null, { status: 204 });
       },
@@ -682,7 +683,7 @@ describe("shared reservation credit", () => {
   });
 
   it("disables cancellation when the live schedule changes under the dialog", async () => {
-    stubFetch({ ...stubs, "/api/reservations": { items: [r], credit } });
+    stubCredit({ ...stubs, "/api/reservations": { items: [r], credit } });
     const { client } = renderMine();
     fireEvent.click(await screen.findByRole("button", { name: "取消预约" }));
     const d = within(await screen.findByRole("dialog"));
@@ -695,7 +696,7 @@ describe("shared reservation credit", () => {
 
   it("uses the server calendar through the last hour when booking a week in advance", async () => {
     const extra = creditHours.map((h) => ({...h, start: new Date(Date.parse(h.start) + 96 * HOUR).toISOString()}));
-    const calls = stubFetch({ ...stubs, "/api/reservations/rules": { ...rules, creditHours: [...creditHours, ...extra] } });
+    const calls = stubCredit({ ...stubs, "/api/reservations/credit/rules": { ...rules, creditHours: [...creditHours, ...extra] } });
     renderWithProviders(<CreditReservationsPage />);
     await screen.findByRole("combobox", { name: "结束" });
     const end = midnight + 192 * HOUR;
@@ -703,17 +704,10 @@ describe("shared reservation credit", () => {
     expect(calls.find((c) => c.url.searchParams.has("to"))?.url.searchParams.get("to")).toBe(new Date(end).toISOString());
   });
 
-  it("ignores Credit orders on the legacy calendar and in personal history", async () => {
-    stubFetch({ ...stubs, "/api/reservations": { items: [r], credit: { alpha: false } } });
-    renderWithProviders(<ReservationsPage />);
-    const track = (await screen.findAllByRole("group", { name: "n1 的预约" }))[0];
-    expect(within(track).queryByRole("button", { name: /alice · 12:00/ })).toBeNull();
-    expect(await screen.findByText("你还没有预约")).toBeTruthy();
-  });
 
   it("can book on another user's behalf with a redacted quote", async () => {
-    const calls = stubFetch({
-      ...stubs, "POST /api/reservations/quote": { costUnits: 512, quoteId: "hidden" },
+    const calls = stubCredit({
+      ...stubs, "POST /api/reservations/credit/quote": { costUnits: 512, quoteId: "hidden" },
     });
     const me = stubMe({ permissions: { manageReservations: true, setReservable: false, viewAudit: false, disconnectSessions: false } });
     renderWithProviders(<CreditReservationsPage />, { me });
@@ -730,28 +724,5 @@ describe("shared reservation credit", () => {
     confirmOrder();
     await waitFor(() => expect(ordered(calls)).toHaveLength(1));
     expect(JSON.parse(ordered(calls)[0].body!)).toMatchObject({ user: "bob", quoteId: "hidden" });
-  });
-
-  it("shows a quote to administrators changing a credit order before patching", async () => {
-    const calls = stubFetch({
-      ...stubs, "/api/reservations": { items: [r], credit },
-      "PATCH /api/clusters/alpha/reservations/r1": r,
-    });
-    renderWithProviders(<AdminReservationsPage />);
-    fireEvent.click(await screen.findByText("GPU only"));
-    const d = within(await screen.findByRole("dialog"));
-    fireEvent.change(input(d, "结束"), { target: { value: "2026-11-12T15:00" } });
-    await d.findByText("优先预约");
-    const save = d.getByRole("button", { name: "保存" }) as HTMLButtonElement;
-    expect(d.getByText("用途（必填）")).toBeTruthy();
-    expect(save.disabled).toBe(true);
-    fireEvent.change(input(d, "用途"), { target: { value: " 　" } });
-    expect(save.disabled).toBe(true);
-    fireEvent.change(input(d, "用途"), { target: { value: "  调试  " } });
-    await waitFor(() => expect(save.disabled).toBe(false));
-    expect(quoted(calls).purpose).toBe("调试");
-    fireEvent.click(save);
-    await waitFor(() => expect(calls.some((c) => c.method === "PATCH")).toBe(true));
-    expect(JSON.parse(calls.find((c) => c.method === "PATCH")!.body!)).toMatchObject({ quoteId: "q1", purpose: "调试" });
   });
 });

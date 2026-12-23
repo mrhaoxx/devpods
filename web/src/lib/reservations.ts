@@ -1,15 +1,6 @@
 // Time math for node reservations (reservation spec §3.1). Times align
 // to the granularity in Asia/Shanghai, which is also how they are shown.
-import type { NodeChoice, Reservation, ReservationRules, ResourceType } from "../data/api";
-
-export function reservationName(b: Reservation): string {
-  return b.displayName?.trim() || b.user;
-}
-
-export function reservationAccount(b: Reservation): string {
-  const name = reservationName(b);
-  return name === b.user ? name : `${name}（${b.user}）`;
-}
+import type { NodeChoice, Reservation, ReservationRules } from "../data/api";
 
 export const TZ = "Asia/Shanghai";
 const TZ_OFFSET_MS = 8 * 3600_000; // no daylight saving
@@ -93,14 +84,10 @@ export type Amount = { gpu: number; cpu: number };
 export const capOf = (n: NodeChoice): Amount => ({ gpu: n.gpuTotal, cpu: n.cpu.allocatable });
 
 /** isWhole: the reservation is the whole machine. */
-export const isWhole = (b: Pick<Reservation, "gpu" | "cpu" | "resourceType">) => b.resourceType ? b.resourceType === "whole" : b.gpu == null && b.cpu == null;
+export const isWhole = (b: Pick<Reservation, "gpu" | "cpu">) => b.gpu == null && b.cpu == null;
 
 /** amountOf: what b holds of a machine that has cap — all of it when whole; else what it says (an amount not said: none). */
-export const amountOf = (b: Pick<Reservation, "gpu" | "cpu" | "resourceType">, cap: Amount): Amount => {
-  if (b.resourceType === "gpu") return { gpu: cap.gpu, cpu: 0 };
-  if (b.resourceType === "cpu") return { gpu: 0, cpu: cap.cpu };
-  return isWhole(b) ? cap : { gpu: b.gpu ?? 0, cpu: b.cpu ?? 0 };
-};
+export const amountOf = (b: Pick<Reservation, "gpu" | "cpu">, cap: Amount): Amount => (isWhole(b) ? cap : { gpu: b.gpu ?? 0, cpu: b.cpu ?? 0 });
 
 /** cpuShare: the cores that go with gpu of cap's cards (whole cores, rounded down, as the console). */
 export const cpuShare = (gpu: number, cap: Amount) => (cap.gpu > 0 ? Math.floor((cap.cpu * gpu) / cap.gpu) : 0);
@@ -182,11 +169,8 @@ export function presets(cap: Amount): { label: string; gpu?: number; cpu?: numbe
   return out;
 }
 
-export const resourceLabels: Record<ResourceType, string> = { gpu: "GPU only", cpu: "CPU only", whole: "整机" };
-
-/** fmtAmount: the resource type of a credit order or the amounts on a legacy reservation. */
-export function fmtAmount(b: Pick<Reservation, "gpu" | "cpu" | "resourceType">): string {
-  if (b.resourceType) return resourceLabels[b.resourceType];
+/** fmtAmount: 整台, "4 卡 · 96 核", or "16 核". */
+export function fmtAmount(b: Pick<Reservation, "gpu" | "cpu">): string {
   if (isWhole(b)) return "整台";
   const cores = b.cpu != null ? `${b.cpu} 核` : "";
   if (b.gpu) return cores ? `${b.gpu} 卡 · ${cores}` : `${b.gpu} 卡`;

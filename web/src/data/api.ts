@@ -62,7 +62,9 @@ export interface Me {
   usage: { devpods: number; running: number; compute: Record<string, string>; storage: string };
   /** the kinds of GPU here, the default first */
   gpuTypes?: { resource: string; label: string }[];
-  features: { pubkeySelfService: boolean; kore: boolean; passwordAuth: boolean; oidcAuth?: boolean; audit?: boolean; telemetry?: boolean; reservations?: boolean; clusters?: boolean; webshell?: boolean; httpProxy?: boolean; snapshots?: boolean; snapshotDefaultRegistry?: boolean; queue?: boolean };
+  features: { pubkeySelfService: boolean; kore: boolean; passwordAuth: boolean; oidcAuth?: boolean; audit?: boolean; telemetry?: boolean; reservations?: boolean; clusters?: boolean; webshell?: boolean; httpProxy?: boolean; snapshots?: boolean; snapshotDefaultRegistry?: boolean; queue?: boolean;
+    /** the reservation modes besides the console's own that clusters this user sees use, and those enabled */
+    reservationModes?: string[]; reservationModesEnabled?: string[] };
   hasPassword: boolean;
   ssh: { host: string; port: number; loginSuffix?: string };
   /** the DevPod CLI's SSH login name (ssh <user>+<cli>@gateway), while it is on */
@@ -657,12 +659,8 @@ export type NodeChoice = {
   reason?: string;
 };
 export const listNodeChoices = () => req<{ items: NodeChoice[] }>("GET", "/api/nodes");
-export type ResourceType = "gpu" | "cpu" | "whole";
-export type ReservationMode = "legacy" | "credit";
-export type ReservationChannel = "priority" | "open";
 export type Reservation = {
   cluster?: string;
-  displayName?: string;
   id: string;
   node: string;
   user: string;
@@ -675,11 +673,6 @@ export type Reservation = {
   purpose?: string;
   /** I may change or end it: mine, an admin, or a 管理预约 grant on its machine */
   canManage?: boolean;
-  /** Set on credit orders, including after the cluster changes its mode. */
-  resourceType?: ResourceType;
-  bookingId?: string;
-  paidUnits?: number;
-  channel?: ReservationChannel;
   /** the cards and cores it holds; both absent: the whole machine */
   gpu?: number;
   cpu?: number;
@@ -689,84 +682,18 @@ export type Reservation = {
   job?: { id: string; title?: string; preemptible?: boolean };
 };
 /** a running queue job's rank on a machine, as the timeline draws it */
-export type JobHold = { cluster?: string; displayName?: string; id: string; title?: string; owner: string; mine: boolean; rank: number; node: string; gpu: number; cpu: number; start: string; end: string; preemptible?: boolean };
-export type ReservationRules = {
-  granularitySeconds: number;
-  maxDurationSeconds: number;
-  maxAdvanceSeconds: number;
-  clearNoticeSeconds: number;
-  timezone: string;
-  now: string;
-  creditDefault?: boolean;
-  creditGranularitySeconds?: number;
-  creditPolicy?: {
-    weeklyUnits: number;
-    validityDays: number;
-    priorityAdvanceSeconds: number;
-    openAdvanceSeconds: number;
-    workingStart: number;
-    workingEnd: number;
-    dailyOpen: number;
-  };
-  creditHours?: {
-    start: string;
-    priorityAt: string;
-    openAt: string;
-    working?: boolean;
-    gpuUnits: number;
-    cpuUnits: number;
-    wholeUnits: number;
-  }[];
-  creditFullRefundSeconds?: number;
-  creditPartialRefundRatio?: number;
-};
+export type JobHold = { cluster?: string; id: string; title?: string; owner: string; mine: boolean; rank: number; node: string; gpu: number; cpu: number; start: string; end: string; preemptible?: boolean };
+export type ReservationRules = { granularitySeconds: number; maxDurationSeconds: number; maxAdvanceSeconds: number; clearNoticeSeconds: number; timezone: string; now: string };
 export const getReservationRules = () => req<ReservationRules>("GET", "/api/reservations/rules");
-export const listReservations = (from: string, to: string, mode?: ReservationMode) =>
-  req<{ items: Reservation[]; jobs?: JobHold[]; partial?: Record<string, boolean>; credit?: Record<string, boolean> }>(
-    "GET", `/api/reservations?from=${encodeURIComponent(from)}&to=${encodeURIComponent(to)}${mode ? `&mode=${mode}` : ""}`,
-  );
-export type CreditAccount = {
-  balanceUnits: number;
-  weeklyUnits: number;
-  usedThisWeekUnits: number;
-  totalUsedUnits?: number;
-  grants: { issuedAt: string; expiresAt: string; remainingUnits: number }[];
-  entries: { at: string; cluster?: string; node: string; deltaUnits: number; bookingId: string; reason: string }[];
-};
-export const getReservationCredits = () => req<CreditAccount>("GET", "/api/reservations/credits");
-export type CreditOrder = {
-  targets: { cluster?: string; node: string }[];
-  start: string;
-  end: string;
-  resourceType: ResourceType;
-  user?: string;
-  purpose?: string;
-  /** Set when changing one machine of a booking. */
-  id?: string;
-  /** Preview the refund for cancelling or releasing that machine. */
-  release?: boolean;
-};
-export type CreditQuote = {
-  /** Only the holder and admins see the account or its charge. */
-  channel?: ReservationChannel;
-  balanceUnits?: number;
-  costUnits: number;
-  chargeUnits?: number;
-  refundUnits?: number;
-  quoteId: string;
-};
-export const quoteReservation = (p: CreditOrder) => req<CreditQuote>("POST", "/api/reservations/quote", p);
-export const bookReservation = (p: CreditOrder & { purpose: string; requestId: string; quoteId: string }) =>
-  req<{ items: Reservation[] }>("POST", "/api/reservations/book", p);
+export const listReservations = (from: string, to: string) => req<{ items: Reservation[]; jobs?: JobHold[]; partial?: Record<string, boolean> }>("GET", `/api/reservations?from=${encodeURIComponent(from)}&to=${encodeURIComponent(to)}`);
 /** NextReservation: one of the caller's own reservations as GET /api/reservations/next says it — the one in force with the DevPods of
  *  theirs its end hibernates (atEnd), the next with what its start will clear (clears: whose, which only when it is theirs or
  *  they are an admin, and when). */
 export type NextReservation = Reservation & { atEnd?: string[]; clears?: { devpod: string; owner: string; at: string }[] };
-export const reservationsNext = (mode?: ReservationMode) =>
-  req<{ current?: NextReservation; next?: NextReservation }>("GET", `/api/reservations/next${mode ? `?mode=${mode}` : ""}`);
-/** listMyReservations: pass the returned next cursor to request another page. */
-export const listMyReservations = (cursor?: string, limit = 50, mode?: ReservationMode, cluster?: string) =>
-  req<{ items: Reservation[]; next?: string }>("GET", `/api/reservations?${qs({ mine: "1", limit: String(limit), cursor, mode, cluster })}`);
+export const reservationsNext = () => req<{ current?: NextReservation; next?: NextReservation }>("GET", "/api/reservations/next");
+/** listMyReservations: a page of mine, of any time, the latest start first; `next` asks for the page after. */
+export const listMyReservations = (cursor?: string, limit = 50) =>
+  req<{ items: Reservation[]; next?: string }>("GET", `/api/reservations?mine=1&limit=${limit}${cursor ? `&cursor=${encodeURIComponent(cursor)}` : ""}`);
 type Period = {
   node: string;
   start: string;
@@ -781,15 +708,8 @@ type Period = {
 /** ResRef names a reservation: its id and cluster. */
 export type ResRef = { id: string; cluster?: string };
 export const createReservation = (cluster: string | undefined, p: Period) => req<Reservation>("POST", apiIn(cluster, "/api/reservations"), p);
-export const patchReservation = (r: ResRef, body: { start?: string; end?: string; purpose?: string; gpu?: number; cpu?: number; whole?: boolean; resourceType?: ResourceType; quoteId?: string }) => req<Reservation>("PATCH", apiIn(r.cluster, `/api/reservations/${r.id}`), body);
+export const patchReservation = (r: ResRef, body: { start?: string; end?: string; purpose?: string; gpu?: number; cpu?: number; whole?: boolean }) => req<Reservation>("PATCH", apiIn(r.cluster, `/api/reservations/${r.id}`), body);
 export const deleteReservation = (r: ResRef) => req<void>("DELETE", apiIn(r.cluster, `/api/reservations/${r.id}`));
-/** Cancel only the schedule the user confirmed, including its phase. */
-export function releaseReservation(r: Reservation) {
-  const params = new URLSearchParams({
-    expectedStart: r.start, expectedEnd: r.end, expectedPhase: r.phase, expectedResourceType: r.resourceType ?? "",
-  });
-  return req<void>("DELETE", apiIn(r.cluster, `/api/reservations/${r.id}?${params}`));
-}
 /** a machine one may switch reservable (a grant, or an admin) */
 export type ManagedNode = { cluster?: string; name: string; reservable: boolean; ready: boolean; gpuModel?: string; gpuTotal: number };
 export const listManagedNodes = () => req<{ items: ManagedNode[] }>("GET", "/api/nodes/managed");
@@ -1073,27 +993,3 @@ export const listPartitions = () =>
     if (e instanceof ApiFailure && e.status === 404) return { items: [] as Partition[] };
     throw e;
   });
-
-export type AdminCredit = {
-  user: string;
-  displayName?: string;
-  balanceUnits: number;
-  totalUsedUnits: number;
-  grants: (CreditAccount["grants"][number] & { issuedUnits?: number })[] | null;
-};
-
-export const listAdminCredits = (search: string, page: number) =>
-  req<{ items: AdminCredit[]; total: number; page: number; pageSize: number; weeklyUnits: number }>(
-    "GET", `/api/admin/credits?${new URLSearchParams({ q: search, page: String(page) })}`,
-  );
-
-export type CreditAuditView = "bookings" | "entries";
-export type CreditEntryGroup = { entries: CreditAccount["entries"] };
-
-export function listCreditAudit(user: string, view: CreditAuditView, filters: Record<string, string>) {
-  const params = new URLSearchParams({ view, limit: "10" });
-  for (const [key, value] of Object.entries(filters)) if (value) params.set(key, value);
-  return req<{ items: (Reservation | CreditEntryGroup)[]; next?: string }>(
-    "GET", `/api/admin/users/${encodeURIComponent(user)}/credit-history?${params}`,
-  );
-}

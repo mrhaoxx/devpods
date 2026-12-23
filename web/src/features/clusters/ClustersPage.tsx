@@ -6,6 +6,7 @@ import { RefreshControl } from "../../design/RefreshControl";
 import { useState } from "react";
 import * as Dialog from "@radix-ui/react-dialog";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { useMe } from "../../data/queries";
 import { Badge } from "../../design/Badge";
 import { Button } from "../../design/Button";
 import { ConfirmDialog } from "../../design/ConfirmDialog";
@@ -119,13 +120,11 @@ export function ClustersPage() {
     onError: (e) => setError(errText(e)),
     onSettled: refresh,
   });
-  const credit = useMutation({
-    mutationFn: (v: { cluster: string; on: boolean | null }) => patchCluster(v.cluster, { creditReservations: v.on }),
-    onSuccess: () => {
-      setError("");
-      void qc.invalidateQueries({ queryKey: ["reservations"] });
-      void qc.invalidateQueries({ queryKey: ["reservation-rules"] });
-    },
+  // its reservation mode (reservemode): "" the console's default, legacy, or an enabled mode
+  const me = useMe();
+  const enabledModes = me.data?.features.reservationModesEnabled ?? [];
+  const reservationMode = useMutation({
+    mutationFn: (v: { cluster: string; mode: string }) => patchCluster(v.cluster, { reservationMode: v.mode }),
     onError: (e) => setError(errText(e)),
     onSettled: refresh,
   });
@@ -144,6 +143,8 @@ export function ClustersPage() {
   });
   if (q.isError) return <EmptyState tone="error" title="无法加载集群" hint={errText(q.error)} />;
   const items = q.data?.items ?? [];
+  // the column shows where there is a choice, or a cluster names a mode
+  const showModes = enabledModes.length > 0 || items.some((c) => !!c.reservationMode && c.reservationMode !== "legacy");
   return (
     <div className="space-y-3 p-3">
       <header className="flex flex-wrap items-center gap-2">
@@ -169,7 +170,7 @@ export function ClustersPage() {
           <table className="w-full text-left text-xs">
             <thead className="border-b border-line text-muted">
               <tr>
-                {["名称", "显示名", "状态", "连接", "延迟", "流量（收 / 发）", "版本", "能力", "网关", "配额制预约", "按卡/核预约", "分区", "环境变量", ""].map((h) => (
+                {["名称", "显示名", "状态", "连接", "延迟", "流量（收 / 发）", "版本", "能力", "网关", "按卡/核预约", ...(showModes ? ["预约方式"] : []), "分区", "环境变量", ""].map((h) => (
                   <th key={h} className="px-3 py-2 font-medium">
                     {h}
                   </th>
@@ -223,29 +224,44 @@ export function ClustersPage() {
                     </Select>
                   </td>
                   <td className="px-3 py-2">
-                    <Select
-                      aria-label={`${c.name} 配额制预约`}
-                      title="启用配额制的集群共享个人机时额度。切换后，原模式的订单保留，但不再占用节点或授予使用权限。切换不会自动退款。"
-                      className="!w-auto"
-                      value={String(c.creditReservationsOverride ?? "default")}
-                      disabled={credit.isPending}
-                      onChange={(e) => credit.mutate({ cluster: c.name, on: e.target.value === "default" ? null : e.target.value === "true" })}
-                    >
-                      <option value="default">默认{c.creditReservationsOverride == null && (c.creditReservations ? "（开）" : "（关）")}</option>
-                      <option value="true">开启</option>
-                      <option value="false">关闭</option>
-                    </Select>
-                  </td>
-                  <td className="px-3 py-2">
                     <input
                       type="checkbox"
                       aria-label={`${c.name} 可按卡/核预约`}
-                      disabled={c.creditReservations}
-                      title={c.creditReservations ? "配额制下按资源类型预约，原设置保留" : "关闭时预约整台机器，打开后可以只约几张卡和对应的核"}
+                      title="关闭时预约整台机器（独占）；打开后可以只约几张卡和对应的核"
                       checked={!!c.partialReservations}
                       onChange={(e) => partial.mutate({ cluster: c.name, on: e.target.checked })}
                     />
                   </td>
+                  {showModes && (
+                    <td className="px-3 py-2">
+                      <div className="flex items-center gap-2">
+                        <Select
+                          aria-label={`${c.name} 的预约方式`}
+                          value={c.reservationMode ?? ""}
+                          onChange={(e) => reservationMode.mutate({ cluster: c.name, mode: e.target.value })}
+                          className="!w-auto"
+                        >
+                          <option value="">默认</option>
+                          <option value="legacy">普通预约</option>
+                          {enabledModes.map((m) => (
+                            <option key={m} value={m}>
+                              {m}
+                            </option>
+                          ))}
+                          {c.reservationModePaused && c.reservationMode && (
+                            <option value={c.reservationMode} disabled>
+                              {c.reservationMode}
+                            </option>
+                          )}
+                        </Select>
+                        {c.reservationModePaused && (
+                          <Badge tone="warm" title="控制台没有启用这个预约方式：这个集群的预约暂停（不认任何预约，不执行到期），DevPod 照常运行">
+                            未启用的方式：{c.reservationMode}
+                          </Badge>
+                        )}
+                      </div>
+                    </td>
+                  )}
                   <td className="px-3 py-2">
                     <PartitionsInput c={c} onSave={(names) => partitions.mutate({ cluster: c.name, names })} />
                   </td>

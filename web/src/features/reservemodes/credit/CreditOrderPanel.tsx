@@ -1,11 +1,11 @@
 import { useRef, useState } from "react";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
-import { bookReservation, type CreditOrder, type CreditQuote, type ResourceType } from "../../data/api";
-import { keyOf, refOfKey } from "../../data/cluster";
-import { Button } from "../../design/Button";
-import { ConfirmDialog } from "../../design/ConfirmDialog";
-import { Field, Input, Notice, Select } from "../../design/Form";
-import { fmtDay, resourceLabels } from "../../lib/reservations";
+import { bookReservation, type CreditOrder, type CreditQuote, type ResourceType } from "./api";
+import { keyOf, refOfKey } from "../../../data/cluster";
+import { Button } from "../../../design/Button";
+import { ConfirmDialog } from "../../../design/ConfirmDialog";
+import { Field, Input, Notice, Select } from "../../../design/Form";
+import { fmtDay, resourceLabels } from "./lib";
 import { CreditPurpose, credits, QuoteSummary, useCreditQuote, validCreditPurpose } from "./Credits";
 import { clock, HOUR, periodText, price, type Hour, type Period } from "./creditSlots";
 

@@ -1,9 +1,9 @@
 import { useEffect, useState, type ReactNode } from "react";
 import { useQuery, type UseQueryResult } from "@tanstack/react-query";
-import { quoteReservation, type CreditAccount, type CreditOrder, type CreditQuote, type ResourceType } from "../../data/api";
-import { Badge } from "../../design/Badge";
-import { Field, Notice, Textarea } from "../../design/Form";
-import { fmtTime, resourceLabels } from "../../lib/reservations";
+import { quoteReservation, type CreditAccount, type CreditOrder, type CreditQuote, type ResourceType } from "./api";
+import { Badge } from "../../../design/Badge";
+import { Field, Notice, Textarea } from "../../../design/Form";
+import { fmtTime, resourceLabels } from "./lib";
 
 // 512 units per Credit. The conversion is exact; the server calculates all charges.
 export const credits = (units: number) => String(units / 512);

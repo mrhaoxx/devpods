@@ -3,7 +3,7 @@
 // or pick several (by box or by a drag) and cancel them together.
 // (Which nodes may be reserved is set on 节点; the rules are the
 // console's settings and are shown here as they are.)
-import { CreditPurpose, QuoteSummary, useCreditQuote, validCreditPurpose } from "./Credits";
+import { fmtTime } from "../../lib/reservations";
 import { useMemo, useRef, useState } from "react";
 import { Link } from "react-router-dom";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
@@ -23,7 +23,7 @@ import { Field, Input, Notice } from "../../design/Form";
 import { RefreshControl } from "../../design/RefreshControl";
 import { useAutoRefresh } from "../../lib/autoRefresh";
 import { fmtDuration } from "../../lib/format";
-import { fmtAmount, fmtTime, fromInput, toInput } from "../../lib/reservations";
+import { fmtAmount } from "../../lib/reservations";
 import { useUrlState, type Schema } from "../../lib/urlState";
 
 const DAY = 86400e3;
@@ -48,6 +48,12 @@ const schema = {
 } satisfies Schema;
 
 const at = (iso: string) => fmtTime(iso); // to the second
+/** local: an ISO time as a datetime-local value. */
+const local = (iso: string) => {
+  const d = new Date(iso);
+  const p = (n: number) => String(n).padStart(2, "0");
+  return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}T${p(d.getHours())}:${p(d.getMinutes())}`;
+};
 const isLive = (r: Reservation) => r.phase === "Upcoming" || r.phase === "Active";
 const said = (e: unknown) => (e instanceof ApiFailure ? e.body.message : e instanceof Error ? e.message : String(e));
 
@@ -80,22 +86,11 @@ export function AdminReservationsPage() {
   const bulk = useBulkRun();
   // the ⋯ menu is in the (memoised) columns: it asks for what is current
   const rowActionsNow = useRef<(r: Reservation) => RowAction[]>(() => []);
-  const [edit, setEdit] = useState<{ r: Reservation; start: string; end: string; purpose: string } | null>(null);
+  const [edit, setEdit] = useState<{ r: Reservation; start: string; end: string } | null>(null);
   const [error, setError] = useState("");
   const del = useMutation({ mutationFn: deleteReservation, onError: (e) => setError(said(e)), onSuccess: () => setError(""), onSettled: refresh });
-  const mode = (cluster?: string) => q.data?.credit?.[cluster ?? ""] ?? rules.data?.creditDefault ?? false;
-  const switched = !!edit && mode(edit.r.cluster) !== !!edit.r.resourceType;
-  const start = edit ? fromInput(edit.start) : NaN;
-  const end = edit ? fromInput(edit.end) : NaN;
-  const period = end > start ? { start: new Date(start).toISOString(), end: new Date(end).toISOString() } : null;
-  const order = edit?.r.resourceType && !switched && period ? {
-    ...period, targets: [{ cluster: edit.r.cluster, node: edit.r.node }], resourceType: edit.r.resourceType, id: edit.r.id,
-    purpose: edit.purpose.trim(),
-  } : undefined;
-  const quote = useCreditQuote(order);
-  const ready = !!period && !switched && (!order || (validCreditPurpose(order.purpose) && !quote.isFetching && !!quote.data && !quote.isError));
   const move = useMutation({
-    mutationFn: ({ r, ...body }: { r: Reservation; start: string; end: string; purpose?: string; quoteId?: string }) => patchReservation(r, body),
+    mutationFn: (v: { r: Reservation; start: string; end: string }) => patchReservation(v.r, { start: new Date(v.start).toISOString(), end: new Date(v.end).toISOString() }),
     onError: (e) => setError(said(e)),
     onSuccess: () => setError(""),
     onSettled: refresh,
@@ -174,7 +169,7 @@ export function AdminReservationsPage() {
 
   // what can be done to a reservation, a selection: said once, offered by
   // the ⋯ menu, the right-click menu and the bulk bar alike
-  const editOf = (r: Reservation) => setEdit({ r, start: toInput(Date.parse(r.start)), end: toInput(Date.parse(r.end)), purpose: r.purpose ?? "" });
+  const editOf = (r: Reservation) => setEdit({ r, start: local(r.start), end: local(r.end) });
   const rowActions = (r: Reservation): RowAction[] => [
     ...(isLive(r)
       ? [
@@ -238,7 +233,7 @@ export function AdminReservationsPage() {
       </div>
       {ru && (
         <p className="border-b border-line px-3 py-1.5 text-[11px] text-muted">
-          {Object.values(q.data?.credit ?? {}).some(Boolean) ? `配额制预约每格 ${span(ru.creditGranularitySeconds ?? 3600)}，集群共享个人额度。普通预约` : "规则"}：每格 {span(ru.granularitySeconds)} · 一次最长 {ru.maxDurationSeconds > 0 ? span(ru.maxDurationSeconds) : "不限"} · 最多提前 {span(ru.maxAdvanceSeconds)} · 开始前 {span(ru.clearNoticeSeconds)}{" "}
+          规则：每格 {span(ru.granularitySeconds)} · 一次最长 {ru.maxDurationSeconds > 0 ? span(ru.maxDurationSeconds) : "不限"} · 最多提前 {span(ru.maxAdvanceSeconds)} · 开始前 {span(ru.clearNoticeSeconds)}{" "}
           提醒节点上的其他 DevPod · 时区 {ru.timezone}。哪些节点可以预约在 <Link to="/admin/nodes" className="text-accent hover:underline">节点</Link> 里设置。
         </p>
       )}
@@ -296,37 +291,32 @@ export function AdminReservationsPage() {
       >
         {cancel && `${at(cancel.start)} – ${at(cancel.end)}。`}
         {cancel?.phase === "Active" && "预约正在进行，取消后节点立刻对其他人开放。"}
-        {cancel?.resourceType && "按预约人原订单逐小时返还，已过期的额度不恢复。"}
         预约人会看到是你取消的。
       </ConfirmDialog>
       <ConfirmDialog
         open={!!edit}
-        wide
         onOpenChange={(o) => !o && setEdit(null)}
-        title={`改 ${edit?.r.user} 在 ${edit?.r.node} 上的预约时间${edit?.r.resourceType ? "和用途" : ""}`}
+        title={`改 ${edit?.r.user} 在 ${edit?.r.node} 上的预约时间`}
         confirmLabel="保存"
-        disabled={!ready}
         onConfirm={() => {
-          if (!edit || !period || !ready) return;
-          move.mutate({ ...period, r: edit.r, purpose: order?.purpose, quoteId: quote.data?.quoteId });
+          const v = edit!;
+          if (!(Date.parse(v.end) > Date.parse(v.start))) {
+            setError("结束时间要晚于开始时间");
+            return;
+          }
           setEdit(null);
+          move.mutate(v);
         }}
       >
         {edit && (
           <div className="grid gap-2 sm:grid-cols-2">
             <Field label="开始">
-              <Input type="datetime-local" aria-label="开始" value={edit.start} disabled={switched || edit.r.phase === "Active"} onChange={(e) => setEdit({ ...edit, start: e.target.value })} />
+              <Input type="datetime-local" aria-label="开始" value={edit.start} disabled={edit.r.phase === "Active"} onChange={(e) => setEdit({ ...edit, start: e.target.value })} />
             </Field>
             <Field label="结束">
               <Input type="datetime-local" aria-label="结束" value={edit.end} onChange={(e) => setEdit({ ...edit, end: e.target.value })} />
             </Field>
-            <p className="text-[11px] text-muted sm:col-span-2">
-              北京时间，每格 {ru ? span(edit.r.resourceType ? ru.creditGranularitySeconds ?? 3600 : ru.granularitySeconds) : ""}。
-              {switched ? "集群预约模式已切换，原预约已停用。" : "进行中的预约不能改开始时间。"}
-            </p>
-            {edit.r.resourceType && <div className="sm:col-span-2"><CreditPurpose value={edit.purpose} onChange={(purpose) => setEdit({ ...edit, purpose })} /></div>}
-            {order && <div className="sm:col-span-2"><QuoteSummary quote={quote.data} error={quote.error} edit forUser={edit.r.user} /></div>}
-            {!period && <p className="text-fail sm:col-span-2">结束时间要晚于开始时间</p>}
+            <p className="text-[11px] text-muted sm:col-span-2">按每格 {ru ? span(ru.granularitySeconds) : ""} 对齐；进行中的预约只能改结束时间。</p>
           </div>
         )}
       </ConfirmDialog>

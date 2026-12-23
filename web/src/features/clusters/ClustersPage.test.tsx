@@ -134,27 +134,6 @@ describe("集群 page", () => {
     fireEvent.click(box);
     await waitFor(() => expect(calls.find((c) => c.method === "PATCH")?.body).toBe(JSON.stringify({ partialReservations: true })));
   });
-  it("overrides the shared credit mode and can restore inheritance, keeping the partial setting", async () => {
-    const calls = stubFetch({
-      "GET /api/admin/clusters": { items: [
-        { ...mulan, creditReservations: true, creditReservationsOverride: true, partialReservations: true },
-        { ...mulan, name: "st2", displayName: "", creditReservations: false },
-      ] },
-      "PATCH /api/admin/clusters/mulan": {},
-      "PATCH /api/admin/clusters/st2": {},
-    });
-    renderWithProviders(<ClustersPage />);
-    const toggle = (await screen.findByLabelText("mulan 配额制预约")) as HTMLSelectElement;
-    const partial = screen.getByLabelText("mulan 可按卡/核预约") as HTMLInputElement;
-    expect(toggle.value).toBe("true");
-    expect(partial.disabled && partial.checked).toBe(true);
-    fireEvent.change(toggle, { target: { value: "default" } });
-    await waitFor(() => expect(toggle.disabled).toBe(false));
-    fireEvent.change(screen.getByLabelText("st2 配额制预约"), { target: { value: "true" } });
-    await waitFor(() => expect(calls.filter((c) => c.method === "PATCH").map((c) => JSON.parse(c.body!))).toEqual([
-      { creditReservations: null }, { creditReservations: true },
-    ]));
-  });
   it("a cluster's partitions are edited: names apart by spaces or commas, saved when left", async () => {
     const calls = stubFetch({
       "GET /api/admin/clusters": { items: [mulan, { ...mulan, name: "st2", displayName: "", partitions: ["gpu"] }] },

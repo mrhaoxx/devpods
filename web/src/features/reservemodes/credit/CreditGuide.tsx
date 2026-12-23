@@ -1,6 +1,6 @@
 import * as Dialog from "@radix-ui/react-dialog";
-import type { ReservationRules } from "../../data/api";
-import { fmtSpan, resourceLabels } from "../../lib/reservations";
+import type { ReservationRules } from "./api";
+import { fmtSpan, resourceLabels } from "./lib";
 import { credits } from "./Credits";
 
 const hour = (h: number) => `${String(h).padStart(2, "0")}:00`;

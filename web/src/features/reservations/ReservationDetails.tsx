@@ -6,15 +6,9 @@
 import * as Dialog from "@radix-ui/react-dialog";
 import type { Reservation } from "../../data/api";
 import { Button } from "../../design/Button";
-import { fmtAmount, fmtSpan, fmtTime, reservationAccount, reservationName } from "../../lib/reservations";
-import { credits } from "./Credits";
+import { fmtAmount, fmtSpan, fmtTime } from "../../lib/reservations";
 
-export const phaseLabel: Record<Reservation["phase"], string> = {
-  Upcoming: "即将开始",
-  Active: "进行中",
-  Ended: "已结束",
-  Cancelled: "已取消",
-};
+export const phaseLabel: Record<Reservation["phase"], string> = { Upcoming: "即将开始", Active: "进行中", Ended: "已结束", Cancelled: "已取消" };
 
 export function ReservationDetails({
   b,
@@ -40,28 +34,20 @@ export function ReservationDetails({
     <Dialog.Root open onOpenChange={(o) => !o && onClose()}>
       <Dialog.Portal>
         <Dialog.Overlay className="fixed inset-0 z-40 bg-black/30" />
-        <Dialog.Content
-          aria-describedby={undefined}
-          className="fixed left-1/2 top-1/4 z-50 w-[min(92vw,420px)] -translate-x-1/2 space-y-3 rounded-lg border border-line bg-surface p-4 shadow-xl"
-        >
+        <Dialog.Content aria-describedby={undefined} className="fixed left-1/2 top-1/4 z-50 w-[min(92vw,420px)] -translate-x-1/2 space-y-3 rounded-lg border border-line bg-surface p-4 shadow-xl">
           <Dialog.Title className="text-sm font-semibold">
-            {b.node} · {b.mine ? "我的预约" : `${reservationName(b)} 的预约`}
+            {b.node} · {b.mine ? "我的预约" : `${b.user} 的预约`}
           </Dialog.Title>
           <dl className="space-y-1.5 text-xs">
             {row("机器", <span className="mono">{b.cluster ? `${b.cluster} · ${b.node}` : b.node}</span>)}
-            {row("预约人", reservationAccount(b))}
-            {b.phase === "Cancelled" && Date.parse(b.end) <= Date.parse(b.start)
-              ? row("计划开始", fmtTime(b.start))
-              : row(
-                  "时间",
-                  <>
-                    {fmtTime(b.start)} – {fmtTime(b.end)}（{fmtSpan(Date.parse(b.end) - Date.parse(b.start))}）
-                  </>,
-                )}
+            {row("预约人", b.user)}
+            {row(
+              "时间",
+              <>
+                {fmtTime(b.start)} – {fmtTime(b.end)}（{fmtSpan(Date.parse(b.end) - Date.parse(b.start))}）
+              </>,
+            )}
             {row("资源", fmtAmount(b))}
-            {b.channel && row("预约方式", b.channel === "priority" ? "优先预约" : "开放预约")}
-            {b.paidUnits != null && row("本机实付", `${credits(b.paidUnits)} Credit`)}
-            {b.bookingId && row("订单号", <span className="mono break-all">{b.bookingId}</span>)}
             {row("状态", phaseLabel[b.phase] + (b.phase === "Cancelled" && b.cancelledBy ? `，由 ${b.cancelledBy} 取消` : ""))}
             {row("用途", b.purpose ? b.purpose : <span className="text-faint">—</span>)}
           </dl>

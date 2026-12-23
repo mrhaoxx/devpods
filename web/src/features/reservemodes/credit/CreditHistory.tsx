@@ -1,11 +1,11 @@
 import { useState } from "react";
 import { useQuery } from "@tanstack/react-query";
-import { listMyReservations, type Reservation } from "../../data/api";
-import { Badge } from "../../design/Badge";
-import { Button } from "../../design/Button";
-import { EmptyState } from "../../design/EmptyState";
-import { Notice } from "../../design/Form";
-import { fmtAmount, fmtTime } from "../../lib/reservations";
+import { listMyReservations, type Reservation } from "./api";
+import { Badge } from "../../../design/Badge";
+import { Button } from "../../../design/Button";
+import { EmptyState } from "../../../design/EmptyState";
+import { Notice } from "../../../design/Form";
+import { fmtAmount, fmtTime } from "./lib";
 import { credits } from "./Credits";
 import { live, nodeKey } from "./creditSlots";
 import { phaseLabel } from "./ReservationDetails";

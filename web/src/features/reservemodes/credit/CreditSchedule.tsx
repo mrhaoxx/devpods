@@ -1,9 +1,9 @@
 import { useLayoutEffect, useRef, useState, type CSSProperties, type PointerEvent } from "react";
-import type { NodeChoice, Reservation, ResourceType } from "../../data/api";
-import { keyOf } from "../../data/cluster";
-import { Button } from "../../design/Button";
-import { EmptyState } from "../../design/EmptyState";
-import { dayStart, fmtDay, fmtTime, isWhole, reservationAccount, reservationName, resourceLabels } from "../../lib/reservations";
+import type { NodeChoice, Reservation, ResourceType } from "./api";
+import { keyOf } from "../../../data/cluster";
+import { Button } from "../../../design/Button";
+import { EmptyState } from "../../../design/EmptyState";
+import { dayStart, fmtDay, fmtTime, isWhole, reservationAccount, reservationName, resourceLabels } from "./lib";
 import { clock, DAY, HOUR, periodText, permits, price, windowAt, type Hour, type Period, type holdsFor } from "./creditSlots";
 import { credits } from "./Credits";
 

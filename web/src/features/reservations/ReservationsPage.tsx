@@ -1,8 +1,8 @@
 // 节点预约 (UI spec §5.7; access control design §12): a timeline of the
 // reservable machines the access rules ask me a reservation for — drag to
 // reserve, click a block of your own to change or release it — plus the
-// list of my reservations and a plain form (the keyboard path). This
-// page shows the clusters currently using legacy reservations only.
+// list of my reservations and a plain form (the keyboard path). A
+// reservation is a permit, not a hold: they may overlap, drawn in lanes.
 import { clusterSeg, keyOf, refOfKey } from "../../data/cluster";
 import { useNavigate } from "react-router-dom";
 import { useClusterFilter } from "../../data/clusterFilter";
@@ -17,8 +17,6 @@ import {
   listReservations,
   patchReservation,
   type NodeChoice,
-  type CreditOrder,
-  type ResourceType,
   type Reservation,
   type ReservationRules,
 } from "../../data/api";
@@ -40,7 +38,6 @@ import { useTopic } from "../../data/ws/hooks";
 import { useSecond } from "../../design/Clock";
 import { LiveMark } from "../../design/LiveMark";
 import { MineStrip } from "./MineStrip";
-import { CreditPurpose, CreditResource, QuoteSummary, useCreditQuote, validCreditPurpose } from "./Credits";
 import { LoadMore } from "../audit/common";
 import {
   type Amount,
@@ -58,10 +55,7 @@ import {
   fmtTime,
   fromInput,
   fromNow,
-  isWhole,
   periodError,
-  reservationAccount,
-  reservationName,
   selection,
   slotStart,
   stackBand,
@@ -91,7 +85,7 @@ type Ask = { gpu?: number; cpu?: number };
 const wholeAsk = (a: Ask) => a.gpu == null && a.cpu == null;
 
 /** node: the node's key, <cluster>/<name> in a console of several clusters */
-export type Draft = { node: string; start: number; end: number; edit?: Reservation; nodes?: string[] };
+type Draft = { node: string; start: number; end: number; edit?: Reservation; nodes?: string[] };
 const MINUTE = 60_000;
 const HOUR = 60 * MINUTE;
 const nodeKey = (b: Reservation) => keyOf({ cluster: b.cluster, name: b.node });
@@ -147,8 +141,8 @@ function mineColumns(user: () => string, actions: (b: Reservation) => React.Reac
   ];
 }
 
-/** Create a legacy reservation, or edit a reservation under its original rules. */
-export function ReserveDialog({
+/** The form: new reservation, move (not started) or move the end of one that has started. */
+function ReserveDialog({
   draft,
   nodes,
   blocks,
@@ -175,8 +169,8 @@ export function ReserveDialog({
   const [node, setNode] = useState(draft.node);
   const ref = refOfKey(node);
   const several = nodes.some((n) => n.cluster);
+  // a new one may be for several machines at once: one reservation each
   const [picked, setPicked] = useState<string[]>(draft.nodes ?? [draft.node]);
-  const credit = !!edit?.resourceType;
   // amounts only while every machine asked for is of a cluster that allows parts
   const partial = (edit ? [node] : picked).every((k) => partialIn(refOfKey(k).cluster));
   const [outcome, setOutcome] = useState<{ made: number; failed: { key: string; why: string }[] } | null>(null);
@@ -187,7 +181,7 @@ export function ReserveDialog({
   const [error, setError] = useState<string | null>(null);
   const [purpose, setPurpose] = useState(edit?.purpose ?? "");
   const [forUser, setForUser] = useState("");
-  const g = (credit ? rules.creditGranularitySeconds ?? 3600 : rules.granularitySeconds) * 1000;
+  const g = rules.granularitySeconds * 1000;
   // the system's own pickers (no step: Safari's handles it badly); what
   // is typed is rounded out to whole steps, and the period said below
   const [start, setStart] = useState(toInput(draft.start));
@@ -195,34 +189,20 @@ export function ReserveDialog({
   const s = active ? Date.parse(edit!.start) : slotStart(fromInput(start), g);
   const rawEnd = fromInput(end);
   const e = Number.isNaN(rawEnd) ? NaN : slotStart(rawEnd + g - 1, g);
-  const problem = (() => {
-    if (!edit && picked.some((k) => !nodes.some((n) => keyOf(n) === k))) return "可预约节点已变化，请重新选择。";
-    if (!active) {
-      // Credit windows depend on the order and the account. The quote decides them.
-      return periodError(s, e, credit ? { ...rules, granularitySeconds: g / 1000, maxAdvanceSeconds: 0, maxDurationSeconds: 0 } : rules, now);
-    }
-    if (Number.isNaN(e)) return "请填写结束时间";
-    if (e <= now) return "结束时间要在现在之后（要立刻结束请提前释放）";
-    if (!credit && rules.maxDurationSeconds > 0 && e - s > rules.maxDurationSeconds * 1000) return `单次最长 ${fmtSpan(rules.maxDurationSeconds * 1000)}`;
-    return null;
-  })();
-  const period = { node: ref.name, start: Number.isFinite(s) ? new Date(s).toISOString() : "", end: Number.isFinite(e) ? new Date(e).toISOString() : "" };
+  const problem = active
+    ? Number.isNaN(e)
+      ? "请填写结束时间"
+      : e <= now
+        ? "结束时间要在现在之后（要立刻结束请提前释放）"
+        : rules.maxDurationSeconds > 0 && e - Date.parse(edit!.start) > rules.maxDurationSeconds * 1000
+          ? `单次最长 ${fmtSpan(rules.maxDurationSeconds * 1000)}`
+          : null
+    : periodError(s, e, rules, now);
+  const period = { node: ref.name, start: new Date(s).toISOString(), end: new Date(e).toISOString() };
   // how much of the machine: the whole of it when that time is free, else
   // the most offered that fits (an edit: what it holds)
   const blocksOf = (k: string) => blocks.filter((b) => nodeKey(b) === k);
   const nodeOf = (k: string) => nodes.find((n) => keyOf(n) === k);
-  const [resourceType, setResource] = useState<ResourceType>(edit?.resourceType ?? "whole");
-  const changed = edit && (Date.parse(edit.start) !== s || Date.parse(edit.end) !== e || edit.resourceType !== resourceType);
-  const order: CreditOrder | undefined = edit?.resourceType && !problem && changed
-    ? {
-        targets: [{ cluster: edit.cluster, node: edit.node }],
-        id: edit.id, start: period.start, end: period.end, resourceType,
-        purpose: purpose.trim(),
-      }
-    : undefined;
-  const quote = useCreditQuote(order);
-  const ready = !problem && picked.length > 0 && (!credit || validCreditPurpose(purpose))
-    && (!order || (!!quote.data && !quote.isError && !quote.isFetching));
   const first = nodeOf(edit ? node : (picked[0] ?? draft.node)) ?? nodeOf(draft.node);
   const cap: Amount = first ? capOf(first) : { gpu: 0, cpu: 0 };
   const offered = presets(cap);
@@ -279,7 +259,7 @@ export function ReserveDialog({
   };
   // what is free on each machine in that time, beside the others (not the
   // one being changed) — to say whether this one will overlap them: it may
-  const rooms = credit || Number.isNaN(e) || problem
+  const rooms = Number.isNaN(e) || problem
     ? []
     : (edit ? [node] : picked).flatMap((k) => {
         const n = nodeOf(k);
@@ -308,14 +288,11 @@ export function ReserveDialog({
     mutationFn: async () => {
       if (edit) {
         // only what was changed
-        const body: Parameters<typeof patchReservation>[1] = {};
+        const body: { start?: string; end?: string; purpose?: string; gpu?: number; cpu?: number; whole?: boolean } = {};
         if (!active && s !== Date.parse(edit.start)) body.start = period.start;
         if (e !== Date.parse(edit.end)) body.end = period.end;
-        if (order || purpose.trim() !== (edit.purpose ?? "")) body.purpose = purpose.trim();
-        if (order && quote.data) {
-          body.resourceType = order.resourceType;
-          body.quoteId = quote.data.quoteId;
-        } else if (!credit && ((ask.gpu ?? null) !== (edit.gpu ?? null) || (ask.cpu ?? null) !== (edit.cpu ?? null))) {
+        if (purpose.trim() !== (edit.purpose ?? "")) body.purpose = purpose.trim();
+        if ((ask.gpu ?? null) !== (edit.gpu ?? null) || (ask.cpu ?? null) !== (edit.cpu ?? null)) {
           if (wholeAsk(ask)) body.whole = true;
           else Object.assign(body, { gpu: ask.gpu ?? 0, ...(ask.cpu != null ? { cpu: ask.cpu } : {}) });
         }
@@ -341,22 +318,19 @@ export function ReserveDialog({
       setOutcome(r);
       setPicked(r.failed.map((f) => f.key));
     },
-    onError: (err) => {
-      setError(apiMessage(err, !partial));
-      if (credit) void qc.invalidateQueries({ queryKey: ["reservations"] });
-    },
+    onError: (err) => setError(apiMessage(err, !partial)),
   });
   return (
     <Dialog.Root open onOpenChange={(o) => !o && onClose()}>
       <Dialog.Portal>
         <Dialog.Overlay className="fixed inset-0 z-40 bg-black/30" />
-        <Dialog.Content aria-describedby={undefined} className="fixed left-1/2 top-4 z-50 max-h-[calc(100dvh-2rem)] w-[min(92vw,520px)] -translate-x-1/2 space-y-3 overflow-y-auto rounded-lg border border-line bg-surface p-4 shadow-xl sm:top-[10vh] sm:max-h-[80vh]">
+        <Dialog.Content aria-describedby={undefined} className="fixed left-1/2 top-4 z-50 max-h-[calc(100dvh-2rem)] w-[min(92vw,440px)] -translate-x-1/2 space-y-3 overflow-y-auto rounded-lg border border-line bg-surface p-4 shadow-xl sm:top-[10vh] sm:max-h-[80vh]">
           <Dialog.Title className="text-sm font-semibold">{edit ? "修改预约" : "预约节点"}</Dialog.Title>
           <form
             className="space-y-3"
             onSubmit={(ev) => {
               ev.preventDefault();
-              if (!ready || save.isPending) return;
+              if (problem) return;
               save.mutate();
             }}
           >
@@ -412,9 +386,6 @@ export function ReserveDialog({
                 <Input aria-label="结束" type="datetime-local" value={end} onChange={(ev) => (setEnd(ev.target.value), touch())} />
               </Field>
             </div>
-            {credit ? (
-              <CreditResource value={resourceType} onChange={(v) => { setResource(v); touch(); }} cpuOnly={first?.gpuTotal === 0} />
-            ) : (
             <div className="space-y-1">
               <div className="text-xs font-medium">
                 {partial
@@ -490,14 +461,9 @@ export function ReserveDialog({
                 </p>
               ))}
             </div>
-            )}
-            {credit ? (
-              <CreditPurpose value={purpose} onChange={(value) => { setPurpose(value); touch(); }} />
-            ) : (
-              <Field label="用途（选填）">
-                <Input aria-label="用途" value={purpose} maxLength={200} placeholder="例如：跑 sglang 基准" onChange={(ev) => (setPurpose(ev.target.value), touch())} />
-              </Field>
-            )}
+            <Field label="用途（选填）">
+              <Input aria-label="用途" value={purpose} maxLength={200} placeholder="例如：跑 sglang 基准" onChange={(ev) => (setPurpose(ev.target.value), touch())} />
+            </Field>
             {forOthers && !edit && (
               <Field label="为谁预约" hint="留空为自己；对方要能使用这台机器">
                 <Input aria-label="为谁预约" className="mono" value={forUser} placeholder="用户名" onChange={(ev) => (setForUser(ev.target.value), touch())} />
@@ -510,10 +476,9 @@ export function ReserveDialog({
             )}
             <p className="text-[11px] text-muted">
               北京时间，{fmtSpan(g)}一档，不在整档上的时间自动取整
-              {!credit && rules.maxDurationSeconds > 0 && `，单次最长 ${fmtSpan(rules.maxDurationSeconds * 1000)}`}
-              {!credit && rules.maxAdvanceSeconds > 0 && `，最多提前 ${fmtSpan(rules.maxAdvanceSeconds * 1000)}`}。
+              {rules.maxDurationSeconds > 0 && `，单次最长 ${fmtSpan(rules.maxDurationSeconds * 1000)}`}
+              {rules.maxAdvanceSeconds > 0 && `，最多提前 ${fmtSpan(rules.maxAdvanceSeconds * 1000)}`}。
             </p>
-            {order && <QuoteSummary quote={quote.data} error={quote.error} edit forUser={edit?.user} />}
             {problem && <Notice>{problem}</Notice>}
             {error && <Notice>{error}</Notice>}
             {outcome && (
@@ -542,7 +507,7 @@ export function ReserveDialog({
               <Dialog.Close asChild>
                 <Button type="button">取消</Button>
               </Dialog.Close>
-              <Button type="submit" variant="primary" disabled={!ready || save.isPending}>
+              <Button type="submit" variant="primary" disabled={!!problem || save.isPending || (!edit && picked.length === 0)}>
                 {edit ? "保存" : picked.length > 1 ? `预约 ${picked.length} 台` : "预约"}
               </Button>
             </div>
@@ -576,6 +541,7 @@ function Row({
   from,
   to,
   now,
+  gran,
   index,
   sel,
   bad,
@@ -594,6 +560,7 @@ function Row({
   from: number;
   to: number;
   now: number;
+  gran: number;
   /** this row's place: what a drag across rows reads */
   index: number;
   /** the time a drag picks, when the drag takes this row in */
@@ -605,6 +572,7 @@ function Row({
   trackW: number;
   onPick: (b: Reservation) => void;
 }) {
+  void gran;
   const pct = (t: number) => `${Math.min(100, Math.max(0, ((t - from) / (to - from)) * 100))}%`;
   const cap = capOf(node);
   // each machine is a GPU band (when it has cards) and a CPU band: a
@@ -620,7 +588,7 @@ function Row({
     const split =
       partial ||
       // one of part left from when parts were allowed, still in the window
-      blocks.some((b) => !b.job && !isWhole(b) && Date.parse(b.end) > from) ||
+      blocks.some((b) => !b.job && (b.gpu != null || b.cpu != null) && Date.parse(b.end) > from) ||
       // a queue job of cores and no cards on a machine of cards: its CPU band shows it
       (cap.gpu > 0 && blocks.some((b) => !!b.job && !((b.gpu ?? 0) > 0)));
     const shown = split ? out : out.slice(0, 1).map((band) => ({ ...band, h: Math.max(band.h, 36) }));
@@ -697,17 +665,17 @@ function Row({
                   ...(b.job ? { backgroundImage: "repeating-linear-gradient(135deg, var(--color-line) 0 2px, transparent 2px 7px)" } : {}),
                 };
                 const title = b.job
-                  ? `队列任务 ${b.job.id}${b.job.title ? ` · ${b.job.title}` : ""}：${reservationAccount(b)} · ${fmtAmount(b)} · 最晚到 ${fmtTime(b.end)}${
+                  ? `队列任务 ${b.job.id}${b.job.title ? ` · ${b.job.title}` : ""}：${b.user} · ${fmtAmount(b)} · 最晚到 ${fmtTime(b.end)}${
                       b.job.preemptible ? "\n可被抢占：预约开始时它会重新排队" : "\n不可抢占：预约要给它留出空间"
                     }`
-                  : `${reservationAccount(b)}：${fmtTime(b.start)} – ${fmtTime(b.end)}（${phaseLabel[b.phase]}）· ${fmtAmount(b)}${bad ? " · 超出机器容量" : ""}${b.purpose ? `\n${b.purpose}` : ""}`;
+                  : `${b.user}：${fmtTime(b.start)} – ${fmtTime(b.end)}（${phaseLabel[b.phase]}）· ${fmtAmount(b)}${bad ? " · 超出机器容量" : ""}${b.purpose ? `\n${b.purpose}` : ""}`;
                 const hover = { onMouseEnter: () => setHot(b.id), onMouseLeave: () => setHot(null) };
                 const common = { "data-res": b.id, "data-hot": hot === b.id ? "true" : undefined, title, style, ...hover };
                 if (primary(b) !== band.key)
                   return <div key={b.id} aria-hidden {...common} onClick={() => onPick(b)} className={`pointer-events-auto absolute cursor-pointer overflow-hidden rounded border ${cls}`} />;
                 const text = b.job
-                  ? `${b.job.preemptible ? "⚡" : ""}队列 ${b.job.id} · ${reservationName(b)} · 至 ${fmtClock(b.end)}`
-                  : `${reservationName(b)} · ${fmtClock(b.start)}–${fmtClock(b.end)}${b.purpose ? ` · ${b.purpose}` : ""}`;
+                  ? `${b.job.preemptible ? "⚡" : ""}队列 ${b.job.id} · ${b.mine ? "我" : b.user} · 至 ${fmtClock(b.end)}`
+                  : `${b.mine ? "我" : b.user} · ${fmtClock(b.start)}–${fmtClock(b.end)}${b.purpose ? ` · ${b.purpose}` : ""}`;
                 return (
                   <button
                     key={b.id}
@@ -804,18 +772,17 @@ export function ReservationsPage() {
   // the socket away, asked for every 30 s
   const winFrom = new Date(listFrom).toISOString();
   const winTo = new Date(to).toISOString();
-  const queryKey = ["reservations", "legacy", winFrom, winTo];
-  const { fed } = useTopic({ topic: "reservations", params: { from: winFrom, to: winTo, mode: "legacy" }, queryKey, enabled: !!rules.data });
+  const { fed } = useTopic({ topic: "reservations", params: { from: winFrom, to: winTo }, queryKey: ["reservations", winFrom, winTo], enabled: !!rules.data });
   const q = useQuery({
-    queryKey,
-    queryFn: () => listReservations(winFrom, winTo, "legacy"),
+    queryKey: ["reservations", winFrom, winTo],
+    queryFn: () => listReservations(winFrom, winTo),
     refetchInterval: fed ? false : 30_000,
     enabled: !!rules.data,
   });
   // my reservations, of any time: a page at a time, the latest first
   const mineQ = useInfiniteQuery({
-    queryKey: ["reservations", "mine", "legacy"],
-    queryFn: ({ pageParam }) => listMyReservations(pageParam || undefined, 50, "legacy"),
+    queryKey: ["reservations", "mine"],
+    queryFn: ({ pageParam }) => listMyReservations(pageParam || undefined),
     initialPageParam: "",
     getNextPageParam: (last) => last.next || undefined,
     refetchInterval: 30_000,
@@ -825,14 +792,12 @@ export function ReservationsPage() {
   // here or elsewhere): their list of all times is asked for again
   const mineSig = (q.data?.items ?? [])
     .filter((b) => b.mine)
-    .map((b) => `${b.id}|${b.start}|${b.end}|${b.phase}|${b.resourceType}|${b.paidUnits}`)
+    .map((b) => `${b.id}|${b.start}|${b.end}|${b.phase}`)
     .join(",");
   const mineWas = useRef<string | null>(null);
   useEffect(() => {
     if (!q.data) return;
-    if (mineWas.current !== null && mineWas.current !== mineSig) {
-      void qc.invalidateQueries({ queryKey: ["reservations", "mine", "legacy"] });
-    }
+    if (mineWas.current !== null && mineWas.current !== mineSig) void qc.invalidateQueries({ queryKey: ["reservations", "mine"] });
     mineWas.current = mineSig;
   }, [mineSig, q.data, qc]);
   const { matches } = useClusterFilter();
@@ -863,20 +828,15 @@ export function ReservationsPage() {
   if (rules.isError) return <EmptyState tone="error" title="节点预约不可用" hint={apiMessage(rules.error)} />;
   if (!rules.data || !me) return <EmptyState title="加载中…" />;
   const g = rules.data.granularitySeconds * 1000;
-  // The server filters by the cluster's current mode. A missing map is
-  // an older server, while an empty map means there are no legacy clusters.
-  const visible = (r: { cluster?: string }) =>
-    !!q.data && (q.data.credit == null || q.data.credit[r.cluster ?? ""] === false) && matches(r);
-  const all = (q.data?.items ?? []).filter((b) => !b.resourceType && visible(b));
+  const all = (q.data?.items ?? []).filter(matches);
   const live = all.filter((b) => b.phase !== "Cancelled");
   // what running queue jobs hold, drawn beside the reservations; one that
   // may not be stopped also leaves less to reserve
-  const holds: Reservation[] = (q.data?.jobs ?? []).filter(visible).map((h) => ({
+  const holds: Reservation[] = (q.data?.jobs ?? []).filter(matches).map((h) => ({
     cluster: h.cluster,
     id: `job-${h.id}-${h.rank}`,
     node: h.node,
     user: h.owner,
-    displayName: h.displayName,
     start: h.start,
     end: h.end,
     phase: "Active",
@@ -887,7 +847,7 @@ export function ReservationsPage() {
   }));
   const pick = (b: Reservation) => (b.job ? nav(`/queue/${clusterSeg(b.cluster)}/${b.job.id}`) : setPicked(b));
   // the reservable machines I may use, whether I need a reservation there or not
-  const nodes = (nodesQ.data?.items ?? []).filter((n) => n.reservable && (n.access !== "denied" || n.manageReservations) && visible(n));
+  const nodes = (nodesQ.data?.items ?? []).filter((n) => n.reservable && (n.access !== "denied" || n.manageReservations) && matches(n));
   // a machine read-only to the viewer is a row of the timeline (its reservations are theirs to see), not one to reserve
   const canReserve = (n: NodeChoice | undefined) => !!n && (n.access !== "view" || !!n.manageReservations);
   const reservable = nodes.filter(canReserve);
@@ -896,7 +856,7 @@ export function ReservationsPage() {
     const m = q.data?.partial;
     return m ? (m[cluster ?? ""] ?? false) : true;
   };
-  const mine = (mineQ.data?.pages.flatMap((p) => p.items) ?? []).filter((b) => b.mine && !b.resourceType && visible(b));
+  const mine = (mineQ.data?.pages.flatMap((p) => p.items) ?? []).filter((b) => b.mine && matches(b));
   const cancelAll = async (rows: Reservation[], clear: () => void) => {
     setBulkCancel(null);
     await bulk.run("取消预约", rows, (b) => deleteReservation(b).catch((e) => Promise.reject(new Error(apiMessage(e)))), (b) => `${b.node} ${fmtTime(b.start)}`);
@@ -931,10 +891,6 @@ export function ReservationsPage() {
   const open = (b: Reservation) => setDraft({ node: nodeKey(b), start: Date.parse(b.start), end: Date.parse(b.end), edit: b });
   // from the slot now is in, so the reservation covers now: no gap
   const first = slotStart(now, g);
-  const initial = (n: NodeChoice, t: number) => {
-    const start = slotStart(Math.max(now, t), g);
-    return { node: keyOf(n), start, end: start + Math.max(2 * g, HOUR) };
-  };
   const timeAt = (track: HTMLElement, clientX: number) => {
     const r = track.getBoundingClientRect();
     return from + (r.width > 0 ? Math.min(1, Math.max(0, (clientX - r.left) / r.width)) : 0) * (to - from);
@@ -959,16 +915,13 @@ export function ReservationsPage() {
         </div>
         <span className="flex-1" />
         <LiveMark fed={fed} />
-        <Button variant="primary" disabled={!q.data || reservable.length === 0} onClick={() => setDraft(initial(reservable[0], now))}>
+        <Button variant="primary" disabled={reservable.length === 0} onClick={() => setDraft({ node: keyOf(reservable[0]), start: first, end: first + Math.max(2 * g, HOUR) })}>
           预约节点
         </Button>
       </div>
-      {q.isError && <Notice>无法加载预约时间轴，{apiMessage(q.error)} <button type="button" className="underline" onClick={() => void q.refetch()}>重试</button></Notice>}
-      <MineStrip mode="legacy" />
+      <MineStrip />
       <Panel title="时间轴">
-        {q.isLoading || nodesQ.isLoading ? (
-          <EmptyState title="加载中…" />
-        ) : nodes.length === 0 ? (
+        {nodes.length === 0 ? (
           <EmptyState title="没有你能预约的机器" hint={me.admin ? "在「节点」页把节点设为可预约；谁需要预约由「访问控制」的规则决定。" : "还没有向你开放预约的机器。"} />
         ) : (
           <div>
@@ -991,7 +944,7 @@ export function ReservationsPage() {
                 const target = e.target as HTMLElement;
                 const track = target.closest<HTMLElement>("[data-track]");
                 const row = target.closest<HTMLElement>("[data-row]");
-                if (!q.data || target.closest("button, [data-res]") || !track || !row) return;
+                if (target.closest("button, [data-res]") || !track || !row) return;
                 if (e.pointerType === "touch" || e.pointerType === "pen") {
                   // the browser pans on a swipe (finger or pen); a tap (no move) reserves there
                   tap.current = { x: e.clientX, y: e.clientY, track, row: Number(row.dataset.row) };
@@ -1015,7 +968,9 @@ export function ReservationsPage() {
                   const t = tap.current;
                   tap.current = null;
                   if (t && Math.hypot(e.clientX - t.x, e.clientY - t.y) <= 8 && canReserve(nodes[t.row])) {
-                    setDraft(initial(nodes[t.row], timeAt(t.track, t.x)));
+                    const at = Math.max(first, slotStart(timeAt(t.track, t.x), g));
+                    const k = keyOf(nodes[t.row]);
+                    setDraft({ node: k, nodes: [k], start: at, end: at + Math.max(2 * g, HOUR) });
                   }
                   return;
                 }
@@ -1039,6 +994,7 @@ export function ReservationsPage() {
                   to={to}
                   now={now}
                   skew={skew}
+                  gran={g}
                   index={i}
                   sel={dragSel && i >= rowsOf[0] && i <= rowsOf[1] ? dragSel : null}
                   bad={dragBad}
@@ -1104,7 +1060,7 @@ export function ReservationsPage() {
             : "它们都还没开始，直接取消。")}
       </ConfirmDialog>
       {bulk.toast}
-      {draft && (!draft.edit || visible(draft.edit)) && <ReserveDialog key={`${draft.node}-${draft.start}-${draft.edit?.id ?? ""}`} draft={draft} nodes={reservable} blocks={[...live, ...holds.filter((h) => !h.job?.preemptible)]} rules={rules.data} now={now} forOthers={me.admin || !!me.permissions?.manageReservations} partialIn={partialIn} onClose={() => setDraft(null)} />}
+      {draft && <ReserveDialog key={`${draft.node}-${draft.start}-${draft.edit?.id ?? ""}`} draft={draft} nodes={reservable} blocks={[...live, ...holds.filter((h) => !h.job?.preemptible)]} rules={rules.data} now={now} forOthers={me.admin || !!me.permissions?.manageReservations} partialIn={partialIn} onClose={() => setDraft(null)} />}
       {picked && (
         <ReservationDetails
           b={picked}
@@ -1136,8 +1092,7 @@ export function ReservationsPage() {
         {cancel && (
           <>
             {cancel.node}，{fmtTime(cancel.start)} – {fmtTime(cancel.end)}
-            {!cancel.mine && `，预约人 ${reservationAccount(cancel)}`}。
-            {cancel.resourceType && "按原订单逐小时结算，返还不超过实付额度，已过期的部分不恢复。"}
+            {!cancel.mine && `，预约人 ${cancel.user}`}。
             {cancel.phase === "Active" && "释放后，预约人在这台机器上只靠这份预约运行的 DevPod 会被自动休眠。"}
           </>
         )}

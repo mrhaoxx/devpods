@@ -4,13 +4,14 @@
 // typing (the key moves the caret there), nor under a dialog or a menu.
 import { useEffect } from "react";
 import { useLocation, useNavigate } from "react-router-dom";
+import { allModes } from "../features/reservemodes";
 
 /** parentOf: the page a path belongs under (null: a top page). */
 export function parentOf(path: string): string | null {
   const p = path.replace(/\/+$/, "") || "/";
+  for (const m of allModes()) if (m.up[p]) return m.up[p]; // a reservation mode's pages
   if (/^\/devpods\/[^/]+\/[^/]+$/.test(p)) return "/";
   if (/^\/configs\/[^/]+$/.test(p)) return "/configs";
-  if (p === "/credit-reservations/mine") return "/credit-reservations";
   if (/^\/sessions\/[^/]+$/.test(p)) return "/sessions";
   if (/^\/admin\/[^/]+$/.test(p)) return "/admin";
   return null;

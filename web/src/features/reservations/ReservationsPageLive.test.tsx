@@ -36,10 +36,8 @@ describe("ReservationsPage, live", () => {
     act(() => lastWS().open());
     const win = lastWS().subs().find((m) => m.topic === "reservations")!;
     const asked = calls.find((c) => c.url.pathname === "/api/reservations" && c.url.searchParams.get("from"))!;
-    expect(asked.url.searchParams.get("mode")).toBe("legacy");
-    expect(win.params).toEqual({ from: asked.url.searchParams.get("from"), to: asked.url.searchParams.get("to"), mode: "legacy" });
-    expect(calls.find((c) => c.url.pathname === "/api/reservations/next")?.url.searchParams.get("mode")).toBe("legacy");
-    expect(lastWS().subs().find((m) => m.topic === "reservations.mine")?.params).toEqual({ mode: "legacy" });
+    expect(win.params).toEqual({ from: asked.url.searchParams.get("from"), to: asked.url.searchParams.get("to") });
+    expect(lastWS().subs().some((m) => m.topic === "reservations.mine")).toBe(true);
     const mineAsked = () => calls.filter((c) => c.url.pathname === "/api/reservations" && c.url.searchParams.get("mine")).length;
     const before = mineAsked();
     act(() => lastWS().answer("reservations", { items: [block({}), block({ id: "r9", start: "2026-11-12T08:00:00Z", end: "2026-11-12T09:00:00Z" })] }));

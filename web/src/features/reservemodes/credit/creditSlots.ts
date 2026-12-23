@@ -1,6 +1,6 @@
-import type { NodeChoice, Reservation, ReservationRules, ResourceType } from "../../data/api";
-import { keyOf } from "../../data/cluster";
-import { dayStart, fmtClock, fmtDay } from "../../lib/reservations";
+import type { NodeChoice, Reservation, ReservationRules, ResourceType } from "./api";
+import { keyOf } from "../../../data/cluster";
+import { dayStart, fmtClock, fmtDay } from "./lib";
 
 export const HOUR = 3_600_000;
 export const DAY = HOUR * 24;

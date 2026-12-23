@@ -1,3 +1,4 @@
+import "./credit.css";
 import { useEffect, useRef, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link } from "react-router-dom";
@@ -9,25 +10,25 @@ import {
   type NodeChoice,
   type Reservation,
   type ResourceType,
-} from "../../data/api";
-import { keyOf } from "../../data/cluster";
-import { useClusterFilter } from "../../data/clusterFilter";
-import { useMe, useNodeChoices } from "../../data/queries";
-import { useTopic } from "../../data/ws/hooks";
-import { Button } from "../../design/Button";
-import { ConfirmDialog } from "../../design/ConfirmDialog";
-import { EmptyState } from "../../design/EmptyState";
-import { useBulkRun } from "../../design/BulkToast";
-import { LiveMark } from "../../design/LiveMark";
-import { dayStart, fmtTime, slotStart } from "../../lib/reservations";
-import { useNow } from "../../lib/useNow";
+} from "./api";
+import { keyOf } from "../../../data/cluster";
+import { useClusterFilter } from "../../../data/clusterFilter";
+import { useMe, useNodeChoices } from "../../../data/queries";
+import { useTopic } from "../../../data/ws/hooks";
+import { Button } from "../../../design/Button";
+import { ConfirmDialog } from "../../../design/ConfirmDialog";
+import { EmptyState } from "../../../design/EmptyState";
+import { useBulkRun } from "../../../design/BulkToast";
+import { LiveMark } from "../../../design/LiveMark";
+import { dayStart, fmtTime, slotStart } from "./lib";
+import { useNow } from "../../../lib/useNow";
 import { credits, CreditLedger, CreditSummary, useCreditQuote } from "./Credits";
 import { CreditGuide } from "./CreditGuide";
 import { CreditSchedule } from "./CreditSchedule";
 import { CreditHistory } from "./CreditHistory";
 import { CreditOrderPanel } from "./CreditOrderPanel";
 import { HOUR, holdsFor, nodeKey, permits, type Hour, type Period } from "./creditSlots";
-import { ReserveDialog } from "./ReservationsPage";
+import { ReserveDialog } from "./ReserveDialog";
 import { ReservationDetails } from "./ReservationDetails";
 
 function RefundPreview({ row }: { row: Reservation }) {
@@ -172,7 +173,7 @@ export function CreditReservationsPage({ view = "schedule" }: { view?: "schedule
   const { filter, matches, setFilter } = useClusterFilter();
   const search = filter ? `?cluster=${encodeURIComponent(filter)}` : "";
   const nodesQ = useNodeChoices();
-  const rules = useQuery({ queryKey: ["reservation-rules"], queryFn: getReservationRules, refetchInterval: 60_000, retry: false });
+  const rules = useQuery({ queryKey: ["reservation-rules", "credit"], queryFn: getReservationRules, refetchInterval: 60_000, retry: false });
   const tick = useNow(15_000).getTime();
   const now = rules.data ? Date.parse(rules.data.now) + Math.max(0, tick - rules.dataUpdatedAt) : tick;
   const first = slotStart(now, HOUR);
@@ -192,10 +193,8 @@ export function CreditReservationsPage({ view = "schedule" }: { view?: "schedule
   const [editing, edit] = useState<Reservation>();
   const [cancel, release] = useState<Reservation[]>([]);
   const bulk = useBulkRun();
-  const mode = timeline.data?.credit ?? {};
-  const clusters = Object.keys(mode)
-    .filter((k) => mode[k])
-    .sort();
+  // the clusters in credit that the caller reaches (the rules say)
+  const clusters = [...(rules.data?.clusters ?? [])].sort();
   const account = useQuery({
     queryKey: ["reservations", "credits"],
     queryFn: getReservationCredits,
@@ -203,7 +202,7 @@ export function CreditReservationsPage({ view = "schedule" }: { view?: "schedule
     refetchInterval: 30_000,
     retry: false,
   });
-  const visible = (row: { cluster?: string }) => !!mode[row.cluster ?? ""] && matches(row);
+  const visible = (row: { cluster?: string }) => clusters.includes(row.cluster ?? "") && matches(row);
   const nodes = (nodesQ.data?.items ?? []).filter((n) => n.reservable && (n.access !== "denied" || n.manageReservations) && visible(n));
   const rows = (timeline.data?.items ?? []).filter((r) => r.resourceType && visible(r));
   // A mode change or another browser's booking also affects history and the shared balance.
@@ -244,7 +243,7 @@ export function CreditReservationsPage({ view = "schedule" }: { view?: "schedule
           <LiveMark fed={fed} />
           {mine ? (
             <Link
-              to={"/credit-reservations" + search}
+              to={"/reservations/credit" + search}
               className="inline-flex h-9 items-center rounded-md bg-accent px-3 text-sm font-semibold text-surface hover:bg-accent-hi"
             >
               去预约
@@ -258,7 +257,7 @@ export function CreditReservationsPage({ view = "schedule" }: { view?: "schedule
         <CreditSummary clusters={clusters.filter(Boolean)} account={account}>
           {!mine && (
             <Link
-              to={"/credit-reservations/mine" + search}
+              to={"/reservations/credit/mine" + search}
               className="inline-flex h-8 items-center gap-1.5 rounded-md border border-line-strong bg-surface px-3 font-medium text-accent hover:bg-accent-soft"
             >
               我的预约与额度 <span aria-hidden="true">→</span>
