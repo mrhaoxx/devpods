@@ -441,3 +441,22 @@ func TestModeFailureStaysInItsClusters(t *testing.T) {
 		t.Errorf("the failing mode's ends carried out: rounds %v ends %v", rounds, ends)
 	}
 }
+
+// TestBasicNextAsMain: basic's /next says its rows as main did — no
+// cluster (a mode's add theirs through Decorate).
+func TestBasicNextAsMain(t *testing.T) {
+	w, now := modeWorld(t, "nextmain")
+	basicRow(t, w, "nextmain-now", "a", "nextmain-a1", "alice", now.Add(-time.Hour), now.Add(time.Hour))
+	w.until("alice's current", func() bool {
+		_, out, _ := w.call("alice", "GET", "/api/reservations/next", "")
+		return out["current"] != nil
+	})
+	_, out, _ := w.call("alice", "GET", "/api/reservations/next", "")
+	if cur := out["current"].(map[string]any); cur["cluster"] != nil {
+		t.Errorf("basic's next says a cluster: %v", cur)
+	}
+	// as main: one's own of every cluster, whichever the path names
+	if _, out, _ := w.call("alice", "GET", "/api/clusters/b/reservations/next", ""); out["current"] == nil {
+		t.Errorf("basic's next of cluster b: %v", out)
+	}
+}

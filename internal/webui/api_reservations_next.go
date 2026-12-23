@@ -61,10 +61,10 @@ func (s *Server) handleNextReservations(w http.ResponseWriter, r *http.Request) 
 		s.writeErr(w, http.StatusInternalServerError, "INTERNAL", err.Error(), nil)
 		return
 	}
-	// the caller's own of the mode asked for (?mode=): read from that mode
-	// itself, as just booked
+	// the caller's own of the mode asked for (?mode=): of a mode whose Live
+	// is a cache, read from that mode itself, as just booked
 	mine := all
-	if mode != nil {
+	if cached(mode) {
 		if mine, err = s.mineOf(ctx, mode, sess.User); err != nil {
 			s.writeErr(w, http.StatusInternalServerError, "INTERNAL", err.Error(), nil)
 			return
@@ -93,10 +93,7 @@ func (s *Server) handleNextReservations(w http.ResponseWriter, r *http.Request) 
 	out := map[string]any{}
 	view := func(nr *devpodv1alpha1.NodeReservation) nextReservation {
 		v := viewOfReservation(nr, sess.User, now)
-		if mode != nil {
-			v.Cluster = nr.Spec.Cluster
-			v.Extra = mode.Decorate(nr, modeSession(sess))
-		}
+		v.Extra = mode.Decorate(nr, modeSession(sess)) // a mode's own fields (credit's: its cluster)
 		v.CanManage = true // one's own
 		return nextReservation{reservationView: v}
 	}
