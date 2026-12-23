@@ -334,10 +334,14 @@ func (s *Server) handleListReservations(w http.ResponseWriter, r *http.Request) 
 			*dst = t
 		}
 	}
-	all, err := s.nodeReservations(r.Context())
-	if err == nil && mode != nil && mine {
-		all, err = s.mineOf(r.Context(), mode, sess.User)
-	}
+	var all []devpodv1alpha1.NodeReservation
+	var err error
+	switch {
+	case mode == nil:
+		all, err = s.nodeReservations(r.Context())
+	case mine:
+		all, err = s.mineOf(r.Context(), mode, sess.User) // a mode's own rows of the caller
+	} // else each cluster's calendar of the mode, below
 	if err != nil {
 		s.writeErr(w, http.StatusInternalServerError, "INTERNAL", err.Error(), nil)
 		return
@@ -447,7 +451,7 @@ func (s *Server) handleListReservations(w http.ResponseWriter, r *http.Request) 
 			}
 			v := viewOfReservation(nr, sess.User, now)
 			if mode != nil {
-				v.Extra = mode.Decorate(nr, sess.User, sess.Admin)
+				v.Extra = mode.Decorate(nr, modeSession(sess))
 			}
 			if mine && !v.Mine {
 				continue

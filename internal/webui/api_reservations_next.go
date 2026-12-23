@@ -95,7 +95,7 @@ func (s *Server) handleNextReservations(w http.ResponseWriter, r *http.Request) 
 		v := viewOfReservation(nr, sess.User, now)
 		if mode != nil {
 			v.Cluster = nr.Spec.Cluster
-			v.Extra = mode.Decorate(nr, sess.User, sess.Admin)
+			v.Extra = mode.Decorate(nr, modeSession(sess))
 		}
 		v.CanManage = true // one's own
 		return nextReservation{reservationView: v}

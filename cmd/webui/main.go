@@ -35,7 +35,6 @@ import (
 	devpodv1alpha1 "github.com/mrhaoxx/devpod/api/v1alpha1"
 	"github.com/mrhaoxx/devpod/internal/gpures"
 	"github.com/mrhaoxx/devpod/internal/webui"
-	"github.com/mrhaoxx/devpod/internal/webui/reservemode"
 )
 
 var scheme = runtime.NewScheme()
@@ -252,7 +251,7 @@ func main() {
 		os.Exit(1)
 	}
 	// the reservation modes enabled besides the console's own (modes.go)
-	if srv.Modes, err = reservemode.NewRegistry(); err != nil {
+	if srv.Modes, err = rf.enabledModes(); err != nil {
 		fatal(err)
 	}
 	if !srv.Modes.Empty() && srv.Reservations == nil {

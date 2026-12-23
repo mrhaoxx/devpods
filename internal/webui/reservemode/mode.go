@@ -84,9 +84,9 @@ type Mode interface {
 	// Mine: user's own rows of every cluster, read from the API server
 	// (a page right after a booking must show it).
 	Mine(ctx context.Context, user string) ([]v1alpha1.NodeReservation, error)
-	// Decorate: the mode's own fields of row's view for viewer, merged
-	// into the console's view of it (nil: none).
-	Decorate(row *v1alpha1.NodeReservation, viewer string, admin bool) map[string]any
+	// Decorate: the mode's own fields of row's view for sess, merged into
+	// the console's view of it (nil: none).
+	Decorate(row *v1alpha1.NodeReservation, sess Session) map[string]any
 	// LimitsInteractive: whether its bookings cap interactive DevPods on
 	// the machine by the share they hold (false: a booking is a permit
 	// only). Queue jobs yield to every row whatever this says.

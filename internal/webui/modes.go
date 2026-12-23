@@ -462,15 +462,20 @@ func (h modeHost) History(ctx context.Context, row *devpodv1alpha1.NodeReservati
 	h.s.reservationHistory(ctx, row, event, names...)
 }
 
-// mineOf: user's own rows of mode m, of the clusters now in m.
+// mineOf: user's own rows of mode m, of the clusters now in m that the
+// request covers (one, when it names one).
 func (s *Server) mineOf(ctx context.Context, m reservemode.Mode, user string) ([]devpodv1alpha1.NodeReservation, error) {
 	rows, err := m.Mine(ctx, user)
 	if err != nil {
 		return nil, err
 	}
+	covered := map[string]bool{}
+	for _, cc := range s.ksc(ctx) {
+		covered[s.resCluster(s.in(ctx, cc))] = true
+	}
 	out := rows[:0]
 	for i := range rows {
-		if s.reaches(ctx, rows[i].Spec.Cluster) && s.inMode(ctx, rows[i].Spec.Cluster, m) {
+		if c := rows[i].Spec.Cluster; covered[c] && s.reaches(ctx, c) && s.inMode(ctx, c, m) {
 			out = append(out, markMode(rows[i], m.Name()))
 		}
 	}
@@ -516,4 +521,18 @@ func (s *Server) switchMode(w http.ResponseWriter, r *http.Request, to *string, 
 		s.writeErr(w, http.StatusServiceUnavailable, "RESERVATION_MODE_BUSY", "暂时无法切换预约方式，请稍后重试", nil)
 	}
 	return c, ok, done
+}
+
+// anyLegacy: whether a cluster's reservations are the console's own — the
+// default mode's, or a cluster's that says so.
+func (s *Server) anyLegacy(ctx context.Context) bool {
+	if d := s.DefaultMode; d == "" || d == reservemode.Legacy {
+		return true // unnamed clusters, and clusters no longer known
+	}
+	for _, cluster := range s.knownClusters(ctx) {
+		if name, paused := s.modeOf(ctx, cluster); !paused && name == reservemode.Legacy {
+			return true
+		}
+	}
+	return false
 }

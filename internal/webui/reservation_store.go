@@ -66,6 +66,9 @@ func (s *Server) nodeReservations(ctx context.Context) ([]devpodv1alpha1.NodeRes
 }
 
 func (s *Server) listReservations(ctx context.Context) ([]devpodv1alpha1.NodeReservation, error) {
+	if !s.Modes.Empty() && !s.anyLegacy(ctx) {
+		return s.withModes(ctx, nil) // no cluster has the console's own reservations
+	}
 	var list devpodv1alpha1.NodeReservationList
 	if err := s.Reader.List(ctx, &list); err != nil {
 		return nil, err
