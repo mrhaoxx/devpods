@@ -502,9 +502,9 @@ describe("shared reservation credit", () => {
     await waitFor(() => expect(calls.find((c) => c.method === "PATCH")?.body).toBe('{"purpose":"新用途 微调"}'));
   });
 
-  it("does not show a legacy order in Credit history after a switch", async () => {
-    const legacy = { ...r, resourceType: undefined, channel: undefined, paidUnits: undefined, bookingId: undefined };
-    stubCredit({ ...stubs, "/api/reservations": { items: [legacy], credit } });
+  it("does not show a basic order in Credit history after a switch", async () => {
+    const basicRow = { ...r, resourceType: undefined, channel: undefined, paidUnits: undefined, bookingId: undefined };
+    stubCredit({ ...stubs, "/api/reservations": { items: [basicRow], credit } });
     renderMine();
     expect(await screen.findByText("暂无配额预约")).toBeTruthy();
     expect(screen.queryByRole("button", { name: "修改" })).toBeNull();

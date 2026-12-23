@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { screen, within } from "@testing-library/react";
 import { MineStrip } from "./MineStrip";
-import { renderWithProviders, stubFetch } from "../../test/render";
+import { renderWithProviders, stubFetch } from "../../../test/render";
 
 const res = (over: object) => ({ id: "r1", node: "m801", user: "alice", start: "2026-11-30T23:00:00Z", end: "2026-12-01T01:12:03Z", phase: "Active", mine: true, canManage: true, ...over });
 

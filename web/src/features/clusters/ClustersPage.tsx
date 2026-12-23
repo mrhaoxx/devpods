@@ -120,7 +120,7 @@ export function ClustersPage() {
     onError: (e) => setError(errText(e)),
     onSettled: refresh,
   });
-  // its reservation mode (reservemode): "" the console's default, legacy, or an enabled mode
+  // its reservation mode (reservemode): "" the console's default, basic, or an enabled mode
   const me = useMe();
   const enabledModes = me.data?.features.reservationModesEnabled ?? [];
   const reservationMode = useMutation({
@@ -144,7 +144,7 @@ export function ClustersPage() {
   if (q.isError) return <EmptyState tone="error" title="无法加载集群" hint={errText(q.error)} />;
   const items = q.data?.items ?? [];
   // the column shows where there is a choice, or a cluster names a mode
-  const showModes = enabledModes.length > 0 || items.some((c) => !!c.reservationMode && c.reservationMode !== "legacy");
+  const showModes = enabledModes.length > 0 || items.some((c) => !!c.reservationMode && c.reservationMode !== "basic");
   return (
     <div className="space-y-3 p-3">
       <header className="flex flex-wrap items-center gap-2">
@@ -242,7 +242,7 @@ export function ClustersPage() {
                           className="!w-auto"
                         >
                           <option value="">默认</option>
-                          <option value="legacy">普通预约</option>
+                          <option value="basic">普通预约</option>
                           {enabledModes.map((m) => (
                             <option key={m} value={m}>
                               {m}

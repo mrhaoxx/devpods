@@ -1,8 +1,8 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { act, render, screen } from "@testing-library/react";
 import { NowLine, ReservationsPage } from "./ReservationsPage";
-import { fakeSocket, lastWS } from "../../test/fakeWS";
-import { renderWithProviders, stubFetch, stubMe } from "../../test/render";
+import { fakeSocket, lastWS } from "../../../test/fakeWS";
+import { renderWithProviders, stubFetch, stubMe } from "../../../test/render";
 
 const now = "2026-11-12T02:10:00Z"; // 10:10 in Shanghai
 const rules = { granularitySeconds: 600, maxDurationSeconds: 0, maxAdvanceSeconds: 1209600, clearNoticeSeconds: 1800, timezone: "Asia/Shanghai", now };

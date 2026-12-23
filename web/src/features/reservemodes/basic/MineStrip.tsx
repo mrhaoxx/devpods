@@ -5,10 +5,10 @@
 // is asked for every 30 s. A cell with nothing to say says so quietly;
 // where it cannot be read at all, the strip is not drawn.
 import { useQuery } from "@tanstack/react-query";
-import { reservationsNext, type NextReservation } from "../../data/api";
-import { useTopic } from "../../data/ws/hooks";
-import { Countdown } from "../../design/Clock";
-import { fmtClock } from "../../lib/reservations";
+import { reservationsNext, type NextReservation } from "../../../data/api";
+import { useTopic } from "../../../data/ws/hooks";
+import { Countdown } from "../../../design/Clock";
+import { fmtClock } from "../../../lib/reservations";
 
 function Cell({ name, children }: { name: string; children: React.ReactNode }) {
   return (

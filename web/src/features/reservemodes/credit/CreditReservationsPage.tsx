@@ -28,8 +28,9 @@ import { CreditSchedule } from "./CreditSchedule";
 import { CreditHistory } from "./CreditHistory";
 import { CreditOrderPanel } from "./CreditOrderPanel";
 import { HOUR, holdsFor, nodeKey, permits, type Hour, type Period } from "./creditSlots";
-import { ReserveDialog } from "./ReserveDialog";
-import { ReservationDetails } from "./ReservationDetails";
+import { ReserveDialog } from "../basic/ReserveDialog";
+import { ReservationDetails } from "../basic/ReservationDetails";
+import { creditDetails, creditForm } from "./forms";
 
 function RefundPreview({ row }: { row: Reservation }) {
   const q = useCreditQuote(
@@ -291,6 +292,7 @@ export function CreditReservationsPage({ view = "schedule" }: { view?: "schedule
       {details && visible(details) && (
         <ReservationDetails
           b={details}
+          variant={creditDetails}
           canManage={details.canManage ?? (details.mine || me.admin)}
           onClose={() => inspect(undefined)}
           onEdit={() => {
@@ -313,6 +315,7 @@ export function CreditReservationsPage({ view = "schedule" }: { view?: "schedule
           now={now}
           forOthers={false}
           partialIn={() => false}
+          variant={creditForm(rules.data)}
           onClose={() => edit(undefined)}
         />
       )}

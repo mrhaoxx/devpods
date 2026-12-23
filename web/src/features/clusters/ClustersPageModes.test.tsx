@@ -12,20 +12,20 @@ describe("集群 page and reservation modes", () => {
   it("each cluster's mode, one naming a mode not enabled flagged paused; choosing one PATCHes it", async () => {
     const calls = stubFetch({
       "GET /api/admin/clusters": { items: [{ ...base, name: "east", reservationMode: "credit", reservationModePaused: true }, { ...base, name: "west" }] },
-      "PATCH /api/admin/clusters/east": { ...base, name: "east", reservationMode: "legacy" },
+      "PATCH /api/admin/clusters/east": { ...base, name: "east", reservationMode: "basic" },
     });
     const me = stubMe({ admin: true, features: { ...stubMe().features, clusters: true, reservations: true, reservationModesEnabled: [] } });
     renderWithProviders(<ClustersPage />, { me });
     await screen.findByText("east");
     const east = within(row("east"));
     expect(east.getByText("未启用的方式：credit")).toBeTruthy();
-    fireEvent.change(east.getByLabelText("east 的预约方式"), { target: { value: "legacy" } });
+    fireEvent.change(east.getByLabelText("east 的预约方式"), { target: { value: "basic" } });
     await waitFor(() => {
       const patch = calls.find((c) => c.method === "PATCH" && c.url.pathname === "/api/admin/clusters/east");
-      expect(patch && JSON.parse(patch.body ?? "{}")).toEqual({ reservationMode: "legacy" });
+      expect(patch && JSON.parse(patch.body ?? "{}")).toEqual({ reservationMode: "basic" });
     });
     const west = within(row("west")).getByLabelText("west 的预约方式") as HTMLSelectElement;
-    expect([...west.options].map((o) => o.value)).toEqual(["", "legacy"]);
+    expect([...west.options].map((o) => o.value)).toEqual(["", "basic"]);
   });
 
   it("an enabled mode is a choice", async () => {
@@ -34,7 +34,7 @@ describe("集群 page and reservation modes", () => {
     renderWithProviders(<ClustersPage />, { me });
     await screen.findByText("east");
     const east = within(row("east")).getByLabelText("east 的预约方式") as HTMLSelectElement;
-    expect([...east.options].map((o) => o.value)).toEqual(["", "legacy", "credit"]);
+    expect([...east.options].map((o) => o.value)).toEqual(["", "basic", "credit"]);
     expect(east.value).toBe("credit");
     expect(screen.queryByText(/未启用的方式/)).toBeNull();
   });

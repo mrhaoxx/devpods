@@ -1,8 +1,10 @@
 // Reservation modes (the console's reservemode): each way of allocating
-// reservable machines besides the console's own brings its pages here,
-// by its name — what the sidebar lists, the routes, the titles.
+// reservable machines brings its pages here, by its name — what the
+// sidebar lists, the routes, the titles. basic, the console's own
+// reservations, is every console's while reservations are on.
 import type { ReactNode } from "react";
 import type { Me } from "../../data/api";
+import { basicUI } from "./basic/ui";
 import { creditUI } from "./credit/ui";
 
 export type ModeItem = { to: string; label: string; icon: string; end?: boolean };
@@ -20,17 +22,25 @@ export type ReservationModeUI = {
   up: Record<string, string>;
 };
 
+/** the built-in mode's name */
+export const builtinMode = "basic";
+
 export const reservationModes: Record<string, ReservationModeUI> = {
+  [builtinMode]: basicUI,
   credit: creditUI,
 };
 
-const known = (names?: string[]) => (names ?? []).map((n) => reservationModes[n]).filter((m): m is ReservationModeUI => !!m);
+const known = (names?: string[]) =>
+  (names ?? []).filter((n) => n !== builtinMode).map((n) => reservationModes[n]).filter((m): m is ReservationModeUI => !!m);
 
-/** modesInUse: the modes clusters me sees use. */
-export const modesInUse = (me: Pick<Me, "features">) => known(me.features.reservationModes);
+/** the built-in mode, while reservations are on */
+const builtin = (me: Pick<Me, "features">) => (me.features.reservations ? [basicUI] : []);
 
-/** modesEnabled: the modes the console has enabled. */
-export const modesEnabled = (me: Pick<Me, "features">) => known(me.features.reservationModesEnabled);
+/** modesInUse: basic while reservations are on, and the modes clusters me sees use. */
+export const modesInUse = (me: Pick<Me, "features">) => [...builtin(me), ...known(me.features.reservationModes)];
+
+/** modesEnabled: basic while reservations are on, and the modes the console has enabled. */
+export const modesEnabled = (me: Pick<Me, "features">) => [...builtin(me), ...known(me.features.reservationModesEnabled)];
 
 /** every mode's pages, titles and parents, whatever is enabled (routes are cheap; the sidebar decides what is shown) */
 export const allModes = () => Object.values(reservationModes);

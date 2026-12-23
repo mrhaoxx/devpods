@@ -31,7 +31,7 @@ export interface AdminCluster extends Cluster {
   joined: boolean;
   /** reservations here may be of part of a machine (cards and cores); else whole machines */
   partialReservations?: boolean;
-  /** the reservation mode it names ("": the console's default, "legacy": the console's own) */
+  /** the reservation mode it names ("": the console's default, "basic": the console's own) */
   reservationMode?: string;
   /** it names a mode the console has not enabled: its reservations are paused */
   reservationModePaused?: boolean;

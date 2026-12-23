@@ -13,7 +13,7 @@ import { Input, Notice } from "../../../design/Form";
 import { fmtAmount, fmtTime, fromInput, toInput } from "./lib";
 import { credits } from "./Credits";
 import { nodeKey } from "./creditSlots";
-import { phaseLabel } from "./ReservationDetails";
+import { phaseLabel } from "../basic/ReservationDetails";
 
 const when = (iso: string) => toInput(Date.parse(iso)).replace("T", " ");
 const tabs = { grants: "额度明细", bookings: "历史预约", entries: "消费流水" };

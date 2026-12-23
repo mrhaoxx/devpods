@@ -11,7 +11,7 @@ const qs = (q: Record<string, string | undefined>) =>
   new URLSearchParams(Object.entries(q).filter(([, v]) => v) as [string, string][]).toString();
 
 export type ResourceType = "gpu" | "cpu" | "whole";
-export type ReservationMode = "legacy" | "credit";
+export type ReservationMode = "basic" | "credit";
 export type ReservationChannel = "priority" | "open";
 
 export type Reservation = base.Reservation & {

@@ -8,7 +8,7 @@ import { Notice } from "../../../design/Form";
 import { fmtAmount, fmtTime } from "./lib";
 import { credits } from "./Credits";
 import { live, nodeKey } from "./creditSlots";
-import { phaseLabel } from "./ReservationDetails";
+import { phaseLabel } from "../basic/ReservationDetails";
 
 export function CreditHistory({
   cluster,

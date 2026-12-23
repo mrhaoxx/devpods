@@ -1,9 +1,9 @@
 // The reservations around now, for the notices on DevPods (reservationNotes):
 // loaded only where reservations are on, again every minute.
 import { useQuery } from "@tanstack/react-query";
-import { getReservationRules, listReservations } from "../../data/api";
-import { useMe } from "../../data/queries";
-import type { ReservationsNow } from "../devpods/status";
+import { getReservationRules, listReservations } from "../data/api";
+import { useMe } from "../data/queries";
+import type { ReservationsNow } from "../features/devpods/status";
 
 export function useReservationsNow(): ReservationsNow | undefined {
   const on = !!useMe().data?.features.reservations;

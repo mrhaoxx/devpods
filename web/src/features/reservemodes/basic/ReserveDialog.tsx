@@ -1,79 +1,78 @@
-// 节点预约 (UI spec §5.7; access control design §12): a timeline of the
-// reservable machines the access rules ask me a reservation for — drag to
-// reserve, click a block of your own to change or release it — plus the
-// list of my reservations and a plain form (the keyboard path). This
-// page shows the clusters currently using legacy reservations only.
-import { clusterSeg, keyOf, refOfKey } from "../../../data/cluster";
-import { useNavigate } from "react-router-dom";
-import { useClusterFilter } from "../../../data/clusterFilter";
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
-import { useInfiniteQuery, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import {
-  ApiFailure,
-  createReservation,
-  deleteReservation,
-  getReservationRules,
-  listMyReservations,
-  listReservations,
-  patchReservation,
-  type NodeChoice,
-  type CreditOrder,
-  type ResourceType,
-  type Reservation,
-  type ReservationRules,
-} from "./api";
-import { useMe, useNodeChoices } from "../../../data/queries";
-import type { ColumnDef, SortingState } from "@tanstack/react-table";
-import { ActionMenu } from "../../../design/ActionMenu";
-import { Badge } from "../../../design/Badge";
-import { useBulkRun } from "../../../design/BulkToast";
-import { DataTable, type RowAction } from "../../../design/DataTable";
-import { copyText } from "../../../design/Copy";
+// The reservation form (节点预约): a new reservation of one or more
+// machines, a move of one that has not started, or a new end of one that
+// has. A reservation mode's own bookings (credit's) take the same form with
+// what the mode adds (ReserveVariant).
+import { keyOf, refOfKey } from "../../../data/cluster";
+import { useEffect, useRef, useState, type ReactNode } from "react";
+import { useMutation, useQueryClient } from "@tanstack/react-query";
+import { ApiFailure, createReservation, patchReservation, type NodeChoice, type Reservation, type ReservationRules } from "../../../data/api";
 import { Button } from "../../../design/Button";
-import { ConfirmDialog } from "../../../design/ConfirmDialog";
-import { phaseLabel, ReservationDetails } from "./ReservationDetails";
-import { EmptyState } from "../../../design/EmptyState";
 import { Field, Input, Notice, Select } from "../../../design/Form";
-import { Panel } from "../../../design/Panel";
-import { useNow } from "../../../lib/useNow";
-import { useTopic } from "../../../data/ws/hooks";
-import { useSecond } from "../../../design/Clock";
-import { LiveMark } from "../../../design/LiveMark";
-import { MineStrip } from "../../reservations/MineStrip";
-import { CreditPurpose, CreditResource, QuoteSummary, useCreditQuote, validCreditPurpose } from "./Credits";
-import { LoadMore } from "../../audit/common";
 import {
   type Amount,
   amountOf,
-  bookedAt,
   capOf,
   cpuShare,
   freeIn,
   presets,
-  dayStart,
-  fmtAmount,
   fmtClock,
   fmtDay,
   fmtSpan,
-  fmtTime,
   fromInput,
-  fromNow,
-  isWhole,
   periodError,
-  reservationAccount,
-  reservationName,
-  selection,
   slotStart,
-  stackBand,
   toInput,
-} from "./lib";
+} from "../../../lib/reservations";
 import * as Dialog from "@radix-ui/react-dialog";
 
-const DAY = 86_400_000;
-const RANGES = [3, 7, 14] as const;
+/** What the form says, for a mode's part of it. */
+export type VariantForm = {
+  edit?: Reservation;
+  /** the period asked for ("" for a time not filled in) */
+  period: { node: string; start: string; end: string };
+  /** what is wrong with the period, by the console's rules */
+  problem: string | null;
+  purpose: string;
+  setPurpose: (v: string) => void;
+  /** the (first) machine asked for */
+  first?: NodeChoice;
+  /** something was changed: the error and outcome said go */
+  touch: () => void;
+};
+
+/** A mode's part of the form. */
+export type VariantPart = {
+  /** in place of the amount (the console's: cards and cores) */
+  amount: ReactNode;
+  /** in place of the purpose */
+  purpose: ReactNode;
+  /** after the rules (a quote) */
+  summary?: ReactNode;
+  /** whether it may be saved */
+  ready: boolean;
+  /** saves an edit — times: those changed */
+  saveEdit: (edit: Reservation, times: { start?: string; end?: string }) => Promise<void>;
+  /** a save failed */
+  onError?: () => void;
+};
+
+/** ReserveVariant: what a reservation mode adds to the form for its own
+ *  bookings. The console's own reservations (basic) pass none. */
+export type ReserveVariant = {
+  /** the steps its times fall on (else the rules') */
+  granularitySeconds?: number;
+  /** false: the rules' longest and farthest ahead do not apply (the mode decides them) */
+  limits?: boolean;
+  /** a wider form */
+  wide?: boolean;
+  /** its part of the form — a hook, called on every render */
+  use: (form: VariantForm) => VariantPart;
+};
+
+const noPart = (): VariantPart | undefined => undefined;
 
 /** apiMessage turns a reservation API failure into a sentence. */
-function apiMessage(e: unknown, whole = false): string {
+export function apiMessage(e: unknown, whole = false): string {
   if (e instanceof ApiFailure) {
     if (e.code === "NOT_RESERVABLE") return "这台机器没有开放预约。";
     if (e.code === "ACL_DENIED") return "你没有使用这台机器的权限。";
@@ -84,7 +83,7 @@ function apiMessage(e: unknown, whole = false): string {
 }
 
 /** num: a count of cores as said — at most one decimal. */
-const num = (n: number) => String(Math.round(n * 10) / 10);
+export const num = (n: number) => String(Math.round(n * 10) / 10);
 
 /** Ask: what of a machine a reservation asks for — cards and cores; neither: all of it. */
 type Ask = { gpu?: number; cpu?: number };
@@ -92,62 +91,9 @@ const wholeAsk = (a: Ask) => a.gpu == null && a.cpu == null;
 
 /** node: the node's key, <cluster>/<name> in a console of several clusters */
 export type Draft = { node: string; start: number; end: number; edit?: Reservation; nodes?: string[] };
-const MINUTE = 60_000;
-const HOUR = 60 * MINUTE;
-const nodeKey = (b: Reservation) => keyOf({ cluster: b.cluster, name: b.node });
-const resKey = (b: Reservation) => `${b.cluster ?? ""}/${b.id}`;
-const isLive = (b: Reservation) => b.phase === "Upcoming" || b.phase === "Active";
-const phaseOrder: Record<Reservation["phase"], number> = { Active: 0, Upcoming: 1, Ended: 2, Cancelled: 3 };
+export const nodeKey = (b: Reservation) => keyOf({ cluster: b.cluster, name: b.node });
 
-/** the columns of my reservations: a list like the DevPod list */
-function mineColumns(user: () => string, actions: (b: Reservation) => React.ReactNode): ColumnDef<Reservation, unknown>[] {
-  return [
-    {
-      id: "node",
-      header: "节点",
-      accessorFn: (b) => `${b.cluster ?? ""} ${b.node}`,
-      meta: { priority: 1, width: 260 },
-      cell: ({ row: { original: b } }) => (
-        <span className="mono" title={b.cluster ? `${b.cluster} · ${b.node}` : b.node}>
-          {b.cluster && <span className="text-muted">{b.cluster} </span>}
-          {b.node}
-        </span>
-      ),
-    },
-    { id: "start", header: "开始", accessorFn: (b) => Date.parse(b.start), meta: { priority: 1, width: 130, mono: true }, cell: ({ row }) => fmtTime(row.original.start) },
-    { id: "end", header: "结束", accessorFn: (b) => Date.parse(b.end), meta: { priority: 2, width: 130, mono: true }, cell: ({ row }) => fmtTime(row.original.end) },
-    {
-      id: "length",
-      header: "时长",
-      accessorFn: (b) => Date.parse(b.end) - Date.parse(b.start),
-      meta: { priority: 3, width: 110 },
-      cell: ({ getValue }) => fmtSpan(getValue() as number),
-    },
-    { id: "amount", header: "资源", accessorFn: (b) => fmtAmount(b), meta: { priority: 2, width: 120 } },
-    {
-      id: "phase",
-      header: "状态",
-      accessorFn: (b) => phaseOrder[b.phase],
-      meta: { priority: 1, width: 170 },
-      cell: ({ row: { original: b } }) => (
-        <>
-          <Badge tone={b.phase === "Active" ? "run" : b.phase === "Upcoming" ? "accent" : "neutral"}>{phaseLabel[b.phase]}</Badge>
-          {b.phase === "Cancelled" && b.cancelledBy && b.cancelledBy !== user() && <span className="ml-1 text-muted">由 {b.cancelledBy} 取消</span>}
-        </>
-      ),
-    },
-    {
-      id: "purpose",
-      header: "用途",
-      accessorFn: (b) => b.purpose ?? "",
-      meta: { priority: 2, width: 200 },
-      cell: ({ getValue }) => <span title={getValue() as string}>{getValue() as string}</span>,
-    },
-    { id: "actions", header: "", enableSorting: false, meta: { priority: 1, width: 48, align: "right", pin: "right" }, cell: ({ row }) => actions(row.original) },
-  ];
-}
-
-/** Create a legacy reservation, or edit a reservation under its original rules. */
+/** The form: new reservation, move (not started) or move the end of one that has started. */
 export function ReserveDialog({
   draft,
   nodes,
@@ -157,6 +103,7 @@ export function ReserveDialog({
   forOthers,
   partialIn,
   onClose,
+  variant,
 }: {
   draft: Draft;
   nodes: NodeChoice[];
@@ -168,6 +115,8 @@ export function ReserveDialog({
   now: number;
   forOthers: boolean;
   onClose: () => void;
+  /** a reservation mode's own bookings (credit's): what it adds to the form */
+  variant?: ReserveVariant;
 }) {
   const qc = useQueryClient();
   const edit = draft.edit;
@@ -175,8 +124,8 @@ export function ReserveDialog({
   const [node, setNode] = useState(draft.node);
   const ref = refOfKey(node);
   const several = nodes.some((n) => n.cluster);
+  // a new one may be for several machines at once: one reservation each
   const [picked, setPicked] = useState<string[]>(draft.nodes ?? [draft.node]);
-  const credit = !!edit?.resourceType;
   // amounts only while every machine asked for is of a cluster that allows parts
   const partial = (edit ? [node] : picked).every((k) => partialIn(refOfKey(k).cluster));
   const [outcome, setOutcome] = useState<{ made: number; failed: { key: string; why: string }[] } | null>(null);
@@ -187,7 +136,9 @@ export function ReserveDialog({
   const [error, setError] = useState<string | null>(null);
   const [purpose, setPurpose] = useState(edit?.purpose ?? "");
   const [forUser, setForUser] = useState("");
-  const g = (credit ? rules.creditGranularitySeconds ?? 3600 : rules.granularitySeconds) * 1000;
+  const g = (variant?.granularitySeconds ?? rules.granularitySeconds) * 1000;
+  // the rules' longest and farthest ahead, unless the mode decides them
+  const limits = variant?.limits === false ? { ...rules, granularitySeconds: g / 1000, maxAdvanceSeconds: 0, maxDurationSeconds: 0 } : rules;
   // the system's own pickers (no step: Safari's handles it badly); what
   // is typed is rounded out to whole steps, and the period said below
   const [start, setStart] = useState(toInput(draft.start));
@@ -195,34 +146,22 @@ export function ReserveDialog({
   const s = active ? Date.parse(edit!.start) : slotStart(fromInput(start), g);
   const rawEnd = fromInput(end);
   const e = Number.isNaN(rawEnd) ? NaN : slotStart(rawEnd + g - 1, g);
-  const problem = (() => {
-    if (!edit && picked.some((k) => !nodes.some((n) => keyOf(n) === k))) return "可预约节点已变化，请重新选择。";
-    if (!active) {
-      // Credit windows depend on the order and the account. The quote decides them.
-      return periodError(s, e, credit ? { ...rules, granularitySeconds: g / 1000, maxAdvanceSeconds: 0, maxDurationSeconds: 0 } : rules, now);
-    }
-    if (Number.isNaN(e)) return "请填写结束时间";
-    if (e <= now) return "结束时间要在现在之后（要立刻结束请提前释放）";
-    if (!credit && rules.maxDurationSeconds > 0 && e - s > rules.maxDurationSeconds * 1000) return `单次最长 ${fmtSpan(rules.maxDurationSeconds * 1000)}`;
-    return null;
-  })();
-  const period = { node: ref.name, start: Number.isFinite(s) ? new Date(s).toISOString() : "", end: Number.isFinite(e) ? new Date(e).toISOString() : "" };
+  const problem = active
+    ? Number.isNaN(e)
+      ? "请填写结束时间"
+      : e <= now
+        ? "结束时间要在现在之后（要立刻结束请提前释放）"
+        : limits.maxDurationSeconds > 0 && e - Date.parse(edit!.start) > limits.maxDurationSeconds * 1000
+          ? `单次最长 ${fmtSpan(limits.maxDurationSeconds * 1000)}`
+          : null
+    : periodError(s, e, limits, now);
+  // a time not filled in is no time (not an error to throw)
+  const iso = (t: number) => (Number.isFinite(t) ? new Date(t).toISOString() : "");
+  const period = { node: ref.name, start: iso(s), end: iso(e) };
   // how much of the machine: the whole of it when that time is free, else
   // the most offered that fits (an edit: what it holds)
   const blocksOf = (k: string) => blocks.filter((b) => nodeKey(b) === k);
   const nodeOf = (k: string) => nodes.find((n) => keyOf(n) === k);
-  const [resourceType, setResource] = useState<ResourceType>(edit?.resourceType ?? "whole");
-  const changed = edit && (Date.parse(edit.start) !== s || Date.parse(edit.end) !== e || edit.resourceType !== resourceType);
-  const order: CreditOrder | undefined = edit?.resourceType && !problem && changed
-    ? {
-        targets: [{ cluster: edit.cluster, node: edit.node }],
-        id: edit.id, start: period.start, end: period.end, resourceType,
-        purpose: purpose.trim(),
-      }
-    : undefined;
-  const quote = useCreditQuote(order);
-  const ready = !problem && picked.length > 0 && (!credit || validCreditPurpose(purpose))
-    && (!order || (!!quote.data && !quote.isError && !quote.isFetching));
   const first = nodeOf(edit ? node : (picked[0] ?? draft.node)) ?? nodeOf(draft.node);
   const cap: Amount = first ? capOf(first) : { gpu: 0, cpu: 0 };
   const offered = presets(cap);
@@ -279,7 +218,9 @@ export function ReserveDialog({
   };
   // what is free on each machine in that time, beside the others (not the
   // one being changed) — to say whether this one will overlap them: it may
-  const rooms = credit || Number.isNaN(e) || problem
+  // the mode's part of the form (a hook: the same on every render)
+  const part = (variant?.use ?? noPart)({ edit, period, problem, purpose, setPurpose, first, touch });
+  const rooms = part || Number.isNaN(e) || problem
     ? []
     : (edit ? [node] : picked).flatMap((k) => {
         const n = nodeOf(k);
@@ -306,15 +247,22 @@ export function ReserveDialog({
   }
   const save = useMutation({
     mutationFn: async () => {
+      if (edit && part) {
+        await part.saveEdit(edit, {
+          ...(!active && s !== Date.parse(edit.start) ? { start: period.start } : {}),
+          ...(e !== Date.parse(edit.end) ? { end: period.end } : {}),
+        });
+        return { made: 1, failed: [] };
+      }
       if (edit) {
         // only what was changed
-        const body: Parameters<typeof patchReservation>[1] = {};
+        const body: { start?: string; end?: string; purpose?: string; gpu?: number; cpu?: number; whole?: boolean } = {};
         if (!active && s !== Date.parse(edit.start)) body.start = period.start;
         if (e !== Date.parse(edit.end)) body.end = period.end;
-        if (order || purpose.trim() !== (edit.purpose ?? "")) body.purpose = purpose.trim();
-        if (order && quote.data) {
-          body.resourceType = order.resourceType;
-          body.quoteId = quote.data.quoteId;
+        if (purpose.trim() !== (edit.purpose ?? "")) body.purpose = purpose.trim();
+        if ((ask.gpu ?? null) !== (edit.gpu ?? null) || (ask.cpu ?? null) !== (edit.cpu ?? null)) {
+          if (wholeAsk(ask)) body.whole = true;
+          else Object.assign(body, { gpu: ask.gpu ?? 0, ...(ask.cpu != null ? { cpu: ask.cpu } : {}) });
         }
         if (Object.keys(body).length > 0) await patchReservation(edit, body);
         return { made: 1, failed: [] };
@@ -340,20 +288,21 @@ export function ReserveDialog({
     },
     onError: (err) => {
       setError(apiMessage(err, !partial));
-      if (credit) void qc.invalidateQueries({ queryKey: ["reservations"] });
+      part?.onError?.();
     },
   });
   return (
     <Dialog.Root open onOpenChange={(o) => !o && onClose()}>
       <Dialog.Portal>
         <Dialog.Overlay className="fixed inset-0 z-40 bg-black/30" />
-        <Dialog.Content aria-describedby={undefined} className="fixed left-1/2 top-4 z-50 max-h-[calc(100dvh-2rem)] w-[min(92vw,520px)] -translate-x-1/2 space-y-3 overflow-y-auto rounded-lg border border-line bg-surface p-4 shadow-xl sm:top-[10vh] sm:max-h-[80vh]">
+        <Dialog.Content aria-describedby={undefined} className={`fixed left-1/2 top-4 z-50 max-h-[calc(100dvh-2rem)] ${variant?.wide ? "w-[min(92vw,520px)]" : "w-[min(92vw,440px)]"} -translate-x-1/2 space-y-3 overflow-y-auto rounded-lg border border-line bg-surface p-4 shadow-xl sm:top-[10vh] sm:max-h-[80vh]`}>
           <Dialog.Title className="text-sm font-semibold">{edit ? "修改预约" : "预约节点"}</Dialog.Title>
           <form
             className="space-y-3"
             onSubmit={(ev) => {
               ev.preventDefault();
-              if (!ready || save.isPending) return;
+              if (problem) return;
+              if (part && (!part.ready || save.isPending)) return;
               save.mutate();
             }}
           >
@@ -409,8 +358,8 @@ export function ReserveDialog({
                 <Input aria-label="结束" type="datetime-local" value={end} onChange={(ev) => (setEnd(ev.target.value), touch())} />
               </Field>
             </div>
-            {credit ? (
-              <CreditResource value={resourceType} onChange={(v) => { setResource(v); touch(); }} cpuOnly={first?.gpuTotal === 0} />
+            {part ? (
+              part.amount
             ) : (
             <div className="space-y-1">
               <div className="text-xs font-medium">
@@ -488,8 +437,8 @@ export function ReserveDialog({
               ))}
             </div>
             )}
-            {credit ? (
-              <CreditPurpose value={purpose} onChange={(value) => { setPurpose(value); touch(); }} />
+            {part ? (
+              part.purpose
             ) : (
               <Field label="用途（选填）">
                 <Input aria-label="用途" value={purpose} maxLength={200} placeholder="例如：跑 sglang 基准" onChange={(ev) => (setPurpose(ev.target.value), touch())} />
@@ -507,10 +456,10 @@ export function ReserveDialog({
             )}
             <p className="text-[11px] text-muted">
               北京时间，{fmtSpan(g)}一档，不在整档上的时间自动取整
-              {!credit && rules.maxDurationSeconds > 0 && `，单次最长 ${fmtSpan(rules.maxDurationSeconds * 1000)}`}
-              {!credit && rules.maxAdvanceSeconds > 0 && `，最多提前 ${fmtSpan(rules.maxAdvanceSeconds * 1000)}`}。
+              {limits.maxDurationSeconds > 0 && `，单次最长 ${fmtSpan(limits.maxDurationSeconds * 1000)}`}
+              {limits.maxAdvanceSeconds > 0 && `，最多提前 ${fmtSpan(limits.maxAdvanceSeconds * 1000)}`}。
             </p>
-            {order && <QuoteSummary quote={quote.data} error={quote.error} edit forUser={edit?.user} />}
+            {part?.summary}
             {problem && <Notice>{problem}</Notice>}
             {error && <Notice>{error}</Notice>}
             {outcome && (
@@ -539,7 +488,7 @@ export function ReserveDialog({
               <Dialog.Close asChild>
                 <Button type="button">取消</Button>
               </Dialog.Close>
-              <Button type="submit" variant="primary" disabled={!ready || save.isPending}>
+              <Button type="submit" variant="primary" disabled={!!problem || save.isPending || (!edit && picked.length === 0) || (!!part && !part.ready)}>
                 {edit ? "保存" : picked.length > 1 ? `预约 ${picked.length} 台` : "预约"}
               </Button>
             </div>
@@ -549,3 +498,4 @@ export function ReserveDialog({
     </Dialog.Root>
   );
 }
+
