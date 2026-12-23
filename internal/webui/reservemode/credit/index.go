@@ -6,7 +6,9 @@ package credit
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"log/slog"
 	"slices"
 	"strings"
 	"sync"
@@ -20,39 +22,95 @@ import (
 // creditIndex belongs to one WebUI replica. Only displays and quotes may
 // use it. A writer always reads the authoritative bookings under the lease.
 type creditIndex struct {
-	initMu sync.Mutex
-	ready  <-chan struct{}
+	initMu   sync.Mutex
+	starting bool            // its registration is under way (startIndex)
+	ready    <-chan struct{} // closed once the handler has replayed the accounts
+	failed   error           // why the last registration failed
 
 	mu     sync.RWMutex
 	byNode map[creditTarget]map[string]*api.NodeReservation
 	byID   map[string]*api.NodeReservation
 }
 
-// Reuse the manager's informer (including its relist on watch expiry).
-// Register lazily so legacy-only installations don't require UserCredit.
-// Wait for this handler's initial replay, not just the informer's sync.
-func (s *Mode) bookingIndexForRead(ctx context.Context) (*creditIndex, error) {
+// Reuse the manager's informer (including its relist on watch expiry),
+// registered when the mode starts (startIndex) — only a console with
+// credit enabled needs UserCredit. A read never waits for it: until the
+// handler has replayed the accounts, a read fails (its callers fail
+// closed, in credit's clusters alone).
+func (s *Mode) bookingIndexForRead(context.Context) (*creditIndex, error) {
 	idx := &s.creditIndex
-	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
-	defer cancel()
-	ready, err := idx.start(ctx, s)
-	if err != nil {
-		return nil, err
+	idx.initMu.Lock()
+	ready, failed := idx.ready, idx.failed
+	idx.initMu.Unlock()
+	if ready != nil {
+		select {
+		case <-ready:
+			return idx, nil
+		default:
+		}
 	}
-	select {
-	case <-ready:
-		return idx, nil
-	case <-ctx.Done():
-		return nil, ctx.Err()
+	if failed != nil {
+		return nil, failed
+	}
+	return nil, errNotRead
+}
+
+var errNotRead = errors.New("credit bookings not read yet")
+
+// startIndex registers the index in the background, once; while that
+// fails it is tried again.
+func (s *Mode) startIndex(ctx context.Context) {
+	idx := &s.creditIndex
+	idx.initMu.Lock()
+	defer idx.initMu.Unlock()
+	if idx.starting {
+		return
+	}
+	idx.starting = true
+	go func() {
+		for {
+			ready, err := idx.register(ctx, s) // the informer's sync is waited for here
+			idx.initMu.Lock()
+			idx.ready, idx.failed = ready, err
+			idx.initMu.Unlock()
+			if err == nil {
+				return
+			}
+			slog.Warn("credit index", "err", err)
+			select {
+			case <-ctx.Done():
+				return
+			case <-time.After(2 * time.Second):
+			}
+		}
+	}()
+}
+
+// awaitIndex waits up to d for the index to be ready, or its registration
+// to fail once.
+func (s *Mode) awaitIndex(d time.Duration) {
+	until := time.Now().Add(d)
+	for time.Now().Before(until) {
+		idx := &s.creditIndex
+		idx.initMu.Lock()
+		ready, failed := idx.ready, idx.failed
+		idx.initMu.Unlock()
+		if failed != nil {
+			return
+		}
+		if ready != nil {
+			select {
+			case <-ready:
+				return
+			case <-time.After(time.Until(until)):
+				return
+			}
+		}
+		time.Sleep(20 * time.Millisecond)
 	}
 }
 
-func (idx *creditIndex) start(ctx context.Context, s *Mode) (<-chan struct{}, error) {
-	idx.initMu.Lock()
-	defer idx.initMu.Unlock()
-	if idx.ready != nil {
-		return idx.ready, nil
-	}
+func (idx *creditIndex) register(ctx context.Context, s *Mode) (<-chan struct{}, error) {
 	if s.h.Cache() == nil {
 		return nil, fmt.Errorf("credit reservation cache unavailable")
 	}
@@ -85,8 +143,7 @@ func (idx *creditIndex) start(ctx context.Context, s *Mode) (<-chan struct{}, er
 	if err != nil {
 		return nil, err
 	}
-	idx.ready = reg.HasSyncedChecker().Done()
-	return idx.ready, nil
+	return reg.HasSyncedChecker().Done(), nil
 }
 
 // Swap all nodes of an order together. Keep only the projection needed

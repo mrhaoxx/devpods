@@ -646,6 +646,8 @@ export type NodeChoice = {
   reservable: boolean;
   /** I may run others' reservations here (an admin, or a 管理预约 grant) */
   manageReservations?: boolean;
+  /** its cluster's reservation mode, when another than the console's own (basic), or paused */
+  reservationMode?: string;
   /** the access rules let me use it only under a reservation */
   reservationRequired?: boolean;
   /** what it is to me: usable, needs a reservation I do not hold now, or barred */

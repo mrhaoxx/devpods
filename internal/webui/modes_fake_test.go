@@ -28,7 +28,8 @@ import (
 type fakeMode struct {
 	name     string
 	limits   bool
-	hideLive bool // Live (a cache) lags: it has none of the rows yet
+	hideLive bool  // Live (a cache) lags: it has none of the rows yet
+	liveErr  error // Live fails: its rows cannot be had
 
 	mu       sync.Mutex
 	rows     []devpodv1alpha1.NodeReservation
@@ -76,6 +77,12 @@ func (f *fakeMode) of(keep func(*devpodv1alpha1.NodeReservation) bool) []devpodv
 }
 
 func (f *fakeMode) Live(context.Context) ([]devpodv1alpha1.NodeReservation, error) {
+	f.mu.Lock()
+	err := f.liveErr
+	f.mu.Unlock()
+	if err != nil {
+		return nil, err
+	}
 	return f.of(func(*devpodv1alpha1.NodeReservation) bool { return !f.hideLive }), nil
 }
 func (f *fakeMode) Calendar(_ context.Context, clusters []string, from, to time.Time, _ string) ([]devpodv1alpha1.NodeReservation, error) {

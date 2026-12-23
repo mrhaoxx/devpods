@@ -38,9 +38,6 @@ import (
 // turns reservations off.
 type ReservationRules = reservemode.Rules
 
-// reservationTZ is the zone times align to and are shown in (spec §3.1).
-var reservationTZ = reservemode.Location
-
 func (s *Server) reservationRules(w http.ResponseWriter) (*ReservationRules, bool) {
 	if s.Reservations == nil {
 		s.writeErr(w, http.StatusNotFound, "RESERVATIONS_DISABLED", "node reservations are not enabled", nil)
@@ -473,12 +470,12 @@ func (s *Server) handleSetReservable(w http.ResponseWriter, r *http.Request) {
 		s.writeErr(w, http.StatusInternalServerError, "INTERNAL", err.Error(), nil)
 		return
 	}
+	cluster, now := s.resCluster(r.Context()), ru.Clock()
 	all, err := s.nodeReservations(r.Context())
-	if err != nil {
+	if err := knownIn(err, cluster); err != nil {
 		s.writeErr(w, http.StatusInternalServerError, "INTERNAL", err.Error(), nil)
 		return
 	}
-	cluster, now := s.resCluster(r.Context()), ru.Clock()
 	action, detail := "reservable-on", ""
 	if !*req.Reservable {
 		action = "reservable-off"
@@ -547,6 +544,10 @@ type nodeChoice struct {
 	// (an admin, or a 管理预约 grant) — listed even where the rules keep
 	// them off it.
 	ManageReservations bool `json:"manageReservations,omitempty"`
+	// ReservationMode: its cluster's reservation mode, when another than
+	// the built-in one, or paused (one naming a mode not enabled) — its
+	// reservations are not the console's own.
+	ReservationMode string `json:"reservationMode,omitempty"`
 	// Selectable: the caller's own DevPods may be pinned here now.
 	Selectable bool   `json:"selectable"`
 	Reason     string `json:"reason,omitempty"`
@@ -584,8 +585,13 @@ func (s *Server) handleNodes(w http.ResponseWriter, r *http.Request) {
 			s.writeErr(w, http.StatusInternalServerError, "INTERNAL", err.Error(), nil)
 			return
 		}
+		mode := ""
+		if name, paused := s.modeOf(r.Context(), s.resCluster(s.in(r.Context(), cc))); paused || name != s.modes().builtinName() {
+			mode = name
+		}
 		for i := range part {
 			part[i].Cluster = s.clusterLabel(cc)
+			part[i].ReservationMode = mode
 		}
 		items = append(items, part...)
 	}
@@ -613,7 +619,7 @@ func (s *Server) nodeChoicesIn(ctx context.Context, sess Session) ([]nodeChoice,
 	now := time.Now()
 	if s.Reservations != nil {
 		var err error
-		if all, err = s.nodeReservations(ctx); err != nil {
+		if all, err = s.nodeReservations(ctx); knownIn(err, s.resCluster(ctx)) != nil {
 			return nil, err
 		}
 		now = s.Reservations.Clock()

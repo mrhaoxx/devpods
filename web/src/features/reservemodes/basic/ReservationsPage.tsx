@@ -437,8 +437,9 @@ export function ReservationsPage() {
     job: { id: h.id, title: h.title, preemptible: h.preemptible },
   }));
   const pick = (b: Reservation) => (b.job ? nav(`/queue/${clusterSeg(b.cluster)}/${b.job.id}`) : setPicked(b));
-  // the reservable machines I may use, whether I need a reservation there or not
-  const nodes = (nodesQ.data?.items ?? []).filter((n) => n.reservable && (n.access !== "denied" || n.manageReservations) && matches(n));
+  // the reservable machines I may use, whether I need a reservation there or not — of
+  // clusters whose reservations are these (not another mode's, nor paused)
+  const nodes = (nodesQ.data?.items ?? []).filter((n) => n.reservable && !n.reservationMode && (n.access !== "denied" || n.manageReservations) && matches(n));
   // a machine read-only to the viewer is a row of the timeline (its reservations are theirs to see), not one to reserve
   const canReserve = (n: NodeChoice | undefined) => !!n && (n.access !== "view" || !!n.manageReservations);
   const reservable = nodes.filter(canReserve);

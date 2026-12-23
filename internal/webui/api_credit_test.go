@@ -330,3 +330,39 @@ func TestCreditSingleQuote(t *testing.T) {
 		t.Fatalf("single %d %+v", code, out)
 	}
 }
+
+// TestCreditRulesShownClusters: the credit clusters the rules list are those
+// the caller is shown — a cluster the access rules keep them off is not
+// named (an admin sees both).
+func TestCreditRulesShownClusters(t *testing.T) {
+	w := setupWorld(t)
+	now := time.Date(2026, 12, 22, 2, 0, 0, 0, time.UTC)
+	w.s.Reservations = &webui.ReservationRules{Granularity: 10 * time.Minute, Now: func() time.Time { return now }}
+	creditOn(t, w.s)
+	creditOff(w.s)
+	w.h = w.s.Routes()
+	ctx := context.Background()
+	for _, name := range []string{"a", "b"} {
+		var c api.Cluster
+		if err := w.a.Get(ctx, types.NamespacedName{Name: name}, &c); err != nil {
+			t.Fatal(err)
+		}
+		c.Spec.ReservationMode = "credit"
+		if err := w.a.Update(ctx, &c); err != nil {
+			t.Fatal(err)
+		}
+	}
+	t.Cleanup(func() {
+		_ = k8sClient.Delete(context.Background(), &api.AccessPolicy{ObjectMeta: metav1.ObjectMeta{Name: api.AccessPolicyName}})
+	})
+	setRules(t, api.AccessRule{Cluster: "b", Subject: &api.AccessSubject{Kind: "everyone"}, Effect: denied})
+	clustersOf := func(user string) []any {
+		_, out, _ := w.call(user, "GET", "/api/reservations/credit/rules", "")
+		got, _ := out["clusters"].([]any)
+		return got
+	}
+	w.until("root's credit clusters", func() bool { return fmt.Sprint(clustersOf("root")) == "[a b]" })
+	if got := clustersOf("crs-carol"); fmt.Sprint(got) != "[a]" {
+		t.Fatalf("carol's credit clusters %v: b is kept from her", got)
+	}
+}

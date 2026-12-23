@@ -7,7 +7,9 @@ package webui
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"log/slog"
+	"maps"
 	"slices"
 	"strings"
 	"time"
@@ -86,17 +88,26 @@ func (s *Server) clientsOf(cluster string) *clusters.ClusterClients {
 // the end of every reservation that ended is carried out.
 func (s *Server) EnforceReservations(ctx context.Context) {
 	all, err := s.nodeReservations(ctx)
-	if err != nil {
+	var unknown *rowsUnknown
+	switch {
+	case errors.As(err, &unknown):
+		// a mode whose rows are not known now: its clusters wait for a round
+		// that knows them; the others go on
+		slog.Warn("reservations", "err", err, "clusters", slices.Sorted(maps.Keys(unknown.clusters)))
+	case err != nil:
 		slog.Warn("reservations", "err", err)
 		return
 	}
+	known := func(cluster string) bool { return unknown == nil || !unknown.clusters[cluster] }
 	now := s.Reservations.Clock()
 	// machines closed first: what relied on them goes now. Their
 	// reservations, cancelled meanwhile, are still in force in all: they
 	// clear nobody below (clearIn clears only on a machine still labelled
 	// reservable), and their ends are carried out next round.
 	for _, cluster := range s.knownClusters(ctx) {
-		s.sweepClosed(ctx, cluster, all, now)
+		if known(cluster) {
+			s.sweepClosed(ctx, cluster, all, now)
+		}
 	}
 	ended := map[modeKey][]string{}                          // by mode and cluster: rows whose end is due
 	expired := map[string][]devpodv1alpha1.NodeReservation{} // by mode: rows over for keptFor
@@ -121,8 +132,11 @@ func (s *Server) EnforceReservations(ctx context.Context) {
 		m.Round(ctx, expired[m.Name()])
 	}
 	s.endModeRows(ctx, ended, all)
-	for cluster := range s.clearingClusters(all, now) {
+	for cluster := range s.clearingClusters(all, now, known) {
 		s.clearIn(ctx, cluster, all, now)
+	}
+	if unknown != nil {
+		s.clearSwept.Store(false) // swept again once every cluster's rows are known
 	}
 }
 
@@ -130,7 +144,7 @@ func (s *Server) EnforceReservations(ctx context.Context) {
 // in force or starting within the notice, those this replica has marked
 // DevPods in, and (once, after it starts) every cluster with reservations,
 // whose marks another replica may have left.
-func (s *Server) clearingClusters(all []devpodv1alpha1.NodeReservation, now time.Time) map[string]bool {
+func (s *Server) clearingClusters(all []devpodv1alpha1.NodeReservation, now time.Time, known func(string) bool) map[string]bool {
 	out := map[string]bool{}
 	sweep := !s.clearSwept.Swap(true)
 	soon := now.Add(s.Reservations.ClearNotice)
@@ -144,6 +158,11 @@ func (s *Server) clearingClusters(all []devpodv1alpha1.NodeReservation, now time
 		out[k.(string)] = true
 		return true
 	})
+	for cluster := range out {
+		if !known(cluster) {
+			delete(out, cluster) // its rows are not known now: nothing is cleared, or let go, there
+		}
+	}
 	return out
 }
 

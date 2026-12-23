@@ -631,7 +631,7 @@ func (s *Server) queueViewFor(ctx context.Context, cc *clusters.ClusterClients, 
 		return queueView{}, nil, err
 	}
 	all, err := s.nodeReservations(ctx)
-	if err != nil {
+	if err := knownIn(err, cc.Name); err != nil {
 		return queueView{}, nil, err
 	}
 	on, _, err := s.devPodsOn(ctx, cc)

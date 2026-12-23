@@ -58,7 +58,7 @@ func (s *Server) judgeWith(ctx context.Context, owner string, own bool) (*judge,
 	if s.Reservations != nil {
 		now := s.Reservations.Clock()
 		all, err := s.nodeReservations(ctx)
-		if err != nil {
+		if err := knownIn(err, j.cluster); err != nil {
 			return nil, err
 		}
 		for i := range all {

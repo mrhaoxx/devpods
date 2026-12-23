@@ -57,7 +57,7 @@ func (s *Server) handleNextReservations(w http.ResponseWriter, r *http.Request) 
 	}
 	ctx, now := r.Context(), ru.Clock()
 	all, err := s.nodeReservations(ctx)
-	if err != nil {
+	if err := knownOf(err, mode.Name()); err != nil {
 		s.writeErr(w, http.StatusInternalServerError, "INTERNAL", err.Error(), nil)
 		return
 	}

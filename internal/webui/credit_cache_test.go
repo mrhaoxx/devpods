@@ -113,8 +113,8 @@ func TestCreditLiveNotSynced(t *testing.T) {
 	p.createGPU(user, "g1", 1, p.n1, http.StatusCreated)
 	other, _ := newServerWith(p.sm)
 	other.Reservations = p.s.Reservations
+	other.Cache = failingCache{other.Cache} // before credit starts: its index is registered then
 	creditOn(t, other)
-	other.Cache = failingCache{other.Cache}
 	body := fmt.Sprintf(`{"name":"g2","image":"ubuntu:24.04","cpu":"2","memory":"4Gi","gpu":"1","node":%q}`, p.n1)
 	// refused as for a machine not to be shown: what the rules say of it
 	// cannot be known without its bookings

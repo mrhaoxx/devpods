@@ -7,10 +7,12 @@ package webui
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
 	"maps"
 	"net/http"
+	"slices"
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
@@ -171,8 +173,41 @@ type modeState struct {
 	paused bool
 }
 
+// rowsUnknown: the rows of some modes (and so of their clusters) could
+// not be had now — the others' are given beside it. What judges one of
+// those clusters fails closed (knownIn); the rest go on.
+type rowsUnknown struct {
+	modes    map[string]bool
+	clusters map[string]bool
+	err      error
+}
+
+func (e *rowsUnknown) Error() string { return e.err.Error() }
+func (e *rowsUnknown) Unwrap() error { return e.err }
+
+// knownIn: err, for what is about clusters — nil when it is only that
+// rows of other clusters are not known now.
+func knownIn(err error, clusters ...string) error {
+	var u *rowsUnknown
+	if errors.As(err, &u) && !slices.ContainsFunc(clusters, func(c string) bool { return u.clusters[c] }) {
+		return nil
+	}
+	return err
+}
+
+// knownOf: err, for what is about mode's rows — nil when it is only that
+// another mode's are not known now.
+func knownOf(err error, mode string) error {
+	var u *rowsUnknown
+	if errors.As(err, &u) && !u.modes[mode] {
+		return nil
+	}
+	return err
+}
+
 // withModes: every mode's rows of the clusters in it (one in no mode, or
-// paused, has none). A mode's rows not known now are an error.
+// paused, has none). A mode whose rows are not known now: rowsUnknown,
+// with the others' rows.
 func (s *Server) withModes(ctx context.Context) ([]devpodv1alpha1.NodeReservation, error) {
 	seen := map[string]modeState{}
 	of := func(cluster string) modeState {
@@ -184,19 +219,33 @@ func (s *Server) withModes(ctx context.Context) ([]devpodv1alpha1.NodeReservatio
 		return st
 	}
 	var out []devpodv1alpha1.NodeReservation
+	var unknown *rowsUnknown
 	for _, m := range s.modes().all.Modes() {
 		if !s.anyIn(ctx, m.Name(), of) {
 			continue // no cluster uses it: nothing of it is read
 		}
 		rows, err := m.Live(ctx)
 		if err != nil {
-			return nil, fmt.Errorf("%s reservations: %w", m.Name(), err)
+			if unknown == nil {
+				unknown = &rowsUnknown{modes: map[string]bool{}, clusters: map[string]bool{}}
+			}
+			unknown.modes[m.Name()] = true
+			unknown.err = errors.Join(unknown.err, fmt.Errorf("%s reservations: %w", m.Name(), err))
+			for _, c := range s.knownClusters(ctx) {
+				if st := of(c); !st.paused && st.mode == m.Name() {
+					unknown.clusters[c] = true
+				}
+			}
+			continue
 		}
 		for i := range rows {
 			if st := of(rows[i].Spec.Cluster); !st.paused && st.mode == m.Name() {
 				out = append(out, markMode(rows[i], m.Name()))
 			}
 		}
+	}
+	if unknown != nil {
+		return out, unknown
 	}
 	return out, nil
 }
@@ -464,6 +513,18 @@ func (h modeHost) ClusterReader(cluster string) (client.Reader, bool) {
 }
 func (h modeHost) Reaches(ctx context.Context, _ reservemode.Session, cluster string) bool {
 	return h.s.reaches(ctx, cluster)
+}
+func (h modeHost) Shown(ctx context.Context, sess reservemode.Session, cluster string) bool {
+	cc := h.s.clientsOf(cluster)
+	if cc == nil {
+		return false
+	}
+	se := sessionOf(sess)
+	if h.s.clusterGate(ctx, se)(cc.Name) {
+		return true
+	}
+	gs, groups, err := h.s.grantsFor(ctx, se.User)
+	return err == nil && gs.PossibleIn(devpodv1alpha1.PermManageReservations, se.User, groups, cluster)
 }
 func (h modeHost) ModeOf(ctx context.Context, cluster string, fresh bool) (string, bool, error) {
 	rd := client.Reader(h.s.Client)

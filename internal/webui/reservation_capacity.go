@@ -15,7 +15,6 @@ import (
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
-	"k8s.io/apimachinery/pkg/api/resource"
 	resourcehelper "k8s.io/component-helpers/resource"
 
 	devpodv1alpha1 "github.com/mrhaoxx/devpod/api/v1alpha1"
@@ -89,61 +88,6 @@ func isWhole(nr *devpodv1alpha1.NodeReservation) bool { return reservemode.IsWho
 // whole; else what it says (an amount it does not say: none).
 func reservedOf(nr *devpodv1alpha1.NodeReservation, c amount) amount {
 	return amount(reservemode.ReservedOf(nr, reservemode.Amount(c)))
-}
-
-// shareText: nr's amounts as ShareAnnotation says them ("" when whole).
-func shareText(nr *devpodv1alpha1.NodeReservation) string {
-	if isWhole(nr) {
-		return ""
-	}
-	a := reservedOf(nr, amount{})
-	return fmt.Sprintf("gpu=%d,cpu=%s", a.GPU, coresOf(a.CPU))
-}
-
-// syncShare makes nr's ShareAnnotation say its amounts.
-func syncShare(nr *devpodv1alpha1.NodeReservation) {
-	if t := shareText(nr); t != "" {
-		if nr.Annotations == nil {
-			nr.Annotations = map[string]string{}
-		}
-		nr.Annotations[devpodv1alpha1.ShareAnnotation] = t
-		return
-	}
-	delete(nr.Annotations, devpodv1alpha1.ShareAnnotation)
-}
-
-// restoreShare puts back amounts a writer that did not know them dropped:
-// a spec without amounts whose ShareAnnotation has them. True when it did.
-func restoreShare(nr *devpodv1alpha1.NodeReservation) bool {
-	t := nr.Annotations[devpodv1alpha1.ShareAnnotation]
-	if t == "" || !isWhole(nr) {
-		return false
-	}
-	var gpu *int32
-	var cpu *resource.Quantity
-	for _, kv := range strings.Split(t, ",") {
-		k, v, _ := strings.Cut(kv, "=")
-		switch k {
-		case "gpu":
-			n, err := strconv.ParseInt(v, 10, 32)
-			if err != nil || n < 0 {
-				return false
-			}
-			g := int32(n)
-			gpu = &g
-		case "cpu":
-			q, err := resource.ParseQuantity(v)
-			if err != nil {
-				return false
-			}
-			cpu = &q
-		}
-	}
-	if gpu == nil || cpu == nil {
-		return false
-	}
-	nr.Spec.GPU, nr.Spec.CPU = gpu, cpu
-	return true
 }
 
 // askOfPod: what a Pod takes of a machine, as the scheduler counts it
@@ -466,11 +410,11 @@ func (s *Server) roomsIn(ctx context.Context, nodes []corev1.Node) (*rooms, erro
 	if len(r.cap) == 0 {
 		return r, nil
 	}
+	cluster := s.resCluster(ctx)
 	all, err := s.nodeReservations(ctx)
-	if err != nil {
+	if err := knownIn(err, cluster); err != nil {
 		return nil, err
 	}
-	cluster := s.resCluster(ctx)
 	for i := range all {
 		if nr := &all[i]; nr.Spec.Cluster == cluster && s.limits(nr) {
 			if _, ok := r.cap[nr.Spec.Node]; ok {

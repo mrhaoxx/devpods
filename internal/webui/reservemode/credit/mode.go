@@ -48,8 +48,13 @@ var (
 func (s *Mode) Name() string            { return Name }
 func (s *Mode) LimitsInteractive() bool { return false }
 
+// Start registers the index of the bookings, and waits a little for it
+// (a console then serves with credit's bookings known); it does not fail
+// for it — until it is ready, credit's clusters fail closed.
 func (s *Mode) Start(ctx context.Context, h reservemode.Host) error {
 	s.h = h
+	s.startIndex(ctx)
+	s.awaitIndex(10 * time.Second)
 	return nil
 }
 

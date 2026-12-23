@@ -168,16 +168,21 @@ type Host interface {
 	// as the console says it.
 	Rejected(what string, err error) string
 
-	// Clusters: the clusters sess may book in, by name ("" in a console
-	// of one cluster). ClusterReader reads one of them (false: unknown or
-	// away). Reaches: whether sess may see cluster at all. RequestCluster:
-	// the cluster the request is about (its path or ?cluster=; "" in a
-	// console of one). Node: a machine of cluster, from its cache.
+	// Clusters: the clusters the request covers (its path's, else all its
+	// token names, else all), by name ("" in a console of one cluster).
+	// ClusterReader reads one of them (false: unknown or away). Reaches:
+	// whether the request's token reaches cluster. Shown: whether sess is
+	// shown cluster — the access rules let them on it, or a 管理预约 grant of
+	// theirs may hold there (a cluster kept from them is never named to
+	// them). RequestCluster: the cluster the request is about (its path or
+	// ?cluster=; "" in a console of one). Node: a machine of cluster, from
+	// its cache.
 	RequestCluster(ctx context.Context) string
 	Node(ctx context.Context, cluster, name string) (*corev1.Node, error)
 	Clusters(ctx context.Context, sess Session) []string
 	ClusterReader(cluster string) (client.Reader, bool)
 	Reaches(ctx context.Context, sess Session, cluster string) bool
+	Shown(ctx context.Context, sess Session, cluster string) bool
 	// ModeOf: cluster's mode (a mode's name), whether it is
 	// paused (it names a mode not enabled), from the cache — or from the
 	// API server when fresh. ClustersInMode: the clusters using mode.

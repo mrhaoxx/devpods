@@ -377,3 +377,67 @@ func TestBasicPrunesExpired(t *testing.T) {
 		t.Errorf("the recent row's end not carried out: %+v", nr.Status)
 	}
 }
+
+// TestNodesSayTheirMode: a machine of a cluster in another mode than the
+// built-in one (or paused) says it, so that basic's page does not offer
+// it; one of a basic cluster says nothing, as before modes.
+func TestNodesSayTheirMode(t *testing.T) {
+	w, _ := modeWorld(t, "nodemode", newFakeMode("fake"))
+	setMode(t, w, "b", "fake")
+	modeOf := func() map[string]any {
+		_, out, _ := w.call("root", "GET", "/api/nodes", "")
+		got := map[string]any{}
+		for key, n := range nodeChoices(out, "nodemode") {
+			got[key] = n["reservationMode"]
+		}
+		return got
+	}
+	w.until("b's machine says fake", func() bool { return modeOf()["b/nodemode-b1"] == "fake" })
+	if got := modeOf(); got["a/nodemode-a1"] != nil {
+		t.Errorf("a basic cluster's machine says %v", got["a/nodemode-a1"])
+	}
+	setMode(t, w, "b", "gone")
+	w.until("b's machine says the paused mode", func() bool { return modeOf()["b/nodemode-b1"] == "gone" })
+}
+
+// TestModeFailureStaysInItsClusters: a mode whose rows cannot be had fails
+// closed in its clusters only — basic's cluster keeps its timeline, /next,
+// permits and ends; the mode's cluster gives no permit and ends nothing.
+func TestModeFailureStaysInItsClusters(t *testing.T) {
+	fake := newFakeMode("fake")
+	w, now := modeWorld(t, "fails", fake)
+	setRules(t, onNode("fails-a1", needsReservation), onNode("fails-b1", needsReservation))
+	basicRow(t, w, "fails-a-now", "a", "fails-a1", "alice", now.Add(-time.Hour), now.Add(time.Hour))
+	basicRow(t, w, "fails-a-over", "a", "fails-a1", "alice", now.Add(-3*time.Hour), now.Add(-2*time.Hour))
+	fake.add(fakeRow("fake", "fake-fails-now", "b", "fails-b1", "alice", now.Add(-time.Hour), now.Add(time.Hour)),
+		fakeRow("fake", "fake-fails-over", "b", "fails-b1", "alice", now.Add(-3*time.Hour), now.Add(-2*time.Hour)))
+	setMode(t, w, "b", "fake")
+	start := func(cluster string) (int, map[string]any) {
+		code, out, _ := w.call("alice", "POST", "/api/clusters/"+cluster+"/devpods", fmt.Sprintf(`{"name":"f%s","image":"ubuntu:24.04","cpu":"2","memory":"4Gi","node":"fails-%s1"}`, cluster, cluster))
+		return code, out
+	}
+	w.until("b in fake", func() bool { _, ids, _ := listed(w, "alice", "/api/reservations?mode=fake"); return len(ids) == 2 })
+	fake.mu.Lock()
+	fake.liveErr = fmt.Errorf("not synced")
+	fake.mu.Unlock()
+	if code, out := start("a"); code != 201 {
+		t.Fatalf("a start in basic's cluster while the fake mode fails: %d %v", code, out)
+	}
+	if code, out := start("b"); code == 201 {
+		t.Fatalf("a start in the failing mode's cluster: %d %v", code, out)
+	}
+	if code, ids, _ := listed(w, "alice", "/api/reservations"); code != 200 || len(ids) != 2 {
+		t.Fatalf("basic's timeline: %d %v", code, ids)
+	}
+	if code, out, _ := w.call("alice", "GET", "/api/reservations/next", ""); code != 200 || out["current"] == nil {
+		t.Fatalf("basic's next: %d %v", code, out)
+	}
+	w.s.EnforceReservations(context.Background())
+	var nr devpodv1alpha1.NodeReservation
+	if err := w.a.Get(context.Background(), client.ObjectKey{Name: "fails-a-over"}, &nr); err != nil || !nr.Status.Ended {
+		t.Errorf("basic's end not carried out: %v %+v", err, nr.Status)
+	}
+	if rounds, _, ends := fake.seen(); slices.Contains(rounds, "b") || len(ends) != 0 {
+		t.Errorf("the failing mode's ends carried out: rounds %v ends %v", rounds, ends)
+	}
+}

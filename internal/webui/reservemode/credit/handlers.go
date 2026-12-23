@@ -7,6 +7,7 @@ package credit
 import (
 	"encoding/json"
 	"net/http"
+	"slices"
 	"time"
 
 	api "github.com/mrhaoxx/devpod/api/v1alpha1"
@@ -54,12 +55,21 @@ func (s *Mode) handleRules(w http.ResponseWriter, r *http.Request) {
 		s.writeServerErr(w, creditUnavailable(err))
 		return
 	}
+	// those they are shown, or hold bookings in; never one their token
+	// does not reach
+	mine, err := s.Mine(r.Context(), sess.User)
+	if err != nil {
+		s.writeServerErr(w, creditUnavailable(err))
+		return
+	}
 	clusters := []string{}
 	for _, c := range in {
-		if s.h.Reaches(r.Context(), sess, c) {
+		held := slices.ContainsFunc(mine, func(nr api.NodeReservation) bool { return nr.Spec.Cluster == c })
+		if s.h.Reaches(r.Context(), sess, c) && (held || s.h.Shown(r.Context(), sess, c)) {
 			clusters = append(clusters, c)
 		}
 	}
+	slices.Sort(clusters)
 	now, credit := s.now(), s.rules
 	s.writeJSON(w, http.StatusOK, map[string]any{
 		"creditPolicy": map[string]any{
@@ -90,9 +100,8 @@ func (s *Mode) ownBooking(w http.ResponseWriter, r *http.Request, sess Session, 
 		s.writeServerErr(w, creditUnavailable(err))
 		return nil, false
 	}
-	scoped := s.h.Clusters(ctx, sess)
-	if nr != nil && len(scoped) == 1 && scoped[0] != nr.Spec.Cluster {
-		nr = nil // a request of another cluster
+	if nr != nil && !slices.Contains(s.h.Clusters(ctx, sess), nr.Spec.Cluster) {
+		nr = nil // of a cluster the request (its path, its token) does not cover
 	}
 	if nr != nil {
 		in, err := s.inCredit(ctx, nr.Spec.Cluster)
