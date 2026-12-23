@@ -66,11 +66,6 @@ spec:
                   is recorded when the agent joins with a one-time token; empty until
                   then.
                 type: string
-              creditReservations:
-                description: |-
-                  CreditReservations overrides the console default for this cluster.
-                  All participating clusters share each user's credit balance.
-                type: boolean
               defaultQuota:
                 description: |-
                   DefaultQuota applies in this cluster to users without an entry of
@@ -155,6 +150,16 @@ spec:
               paused:
                 description: 'Paused: the agent''s connections are refused and dropped.'
                 type: boolean
+              reservationMode:
+                description: |-
+                  ReservationMode: how this cluster's reservable machines are
+                  allocated — "legacy" (the console's own reservations) or the name of
+                  a reservation mode the console has enabled ("credit"); "" is the
+                  console's default. A cluster naming a mode the console has not
+                  enabled has its reservations paused.
+                maxLength: 63
+                pattern: ^([a-z]([a-z0-9-]*[a-z0-9])?)?$
+                type: string
             type: object
           status:
             description: ClusterStatus is what the console last heard from the cluster's

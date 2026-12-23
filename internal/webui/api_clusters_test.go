@@ -23,7 +23,6 @@ import (
 	devpodv1alpha1 "github.com/mrhaoxx/devpod/api/v1alpha1"
 	"github.com/mrhaoxx/devpod/internal/agent"
 	"github.com/mrhaoxx/devpod/internal/tunnel"
-	"github.com/mrhaoxx/devpod/internal/webui"
 	"github.com/mrhaoxx/devpod/internal/webui/clusters"
 )
 
@@ -35,7 +34,6 @@ func TestClusters(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	s.Origin = "https://console.example.com"
-	s.Reservations = &webui.ReservationRules{Credit: webui.CreditRules{DefaultEnabled: true}}
 	s.Clusters = clusters.New(clusters.Options{
 		Hub: k8sClient, Reader: k8sManager.GetAPIReader(), Instance: "console-0",
 		StatusInterval: time.Hour, Heartbeat: 50 * time.Millisecond, Dead: 500 * time.Millisecond,
@@ -187,27 +185,6 @@ func TestClusters(t *testing.T) {
 	waitFor(t, func() bool { return s.PartialReservationsForTest(context.Background(), "mulan") })
 	if s.PartialReservationsForTest(context.Background(), "") {
 		t.Fatal("a console's own cluster without an object allows partial reservations")
-	}
-
-	// Explicit false, true and inherit remain distinguishable. Other edits
-	// must not reset the override or the legacy partial reservation flag.
-	for _, tc := range []struct {
-		body     string
-		enabled  bool
-		override any
-	}{
-		{`{"creditReservations":true}`, true, true},
-		{`{"displayName":"木兰"}`, true, true},
-		{`{"creditReservations":false}`, false, false},
-		{`{"creditReservations":null}`, true, nil},
-	} {
-		code, out := call("PATCH", "/api/admin/clusters/mulan", admin, tc.body)
-		if code != http.StatusOK || out["creditReservations"] != tc.enabled || out["creditReservationsOverride"] != tc.override || out["partialReservations"] != true {
-			t.Fatalf("patch %s: %d %v", tc.body, code, out)
-		}
-	}
-	if code, _ := call("PATCH", "/api/admin/clusters/mulan", admin, `{"creditReservations":"yes"}`); code != http.StatusBadRequest {
-		t.Fatalf("non-boolean credit override: %d", code)
 	}
 
 	// partitions: names of sets of clusters, never a cluster's own name

@@ -6,6 +6,7 @@ package reservemode_test
 
 import (
 	"context"
+	"net/http"
 	"slices"
 	"strings"
 	"testing"
@@ -83,3 +84,6 @@ func TestRegistry(t *testing.T) {
 		t.Error("a nil registry found a mode")
 	}
 }
+
+// a ServeMux is a Router
+var _ reservemode.Router = (*http.ServeMux)(nil)

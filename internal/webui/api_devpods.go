@@ -38,6 +38,7 @@ import (
 	"github.com/mrhaoxx/devpod/internal/gpures"
 	"github.com/mrhaoxx/devpod/internal/render"
 	"github.com/mrhaoxx/devpod/internal/webui/clusters"
+	"github.com/mrhaoxx/devpod/internal/webui/reservemode"
 	"github.com/mrhaoxx/devpod/internal/webui/ws"
 )
 
@@ -91,15 +92,14 @@ type Server struct {
 	Client client.Client // cached manager client
 	Reader client.Reader // uncached APIReader: events, live Pod readback
 	// accessLogged: the access rules' problems logged already (once each)
-	accessLogged   sync.Map
-	Cache          cache.Cache // informers for the SSE watch
-	NS             string      // devpods namespace
-	LeaseNamespace string      // WebUI write locks and credit epoch; defaults to NS
-	Sessions       *SessionManager
-	OIDC           *OIDC // when set, how people sign in: the other methods prove who owns an account, and a password signs an admin in
-	DefaultQuota   devpodv1alpha1.UserQuota
-	KoreEnabled    bool
-	Origin         string // allowed Origin for mutating requests
+	accessLogged sync.Map
+	Cache        cache.Cache // informers for the SSE watch
+	NS           string      // devpods namespace
+	Sessions     *SessionManager
+	OIDC         *OIDC // when set, how people sign in: the other methods prove who owns an account, and a password signs an admin in
+	DefaultQuota devpodv1alpha1.UserQuota
+	KoreEnabled  bool
+	Origin       string // allowed Origin for mutating requests
 
 	// Clusters, when set, makes this the console of other clusters: their
 	// agents connect here. Nil: the console of the cluster it runs in.
@@ -136,9 +136,16 @@ type Server struct {
 	cliHostKey     ssh.Signer
 	cliHostErr     error
 	// Reservations: node reservation rules; nil = off.
-	Reservations     *ReservationRules
-	creditEpochReady atomic.Bool
-	creditIndex      creditIndex
+	Reservations *ReservationRules
+	// Modes: the reservation modes enabled besides the console's own
+	// (nil: none); DefaultMode: the mode of a cluster that names none (""
+	// or "legacy": the console's own). See modes.go.
+	Modes       *reservemode.Registry
+	DefaultMode string
+	// LeaseNamespace: where modes keep their Leases ("": NS).
+	LeaseNamespace string
+	modeScopes     map[string]string // the modes' routes → a token's scope
+	modeLeads      atomic.Pointer[func() bool]
 	// Queue: the job queue's rules; nil turns the queue off.
 	Queue *QueueRules
 	// PodLogs reads a Pod's log in a cluster ("" the console's own): job

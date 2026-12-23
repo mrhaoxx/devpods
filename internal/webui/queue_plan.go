@@ -42,16 +42,20 @@ type qMachine struct {
 	// ranks ask Kubernetes for what is left: startJob). Their cards are in
 	// Interactive, against both.
 	OthersCPU int64
-	// DevPodLoad is only needed when jobs and interactive workloads
-	// have different reservation rules.
+	// DevPodLoad: what a DevPod is judged against when it differs from what
+	// a job is (Rs, Interactive) — in a cluster of a reservation mode whose
+	// bookings do not cap interactive DevPods (nil: the same).
 	DevPodLoad *devPodLoad
 }
 
+// devPodLoad: the reservations that cap a DevPod here, and the load
+// outside them.
 type devPodLoad struct {
 	reservations []*devpodv1alpha1.NodeReservation
 	interactive  amount
 }
 
+// forDevPod: m as a DevPod sees it.
 func (m qMachine) forDevPod() qMachine {
 	if m.DevPodLoad != nil {
 		m.Rs, m.Interactive = m.DevPodLoad.reservations, m.DevPodLoad.interactive

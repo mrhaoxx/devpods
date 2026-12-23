@@ -35,6 +35,7 @@ import (
 	devpodv1alpha1 "github.com/mrhaoxx/devpod/api/v1alpha1"
 	"github.com/mrhaoxx/devpod/internal/gpures"
 	"github.com/mrhaoxx/devpod/internal/webui"
+	"github.com/mrhaoxx/devpod/internal/webui/reservemode"
 )
 
 var scheme = runtime.NewScheme()
@@ -207,17 +208,16 @@ func main() {
 
 	sm := webui.NewSessionManager(sessionKey, 24*time.Hour)
 	srv := &webui.Server{
-		DPDir:          dpDir,
-		Client:         mgr.GetClient(),
-		Reader:         mgr.GetAPIReader(),
-		LocalConfig:    restCfg,
-		Cache:          mgr.GetCache(),
-		NS:             devpodNamespace,
-		LeaseNamespace: tf.leaderNamespace,
-		Sessions:       sm,
-		DefaultQuota:   defaultQuota,
-		KoreEnabled:    koreEnabled,
-		Origin:         origin,
+		DPDir:        dpDir,
+		Client:       mgr.GetClient(),
+		Reader:       mgr.GetAPIReader(),
+		LocalConfig:  restCfg,
+		Cache:        mgr.GetCache(),
+		NS:           devpodNamespace,
+		Sessions:     sm,
+		DefaultQuota: defaultQuota,
+		KoreEnabled:  koreEnabled,
+		Origin:       origin,
 
 		PubkeySelfService: pubkeySelfService,
 		SSHHost:           sshHost,
@@ -251,6 +251,17 @@ func main() {
 		slog.Error("reservations", "err", err)
 		os.Exit(1)
 	}
+	// the reservation modes enabled besides the console's own (modes.go)
+	if srv.Modes, err = reservemode.NewRegistry(); err != nil {
+		fatal(err)
+	}
+	if !srv.Modes.Empty() && srv.Reservations == nil {
+		fatal(fmt.Errorf("reservation modes %v need --reservations", srv.Modes.Names()))
+	}
+	if err := checkDefaultMode(rf.defaultMode, srv.Modes); err != nil {
+		fatal(err)
+	}
+	srv.DefaultMode, srv.LeaseNamespace = rf.defaultMode, tf.leaderNamespace
 	if srv.Queue, err = qf.build(); err != nil {
 		slog.Error("queue", "err", err)
 		os.Exit(1)
@@ -326,6 +337,9 @@ func main() {
 		if srv.Queue != nil {
 			go srv.RunQueue(ctx, el.IsLeader)
 		}
+	}
+	if err := srv.StartModes(ctx, leads); err != nil {
+		fatal(err)
 	}
 	// with the queue off, the pins its placement gave are swept on their own
 	go srv.RunPinSweep(ctx, leads)

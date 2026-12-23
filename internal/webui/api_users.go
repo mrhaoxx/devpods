@@ -122,6 +122,28 @@ func (s *Server) handleMe(w http.ResponseWriter, r *http.Request) {
 	for _, p := range []devpodv1alpha1.GrantPermission{devpodv1alpha1.PermSetReservable, devpodv1alpha1.PermViewAudit, devpodv1alpha1.PermDisconnectSessions, devpodv1alpha1.PermManageReservations} {
 		perms[string(p)] = sess.Admin || (gs != nil && gs.Possible(p, sess.User, groups))
 	}
+	features := map[string]any{
+		"pubkeySelfService": s.PubkeySelfService,
+		"kore":              s.KoreEnabled,
+		"clusters":          s.Clusters != nil,
+		"passwordAuth":      s.PasswordAuth,
+		"oidcAuth":          s.OIDC != nil,
+		"audit":             s.Audit != nil,
+		"telemetry":         s.Live != nil && s.Live.Hub != nil,
+		"webshell":          s.Webshell != nil,
+		"httpProxy":         s.HTTPProxy != nil,
+		"snapshots":         s.Snapshots != nil,
+		// a platform registry to save into without bringing credentials
+		"snapshotDefaultRegistry": s.Snapshots != nil && s.Snapshots.ImageTemplate != "",
+		// node reservations arrive with the reservation backend
+		"reservations": s.Reservations != nil,
+		"queue":        s.Queue != nil,
+	}
+	if !s.Modes.Empty() {
+		// the reservation modes the clusters they see use, and those enabled
+		features["reservationModes"] = s.modesInUse(r.Context(), sess)
+		features["reservationModesEnabled"] = s.Modes.Names()
+	}
 	me := map[string]any{
 		"user":        sess.User,
 		"admin":       sess.Admin,
@@ -134,24 +156,8 @@ func (s *Server) handleMe(w http.ResponseWriter, r *http.Request) {
 		// cluster's is in GET /api/clusters)
 		"clusterEnv": s.ClusterEnv,
 		// the kinds of GPU here, the default first; quotas limit their sum as devpod.io/gpu
-		"gpuTypes": gpures.Types(),
-		"features": map[string]any{
-			"pubkeySelfService": s.PubkeySelfService,
-			"kore":              s.KoreEnabled,
-			"clusters":          s.Clusters != nil,
-			"passwordAuth":      s.PasswordAuth,
-			"oidcAuth":          s.OIDC != nil,
-			"audit":             s.Audit != nil,
-			"telemetry":         s.Live != nil && s.Live.Hub != nil,
-			"webshell":          s.Webshell != nil,
-			"httpProxy":         s.HTTPProxy != nil,
-			"snapshots":         s.Snapshots != nil,
-			// a platform registry to save into without bringing credentials
-			"snapshotDefaultRegistry": s.Snapshots != nil && s.Snapshots.ImageTemplate != "",
-			// node reservations arrive with the reservation backend
-			"reservations": s.Reservations != nil,
-			"queue":        s.Queue != nil,
-		},
+		"gpuTypes":    gpures.Types(),
+		"features":    features,
 		"hasPassword": hasPassword,
 		"ssh":         map[string]any{"host": s.SSHHost, "port": s.SSHPort, "loginSuffix": s.SSHLoginSuffix},
 	}

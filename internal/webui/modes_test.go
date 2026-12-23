@@ -1,0 +1,292 @@
+// Copyright 2026 The DevPod Authors.
+//
+// SPDX-License-Identifier: Apache-2.0
+
+package webui_test
+
+import (
+	"context"
+	"fmt"
+	"slices"
+	"testing"
+	"time"
+
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/types"
+
+	devpodv1alpha1 "github.com/mrhaoxx/devpod/api/v1alpha1"
+	"github.com/mrhaoxx/devpod/internal/webui"
+	"github.com/mrhaoxx/devpod/internal/webui/reservemode"
+)
+
+// modeWorld: a console of clusters a and b with reservations on, a
+// reservable machine in each (<prefix>-a1, <prefix>-b1), and the modes
+// given enabled. now is the console's clock.
+func modeWorld(t *testing.T, prefix string, modes ...reservemode.Mode) (*world, time.Time) {
+	t.Helper()
+	w := setupWorld(t)
+	now := time.Now().UTC().Truncate(time.Hour)
+	w.s.Reservations = &webui.ReservationRules{Granularity: 10 * time.Minute, MaxDuration: 72 * time.Hour, MaxAdvance: 14 * 24 * time.Hour,
+		ClearNotice: 30 * time.Minute, Now: func() time.Time { return now }}
+	if len(modes) > 0 {
+		reg, err := reservemode.NewRegistry(modes...)
+		if err != nil {
+			t.Fatal(err)
+		}
+		w.s.Modes = reg
+		if err := w.s.StartModes(context.Background(), nil); err != nil {
+			t.Fatal(err)
+		}
+	}
+	w.h = w.s.Routes()
+	modeNode(t, w.a, prefix+"-a1")
+	modeNode(t, w.b, prefix+"-b1")
+	w.until("machines in both clusters", func() bool {
+		code, out, _ := w.call("root", "GET", "/api/nodes", "")
+		return code == 200 && len(nodeChoices(out, prefix)) == 2
+	})
+	t.Cleanup(func() {
+		var list devpodv1alpha1.NodeReservationList
+		_ = w.a.List(context.Background(), &list)
+		for i := range list.Items {
+			_ = w.a.Delete(context.Background(), &list.Items[i])
+		}
+	})
+	return w, now
+}
+
+// nodeChoices: GET /api/nodes's items of machines named prefix-…, by
+// "cluster/name".
+func nodeChoices(out map[string]any, prefix string) map[string]map[string]any {
+	got := map[string]map[string]any{}
+	items, _ := out["items"].([]any)
+	for _, it := range items {
+		m := it.(map[string]any)
+		if name, _ := m["name"].(string); len(name) > len(prefix) && name[:len(prefix)] == prefix {
+			cluster, _ := m["cluster"].(string)
+			got[cluster+"/"+name] = m
+		}
+	}
+	return got
+}
+
+// legacyRow makes one of the console's own reservations.
+func legacyRow(t *testing.T, w *world, name, cluster, node, user string, start, end time.Time) {
+	t.Helper()
+	nr := &devpodv1alpha1.NodeReservation{ObjectMeta: metav1.ObjectMeta{Name: name},
+		Spec: devpodv1alpha1.NodeReservationSpec{Cluster: cluster, Node: node, User: user, Start: metav1.NewTime(start), End: metav1.NewTime(end)}}
+	if err := w.a.Create(context.Background(), nr); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// setMode writes cluster's spec.reservationMode as kubectl would.
+func setMode(t *testing.T, w *world, cluster, mode string) {
+	t.Helper()
+	ctx := context.Background()
+	var c devpodv1alpha1.Cluster
+	if err := w.a.Get(ctx, types.NamespacedName{Name: cluster}, &c); err != nil {
+		t.Fatal(err)
+	}
+	c.Spec.ReservationMode = mode
+	if err := w.a.Update(ctx, &c); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// mineOn: whether alice's GET /api/nodes says she holds machine key now,
+// and how many reservations not over it shows there.
+func mineOn(w *world, prefix, key string) (bool, float64) {
+	code, out, _ := w.call("alice", "GET", "/api/nodes", "")
+	if code != 200 {
+		return false, -1
+	}
+	m := nodeChoices(out, prefix)[key]
+	if m == nil {
+		return false, -1
+	}
+	pending, _ := m["pending"].(float64)
+	return m["mine"] != nil, pending
+}
+
+// listed: the ids GET path lists (items), by cluster/id.
+func listed(w *world, user, path string) (int, []string, map[string]map[string]any) {
+	code, out, _ := w.call(user, "GET", path, "")
+	var ids []string
+	rows := map[string]map[string]any{}
+	items, _ := out["items"].([]any)
+	for _, it := range items {
+		m := it.(map[string]any)
+		key := fmt.Sprintf("%v/%v", m["cluster"], m["id"])
+		ids = append(ids, key)
+		rows[key] = m
+	}
+	slices.Sort(ids)
+	return code, ids, rows
+}
+
+// TestNoModeMakesNoCalls: a console with no mode enabled reads and
+// writes reservations as main does — no Lease, no UserCredit, no Cluster
+// from the API server.
+func TestNoModeMakesNoCalls(t *testing.T) {
+	w, now := modeWorld(t, "nocalls")
+	legacyRow(t, w, "nocalls-a", "a", "nocalls-a1", "alice", now.Add(-time.Hour), now.Add(time.Hour))
+	legacyRow(t, w, "nocalls-b", "b", "nocalls-b1", "alice", now.Add(-2*time.Hour), now.Add(-time.Hour))
+	reader := &recordingReader{Reader: w.s.Reader}
+	cached := &recordingReader{}
+	w.s.Reader = reader
+	w.s.Client = &recordingClient{Client: w.s.Client, rec: cached}
+	w.h = w.s.Routes()
+	for _, path := range []string{"/api/reservations", "/api/reservations/next", "/api/nodes"} {
+		if code, out, _ := w.call("alice", "GET", path, ""); code != 200 {
+			t.Fatalf("%s: %d %v", path, code, out)
+		}
+	}
+	body := fmt.Sprintf(`{"node":"nocalls-a1","start":%q,"end":%q}`, now.Add(2*time.Hour).Format(time.RFC3339), now.Add(3*time.Hour).Format(time.RFC3339))
+	if code, out, _ := w.call("alice", "POST", "/api/clusters/a/reservations", body); code != 201 {
+		t.Fatalf("reserve: %d %v", code, out)
+	}
+	w.s.EnforceReservations(context.Background())
+	for _, k := range append(reader.seen(), cached.seen()...) {
+		if k == "Lease" || k == "UserCredit" || k == "UserCreditHistory" {
+			t.Errorf("read %s", k)
+		}
+	}
+	if slices.Contains(reader.seen(), "Cluster") {
+		t.Errorf("read Cluster from the API server: %v", reader.seen())
+	}
+}
+
+// TestFakeModeRows: a cluster in a mode has that mode's rows (permits,
+// counted as not over) and not its old legacy ones; the legacy timeline
+// lists legacy clusters only; ?mode= lists the mode's, decorated.
+func TestFakeModeRows(t *testing.T) {
+	fake := newFakeMode("fake")
+	w, now := modeWorld(t, "rows", fake)
+	legacyRow(t, w, "rows-legacy-a", "a", "rows-a1", "alice", now.Add(-time.Hour), now.Add(time.Hour))
+	legacyRow(t, w, "rows-legacy-b", "b", "rows-b1", "alice", now.Add(-time.Hour), now.Add(time.Hour))
+	fake.add(fakeRow("fake", "fake-rows-1", "b", "rows-b1", "alice", now.Add(-time.Hour), now.Add(2*time.Hour)))
+	setMode(t, w, "b", "fake")
+	w.until("b's rows from the fake mode", func() bool {
+		mine, pending := mineOn(w, "rows", "b/rows-b1")
+		return mine && pending == 1
+	})
+	if mine, pending := mineOn(w, "rows", "a/rows-a1"); !mine || pending != 1 {
+		t.Errorf("a: mine %v pending %v", mine, pending)
+	}
+	code, ids, rows := listed(w, "alice", "/api/reservations")
+	if code != 200 || !slices.Equal(ids, []string{"a/rows-legacy-a"}) {
+		t.Errorf("legacy timeline: %d %v", code, ids)
+	}
+	if _, has := rows["a/rows-legacy-a"]["fake"]; has {
+		t.Error("a legacy row decorated")
+	}
+	code, ids, rows = listed(w, "alice", "/api/reservations?mode=fake")
+	if code != 200 || !slices.Equal(ids, []string{"b/fake-rows-1"}) || rows["b/fake-rows-1"]["fake"] != true {
+		t.Errorf("fake timeline: %d %v %v", code, ids, rows)
+	}
+	if code, _, _ := w.call("alice", "GET", "/api/reservations?mode=nope", ""); code != 400 {
+		t.Errorf("?mode=nope: %d", code)
+	}
+	if code, _, _ := w.call("alice", "GET", "/api/reservations?mode=legacy", ""); code != 200 {
+		t.Errorf("?mode=legacy: %d", code)
+	}
+	body := fmt.Sprintf(`{"node":"rows-b1","start":%q,"end":%q}`, now.Add(4*time.Hour).Format(time.RFC3339), now.Add(5*time.Hour).Format(time.RFC3339))
+	if code, out, _ := w.call("alice", "POST", "/api/clusters/b/reservations", body); code != 409 || out["code"] != "RESERVATION_MODE" {
+		t.Errorf("legacy reservation in a fake cluster: %d %v", code, out)
+	}
+}
+
+// TestFakeModeEndRound: a mode's ended rows are carried out inside its
+// EndRound on the rows it hands over, and recorded through End; a row
+// those fresh rows show extended is left alone.
+func TestFakeModeEndRound(t *testing.T) {
+	fake := newFakeMode("fake")
+	w, now := modeWorld(t, "endround", fake)
+	fake.add(
+		fakeRow("fake", "fake-end-1", "b", "endround-b1", "alice", now.Add(-3*time.Hour), now.Add(-time.Hour)),
+		fakeRow("fake", "fake-end-2", "b", "endround-b1", "bob", now.Add(-3*time.Hour), now.Add(-time.Hour)),
+	)
+	fake.fresh = func(rows []devpodv1alpha1.NodeReservation) []devpodv1alpha1.NodeReservation {
+		for i := range rows {
+			if rows[i].Name == "fake-end-2" {
+				rows[i].Spec.End = metav1.NewTime(now.Add(time.Hour)) // extended after the scan
+			}
+		}
+		return rows
+	}
+	setMode(t, w, "b", "fake")
+	w.until("an end round in b", func() bool {
+		w.s.EnforceReservations(context.Background())
+		rounds, _, ends := fake.seen()
+		return slices.Contains(rounds, "b") && ends["fake-end-1"]
+	})
+	if _, _, ends := fake.seen(); len(ends) != 1 {
+		t.Errorf("ends %v: the extended row was ended", ends)
+	}
+}
+
+// TestPausedCluster: a cluster naming a mode not enabled counts no
+// reservation of any store, takes none, carries no end out, and says so;
+// named back to the default, its legacy rows count again.
+func TestPausedCluster(t *testing.T) {
+	w, now := modeWorld(t, "paused", newFakeMode("fake"))
+	legacyRow(t, w, "paused-now", "b", "paused-b1", "alice", now.Add(-time.Hour), now.Add(time.Hour))
+	legacyRow(t, w, "paused-over", "b", "paused-b1", "alice", now.Add(-3*time.Hour), now.Add(-2*time.Hour))
+	setMode(t, w, "b", "gone")
+	w.until("b paused", func() bool {
+		mine, pending := mineOn(w, "paused", "b/paused-b1")
+		return !mine && pending == 0
+	})
+	body := fmt.Sprintf(`{"node":"paused-b1","start":%q,"end":%q}`, now.Add(4*time.Hour).Format(time.RFC3339), now.Add(5*time.Hour).Format(time.RFC3339))
+	if code, out, _ := w.call("alice", "POST", "/api/clusters/b/reservations", body); code != 409 || out["code"] != "RESERVATION_PAUSED" {
+		t.Errorf("reserve in a paused cluster: %d %v", code, out)
+	}
+	code, out, _ := w.call("root", "GET", "/api/clusters", "")
+	var b map[string]any
+	for _, it := range out["items"].([]any) {
+		if m := it.(map[string]any); m["name"] == "b" {
+			b = m
+		}
+	}
+	if code != 200 || b == nil || b["reservationMode"] != "gone" || b["reservationModePaused"] != true {
+		t.Errorf("clusters: %d %v", code, b)
+	}
+	w.s.EnforceReservations(context.Background())
+	var over devpodv1alpha1.NodeReservation
+	if err := w.a.Get(context.Background(), types.NamespacedName{Name: "paused-over"}, &over); err != nil || over.Status.Ended {
+		t.Errorf("an end carried out in a paused cluster: %v %+v", err, over.Status)
+	}
+	setMode(t, w, "b", "")
+	w.until("b's legacy rows back", func() bool {
+		mine, _ := mineOn(w, "paused", "b/paused-b1")
+		return mine
+	})
+}
+
+// TestModeSwitchUsesSwitch: an admin's switch into or out of a mode runs
+// inside the mode's Switch; a mode not enabled is refused; a legacy row
+// stops counting in the mode and counts again after.
+func TestModeSwitchUsesSwitch(t *testing.T) {
+	fake := newFakeMode("fake")
+	w, now := modeWorld(t, "switch", fake)
+	legacyRow(t, w, "switch-now", "b", "switch-b1", "alice", now.Add(-time.Hour), now.Add(time.Hour))
+	w.until("b's legacy row", func() bool { mine, _ := mineOn(w, "switch", "b/switch-b1"); return mine })
+	if code, out, _ := w.call("root", "PATCH", "/api/admin/clusters/b", `{"reservationMode":"nope"}`); code != 400 {
+		t.Errorf("nope: %d %v", code, out)
+	}
+	if code, out, _ := w.call("root", "PATCH", "/api/admin/clusters/b", `{"reservationMode":"fake"}`); code != 200 {
+		t.Fatalf("to fake: %d %v", code, out)
+	}
+	w.until("b in fake", func() bool { mine, _ := mineOn(w, "switch", "b/switch-b1"); return !mine })
+	if code, out, _ := w.call("root", "PATCH", "/api/admin/clusters/b", `{"reservationMode":""}`); code != 200 {
+		t.Fatalf("back: %d %v", code, out)
+	}
+	w.until("b's legacy row again", func() bool { mine, _ := mineOn(w, "switch", "b/switch-b1"); return mine })
+	if _, switches, _ := fake.seen(); !slices.Equal(switches, []string{"b", "b"}) {
+		t.Errorf("switches %v", switches)
+	}
+	if code, out, _ := w.call("root", "PATCH", "/api/admin/clusters/b", `{"reservationMode":"legacy"}`); code != 200 {
+		t.Errorf("legacy: %d %v", code, out)
+	}
+}

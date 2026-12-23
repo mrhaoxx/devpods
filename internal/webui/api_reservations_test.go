@@ -80,17 +80,16 @@ func rsvRig(t *testing.T, prefix string) (*webui.Server, *webui.SessionManager, 
 }
 
 type rsvView struct {
-	ID          string    `json:"id"`
-	Node        string    `json:"node"`
-	User        string    `json:"user"`
-	DisplayName string    `json:"displayName"`
-	Start       time.Time `json:"start"`
-	End         time.Time `json:"end"`
-	Phase       string    `json:"phase"`
-	Mine        bool      `json:"mine"`
-	Code        string    `json:"code"`
-	Message     string    `json:"message"`
-	Purpose     string    `json:"purpose"`
+	ID      string    `json:"id"`
+	Node    string    `json:"node"`
+	User    string    `json:"user"`
+	Start   time.Time `json:"start"`
+	End     time.Time `json:"end"`
+	Phase   string    `json:"phase"`
+	Mine    bool      `json:"mine"`
+	Code    string    `json:"code"`
+	Message string    `json:"message"`
+	Purpose string    `json:"purpose"`
 	// CanManage: the caller may change or end it
 	CanManage  bool     `json:"canManage"`
 	GPU        *int     `json:"gpu"`
@@ -675,30 +674,6 @@ func TestSetReservableOffEndsReservations(t *testing.T) {
 		t.Errorf("after closing %s: %v; want %v (bob's, not begun, gone)", node, got, want)
 	}
 	_ = bob
-}
-
-func TestReservationDisplayName(t *testing.T) {
-	s, sm, now, node := rsvRig(t, "rname")
-	setRules(t, onNode(node, needsReservation))
-	alice := forge(sm, "rname-alice", false)
-	bob := forge(sm, "rname-bob", false)
-	start := now.Truncate(time.Hour)
-	if code, v := reserveAs(t, s, alice, node, start, start.Add(time.Hour)); code != http.StatusCreated {
-		t.Fatalf("reserve: %d %+v", code, v)
-	}
-	check := func(c *http.Cookie, mine bool, name string) {
-		t.Helper()
-		items := listReservations(t, s, c)
-		if len(items) != 1 || items[0].User != "rname-alice" || items[0].DisplayName != name || items[0].Mine != mine {
-			t.Fatalf("want mine=%t, displayName=%q, got %+v", mine, name, items)
-		}
-	}
-	check(bob, false, "")
-	// Names are resolved when reading the calendar, even for older bookings.
-	mkUser(t, "rname-alice", func(u *devpodv1alpha1.User) { u.Spec.DisplayName = "  小艾  " })
-	waitUser(t, "rname-alice")
-	check(alice, true, "小艾")
-	check(bob, false, "小艾")
 }
 
 // A reservation's purpose: optional, one line, at most 200 characters;

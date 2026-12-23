@@ -464,11 +464,6 @@ func (in *ClusterSpec) DeepCopyInto(out *ClusterSpec) {
 		*out = new(v1.Duration)
 		**out = **in
 	}
-	if in.CreditReservations != nil {
-		in, out := &in.CreditReservations, &out.CreditReservations
-		*out = new(bool)
-		**out = **in
-	}
 	if in.Partitions != nil {
 		in, out := &in.Partitions, &out.Partitions
 		*out = make([]string, len(*in))

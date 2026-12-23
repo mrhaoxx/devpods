@@ -722,13 +722,8 @@ func (s *Server) insideOwnReservation(ctx context.Context, j *judge, n *corev1.N
 		return false, nil
 	}
 	rm, err := s.roomsIn(ctx, []corev1.Node{*n})
-	if err != nil {
+	if err != nil || rm == nil {
 		return false, nil
-	}
-	// Credit reservations are permits. The holder may start any size
-	// allowed by the access policy, user quota and Kubernetes.
-	if rm == nil {
-		return j.reserved[n.Name], nil
 	}
 	e := rm.refusal(n, dp.Spec.Owner, true, dp.Name, askOfPod(&dp.Spec.Pod.Spec))
 	if e == nil && j.reserved[n.Name] {

@@ -114,24 +114,21 @@ var wsTopics = map[string]wsTopic{
 	}},
 	"reservations.mine": {every: time.Second, path: func(raw json.RawMessage) (string, error) {
 		var p struct {
-			Mode string `json:"mode"`
+			Mode string `json:"mode,omitempty"` // a reservation mode's (none: the console's own)
 		}
 		if err := topicParams(raw, &p); err != nil {
 			return "", err
 		}
-		if err := validateReservationMode(p.Mode); err != nil {
-			return "", err
+		if p.Mode != "" {
+			return "/api/reservations/next?" + url.Values{"mode": {p.Mode}}.Encode(), nil
 		}
-		if p.Mode == "" {
-			return "/api/reservations/next", nil
-		}
-		return "/api/reservations/next?mode=" + url.QueryEscape(p.Mode), nil
+		return "/api/reservations/next", nil
 	}},
 	"reservations": {every: time.Second, path: func(raw json.RawMessage) (string, error) {
 		var p struct {
 			From string `json:"from"`
 			To   string `json:"to"`
-			Mode string `json:"mode"`
+			Mode string `json:"mode,omitempty"` // a reservation mode's (none: the console's own)
 		}
 		if err := topicParams(raw, &p); err != nil {
 			return "", err
@@ -140,9 +137,6 @@ var wsTopics = map[string]wsTopic{
 			if _, err := time.Parse(time.RFC3339, t); err != nil {
 				return "", errors.New("from, to: RFC 3339 times")
 			}
-		}
-		if err := validateReservationMode(p.Mode); err != nil {
-			return "", err
 		}
 		q := url.Values{"from": {p.From}, "to": {p.To}}
 		if p.Mode != "" {
@@ -169,14 +163,7 @@ func clusterKinds() []client.Object {
 func (s *Server) watchForTopics(ctx context.Context) {
 	wctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 	defer cancel()
-	kinds := append(consoleKinds(), clusterKinds()...)
-	if s.Reservations != nil {
-		kinds = append(kinds, &devpodv1alpha1.UserCredit{})
-	}
-	if s.Clusters != nil {
-		kinds = append(kinds, &devpodv1alpha1.Cluster{})
-	}
-	for _, obj := range kinds {
+	for _, obj := range append(consoleKinds(), clusterKinds()...) {
 		if err := s.bus().watch(wctx, s.Cache, obj); err != nil {
 			slog.Warn("ws_watch", "cluster", "", "kind", typeName(obj), "err", err)
 		}

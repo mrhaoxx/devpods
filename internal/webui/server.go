@@ -102,8 +102,6 @@ func (s *Server) routes() http.Handler {
 	mux.HandleFunc("PUT /api/me/password", s.handleChangePassword)
 	mux.HandleFunc("GET /api/me/pubkeys", s.handleGetPubkeys)
 	mux.HandleFunc("PUT /api/me/pubkeys", s.handlePutPubkeys)
-	mux.HandleFunc("GET /api/admin/credits", s.handleAdminCredits)
-	mux.HandleFunc("GET /api/admin/users/{name}/credit-history", s.handleCreditAudit)
 	mux.HandleFunc("GET /api/admin/users", s.handleListUsers)
 	mux.HandleFunc("POST /api/admin/users", s.handleCreateUser)
 	mux.HandleFunc("PATCH /api/admin/users/{name}", s.handlePatchUser)
@@ -174,9 +172,9 @@ func (s *Server) routes() http.Handler {
 	mux.HandleFunc("POST /api/configs:check", s.handleCheckConfig)
 	mux.HandleFunc("POST /api/configs:launch", s.handleLaunchYAML)
 	mux.HandleFunc("GET /api/reservations", s.handleListReservations)
-	mux.HandleFunc("GET /api/reservations/credits", s.handleCredits)
-	mux.HandleFunc("POST /api/reservations/quote", s.handleQuote)
-	mux.HandleFunc("POST /api/reservations/book", s.handleBook)
+	for _, m := range s.Modes.Modes() {
+		m.Routes(mux) // a reservation mode's own API
+	}
 	mux.HandleFunc("GET /api/reservations/rules", s.handleReservationRules)
 	mux.HandleFunc("GET /api/reservations/next", s.handleNextReservations)
 	mux.HandleFunc("POST /api/reservations", s.handleCreateReservation)

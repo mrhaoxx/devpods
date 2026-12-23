@@ -41,6 +41,10 @@ type Session struct {
 	User  string
 	Admin bool
 	Via   string
+	// Ref is the console's own record of the caller (a token's limits
+	// among it): a mode hands the Session back to Host untouched, and Host
+	// judges by Ref.
+	Ref any
 }
 
 // APIRoute is one route of a mode's API for the token table: the pattern
@@ -48,9 +52,10 @@ type Session struct {
 // what it does.
 type APIRoute struct{ Pattern, Scope, Summary string }
 
-// Router is where a mode registers its HTTP handlers (Go 1.22 patterns).
+// Router is where a mode registers its HTTP handlers (Go 1.22 patterns);
+// an *http.ServeMux is one.
 type Router interface {
-	HandleFunc(pattern string, h http.HandlerFunc)
+	HandleFunc(pattern string, handler func(http.ResponseWriter, *http.Request))
 }
 
 // Mode is one way of allocating reservable machines.

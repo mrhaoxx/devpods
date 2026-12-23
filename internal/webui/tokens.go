@@ -127,9 +127,6 @@ var apiRoutes = []apiRoute{
 	{"DELETE /api/snapshots/{id}", "snapshots:write", "Cancel a running snapshot, or forget a finished one (the image stays in the registry)"},
 
 	{"GET /api/reservations", "reservations:read", "Node reservation timeline (?from=&to=&node=)"},
-	{"GET /api/reservations/credits", "reservations:read", "Your shared credit balance and recent debits and refunds (512 units per credit)"},
-	{"POST /api/reservations/quote", "reservations:write", "Quote a credit booking or edit without reserving"},
-	{"POST /api/reservations/book", "reservations:write", "Book all targets atomically: {targets:[{cluster,node}], start, end, resourceType, requestId, quoteId?}"},
 	{"GET /api/reservations/rules", scopeAny, "Reservation rules: granularity, limits, timezone"},
 	{"GET /api/reservations/next", "reservations:read", "Your own: the reservation you are in now (atEnd: your DevPods its end hibernates) and your next (clears: what its start will clear, and when)"},
 	{"POST /api/reservations", "reservations:write", "Reserve a reservable node you may use: {node, start, end, user? (admins)}"},
@@ -221,8 +218,6 @@ var apiRoutes = []apiRoute{
 	{"GET /api/admin/nodes/recent", "admin:read", "Node CPU and memory of the last 15 minutes"},
 	{"GET /api/admin/nodes/{name}", "admin:read", "One node and its DevPods"},
 	{"GET /api/kore/topology", "admin:read", "CPU topology of the cluster"},
-	{"GET /api/admin/credits", "admin:read", "Credit balances, cumulative usage and current grants by user"},
-	{"GET /api/admin/users/{name}/credit-history", "admin:read", "Credit reservation history and transactions for one user"},
 	{"GET /api/admin/users", "admin:read", "Users with quota and usage"},
 	{"POST /api/admin/users", "admin:write", "Create a user"},
 	{"POST /api/admin/users:batch", "admin:write", "Batch operation on users"},
@@ -366,6 +361,9 @@ func (s *Server) bearerSession(w http.ResponseWriter, r *http.Request, bearer st
 		return Session{}, false
 	}
 	need, listed := routeScope[r.Pattern]
+	if !listed {
+		need, listed = s.modeScopes[r.Pattern] // a reservation mode's route
+	}
 	switch {
 	case !listed || need == scopeNone:
 		s.writeErr(w, http.StatusForbidden, "SCOPE", "this endpoint is not available to access tokens", nil)
@@ -604,7 +602,13 @@ func (s *Server) handleDeleteToken(w http.ResponseWriter, r *http.Request) {
 // summary and the scope a token needs (x-scope), generated from apiRoutes.
 func (s *Server) handleOpenAPI(w http.ResponseWriter, _ *http.Request) {
 	paths := map[string]map[string]any{}
-	for _, rt := range apiRoutes {
+	routes := slices.Clone(apiRoutes)
+	for _, m := range s.Modes.Modes() {
+		for _, rt := range m.APIRoutes() {
+			routes = append(routes, apiRoute{rt.Pattern, rt.Scope, rt.Summary})
+		}
+	}
+	for _, rt := range routes {
 		method, path, _ := strings.Cut(rt.Pattern, " ")
 		op := map[string]any{"summary": rt.Summary, "responses": map[string]any{"200": map[string]any{"description": "OK"}, "default": map[string]any{"description": "Error: {code, message, detail}"}}}
 		switch rt.Scope {

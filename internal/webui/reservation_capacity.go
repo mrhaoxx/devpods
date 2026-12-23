@@ -9,7 +9,6 @@ import (
 	"fmt"
 	"math"
 	"net/http"
-	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -455,21 +454,6 @@ func toClear(c amount, rs []*devpodv1alpha1.NodeReservation, on []placed, other 
 	return out
 }
 
-// devPodShares selects the claims that restrict interactive DevPods. All
-// reservations still grant access and participate in end-of-booking checks.
-// Queue jobs are separate and must keep clear of every reservation.
-func devPodShares(rs []*devpodv1alpha1.NodeReservation, credit bool) []*devpodv1alpha1.NodeReservation {
-	if credit {
-		return nil
-	}
-	for _, r := range rs {
-		if r.Annotations[creditResourceKey] != "" {
-			return slices.DeleteFunc(slices.Clone(rs), func(nr *devpodv1alpha1.NodeReservation) bool { return nr.Annotations[creditResourceKey] != "" })
-		}
-	}
-	return rs
-}
-
 // rooms: the reservable machines of one cluster now — their capacity,
 // reservations and running DevPods — for judging starts there.
 type rooms struct {
@@ -482,9 +466,9 @@ type rooms struct {
 }
 
 // roomsIn: ctx's cluster's reservable machines among nodes; nil when
-// reservations are off or do not constrain interactive DevPods.
+// reservations are off.
 func (s *Server) roomsIn(ctx context.Context, nodes []corev1.Node) (*rooms, error) {
-	if s.Reservations == nil || s.creditReservations(ctx, s.resCluster(ctx)) {
+	if s.Reservations == nil {
 		return nil, nil
 	}
 	r := &rooms{cap: map[string]amount{}, rs: map[string][]*devpodv1alpha1.NodeReservation{}, now: s.Reservations.now()}
@@ -502,7 +486,7 @@ func (s *Server) roomsIn(ctx context.Context, nodes []corev1.Node) (*rooms, erro
 	}
 	cluster := s.resCluster(ctx)
 	for i := range all {
-		if nr := &all[i]; nr.Spec.Cluster == cluster && nr.Annotations[creditResourceKey] == "" {
+		if nr := &all[i]; nr.Spec.Cluster == cluster && s.limits(nr) {
 			if _, ok := r.cap[nr.Spec.Node]; ok {
 				r.rs[nr.Spec.Node] = append(r.rs[nr.Spec.Node], nr)
 			}
