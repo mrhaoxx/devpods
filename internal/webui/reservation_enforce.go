@@ -91,7 +91,7 @@ func (s *Server) EnforceReservations(ctx context.Context) {
 		slog.Warn("reservations", "err", err)
 		return
 	}
-	now := s.Reservations.now()
+	now := s.Reservations.Clock()
 	// machines closed first: what relied on them goes now. Their
 	// reservations, cancelled meanwhile, are still in force in all: they
 	// clear nobody below (clearIn clears only on a machine still labelled
@@ -99,8 +99,9 @@ func (s *Server) EnforceReservations(ctx context.Context) {
 	for _, cluster := range s.knownClusters(ctx) {
 		s.sweepClosed(ctx, cluster, all, now)
 	}
-	ended := map[string][]*devpodv1alpha1.NodeReservation{} // by cluster
-	modeEnded := map[modeKey][]string{}                     // a mode's rows: their ends are the mode's to record
+	ended := map[string][]*devpodv1alpha1.NodeReservation{}  // by cluster
+	modeEnded := map[modeKey][]string{}                      // a mode's rows: their ends are the mode's to record
+	expired := map[string][]devpodv1alpha1.NodeReservation{} // a mode's rows over for keptFor, by mode
 	for i := range all {
 		nr := &all[i]
 		over := overAt(nr)
@@ -108,7 +109,12 @@ func (s *Server) EnforceReservations(ctx context.Context) {
 			continue
 		}
 		if m := s.rowMode(nr); m != nil {
-			if !nr.Status.Ended {
+			// a mode's row long over is its own to tidy (Round); others
+			// end inside its EndRound
+			switch {
+			case now.Sub(over) > keptFor:
+				expired[m.Name()] = append(expired[m.Name()], *nr)
+			case !nr.Status.Ended:
 				k := modeKey{nr.Spec.Cluster, m.Name()}
 				modeEnded[k] = append(modeEnded[k], nr.Name)
 			}
@@ -124,10 +130,13 @@ func (s *Server) EnforceReservations(ctx context.Context) {
 			ended[nr.Spec.Cluster] = append(ended[nr.Spec.Cluster], nr)
 		}
 	}
+	for _, m := range s.Modes.Modes() {
+		m.Round(ctx, expired[m.Name()])
+	}
 	for cluster, rs := range ended {
 		s.endIn(ctx, cluster, rs, all, now)
 	}
-	s.endModeRows(ctx, modeEnded)
+	s.endModeRows(ctx, modeEnded, all)
 	for cluster := range s.clearingClusters(all, now) {
 		s.clearIn(ctx, cluster, all, now)
 	}
@@ -349,8 +358,13 @@ func (s *Server) clearIn(ctx context.Context, cluster string, all []devpodv1alph
 		s.clearMarked.Delete(cluster)
 	}
 	for id, names := range cleared {
-		if slices.ContainsFunc(all, func(nr devpodv1alpha1.NodeReservation) bool { return nr.Name == id && s.rowMode(&nr) != nil }) {
-			continue // a mode's row: it holds no Cleared list of the console's
+		if i := slices.IndexFunc(all, func(nr devpodv1alpha1.NodeReservation) bool { return nr.Name == id }); i >= 0 {
+			if m := s.rowMode(&all[i]); m != nil {
+				if err := m.Cleared(ctx, &all[i], names); err != nil {
+					slog.Warn("reservation_cleared", "mode", m.Name(), "reservation", id, "err", err)
+				}
+				continue
+			}
 		}
 		s.setReservationStatus(ctx, id, names, false, "cleared", func(st *devpodv1alpha1.NodeReservationStatus) {
 			st.Cleared = append(st.Cleared, names...)

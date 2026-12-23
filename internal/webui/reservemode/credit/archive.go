@@ -24,30 +24,8 @@ import (
 
 const historyBudget = 512 << 10
 
-// reservationTick: how often settled bookings are archived (as often as
-// the console carries reservations out).
-const reservationTick = 15 * time.Second
-
 // Only the account is watched. History is read directly, by name. A stale
 // informer can delay a retry but cannot select the records to remove.
-func (s *Mode) runCreditArchive(ctx context.Context, leads func() bool) {
-	tick := time.NewTicker(reservationTick)
-	defer tick.Stop()
-	for {
-		select {
-		case <-ctx.Done():
-			return
-		case <-tick.C:
-			if leads == nil || leads() {
-				s.ensureCreditEpoch(ctx) // the first cluster in credit starts the grants
-				if s.creditEpochReady.Load() {
-					s.archiveCredits(ctx)
-				}
-			}
-		}
-	}
-}
-
 func (s *Mode) archiveCredits(ctx context.Context) {
 	var accounts api.UserCreditList
 	if err := s.h.Client().List(ctx, &accounts); err != nil {

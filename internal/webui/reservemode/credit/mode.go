@@ -13,7 +13,9 @@ package credit
 
 import (
 	"context"
+	"log/slog"
 	"net/http"
+	"slices"
 	"sync/atomic"
 	"time"
 
@@ -45,7 +47,6 @@ func (s *Mode) LimitsInteractive() bool { return false }
 
 func (s *Mode) Start(ctx context.Context, h reservemode.Host) error {
 	s.h = h
-	go s.runCreditArchive(ctx, h.Leads)
 	return nil
 }
 
@@ -75,15 +76,15 @@ func (s *Mode) APIRoutes() []reservemode.APIRoute {
 	}
 }
 
-// Live: the credit bookings of cluster not yet ended, from the index (an
-// error while it cannot be had: callers fail closed). Writers read the
-// accounts themselves, under the lease (liveCredits).
-func (s *Mode) Live(ctx context.Context, cluster string) ([]api.NodeReservation, error) {
+// Live: the credit bookings not yet ended, from the index (an error while
+// it cannot be had: callers fail closed). Writers read the accounts
+// themselves, under the lease (liveCredits).
+func (s *Mode) Live(ctx context.Context) ([]api.NodeReservation, error) {
 	idx, err := s.bookingIndexForRead(ctx)
 	if err != nil {
 		return nil, err
 	}
-	return idx.live(cluster), nil
+	return idx.live(), nil
 }
 
 // Calendar: the bookings of cluster for the timeline, from the index.
@@ -134,8 +135,9 @@ func (s *Mode) Decorate(row *api.NodeReservation, sess reservemode.Session) map[
 }
 
 // EndRound: the ends of cluster's bookings are carried out under the
-// writer lease, on the bookings read afresh.
-func (s *Mode) EndRound(ctx context.Context, cluster string, round func(context.Context, []api.NodeReservation)) error {
+// writer lease, on the bookings read afresh (not the round's rows: a
+// booking may have changed since the index saw it).
+func (s *Mode) EndRound(ctx context.Context, cluster string, _ []api.NodeReservation, round func(context.Context, []api.NodeReservation)) error {
 	ctx, unlock, err := s.bookingWriter(ctx)
 	if err != nil {
 		return err
@@ -157,6 +159,49 @@ func (s *Mode) End(ctx context.Context, row *api.NodeReservation, hibernated []s
 	})
 	return nil
 }
+
+// Cleared: credit keeps no record of what a booking's start cleared.
+func (s *Mode) Cleared(context.Context, *api.NodeReservation, []string) error { return nil }
+
+// Round: bookings over for keptFor whose end was never carried out (the
+// console offline then) are recorded as ended, with nothing hibernated, on
+// the bookings read afresh under the writer lease; the grants start with
+// the first cluster in credit; settled bookings are archived.
+func (s *Mode) Round(ctx context.Context, expired []api.NodeReservation) {
+	if slices.ContainsFunc(expired, func(nr api.NodeReservation) bool { return !nr.Status.Ended }) {
+		if err := s.endExpired(ctx); err != nil {
+			slog.Warn("credit expired ends", "err", err)
+		}
+	}
+	s.ensureCreditEpoch(ctx)
+	if s.creditEpochReady.Load() {
+		s.archiveCredits(ctx)
+	}
+}
+
+func (s *Mode) endExpired(ctx context.Context) error {
+	ctx, unlock, err := s.bookingWriter(ctx)
+	if err != nil {
+		return err
+	}
+	defer unlock()
+	rows, err := s.liveCredits(ctx)
+	if err != nil {
+		return err
+	}
+	now := s.now()
+	for i := range rows {
+		if nr := &rows[i]; !nr.Status.Ended && now.Sub(overAt(nr)) > keptFor {
+			if err := s.End(ctx, nr, nil, true); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
+// ListFields: credit adds nothing to the timeline's answer.
+func (s *Mode) ListFields(context.Context, string) map[string]any { return nil }
 
 // Release cancels a booking now, under the writer lease.
 func (s *Mode) Release(ctx context.Context, row *api.NodeReservation, by string) error {

@@ -86,11 +86,12 @@ func TestReservationModes(t *testing.T) {
 	for mode, cluster := range map[string]string{"credit": "a", "legacy": "b"} {
 		out := get("?node=mode-node&mode=" + mode)
 		check(out["items"], cluster, 2)
-		for name, want := range map[string]bool{"partial": cluster == "b"} { // PR #3's "credit" map is gone: a list is of one mode
-			got, ok := out[name].(map[string]any)
-			if !ok || len(got) != 1 || got[cluster] != want {
-				t.Fatalf("%s %s: %v", mode, name, got)
-			}
+		// PR #3's "credit" map is gone: a list is of one mode, and carries
+		// that mode's fields only (partial is the console's own)
+		if got, ok := out["partial"].(map[string]any); mode == "legacy" && (!ok || len(got) != 1 || got[cluster] != true) {
+			t.Fatalf("%s partial: %v", mode, got)
+		} else if _, has := out["partial"]; mode == "credit" && has {
+			t.Fatalf("credit partial: %v", out["partial"])
 		}
 		path := "?mine=1&limit=1&mode=" + mode
 		first := get(path)

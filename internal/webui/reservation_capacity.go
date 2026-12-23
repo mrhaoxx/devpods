@@ -21,6 +21,7 @@ import (
 	devpodv1alpha1 "github.com/mrhaoxx/devpod/api/v1alpha1"
 	"github.com/mrhaoxx/devpod/internal/agent"
 	"github.com/mrhaoxx/devpod/internal/gpures"
+	"github.com/mrhaoxx/devpod/internal/webui/reservemode"
 )
 
 // Reservations hold shares (design 2026-11-26, reservations v2): a
@@ -79,29 +80,15 @@ func (a amount) view() map[string]any {
 }
 
 // capacityOf: what a machine has to reserve — its allocatable.
-func capacityOf(n *corev1.Node) amount {
-	return amount{int64(gpures.Count(n.Status.Allocatable)), n.Status.Allocatable.Cpu().MilliValue()}
-}
+func capacityOf(n *corev1.Node) amount { return amount(reservemode.CapacityOf(n)) }
 
 // isWhole: the reservation is the whole machine (neither amount said).
-func isWhole(nr *devpodv1alpha1.NodeReservation) bool {
-	return nr.Spec.GPU == nil && nr.Spec.CPU == nil
-}
+func isWhole(nr *devpodv1alpha1.NodeReservation) bool { return reservemode.IsWhole(nr) }
 
 // reservedOf: what nr holds of a machine with capacity c — all of it when
 // whole; else what it says (an amount it does not say: none).
 func reservedOf(nr *devpodv1alpha1.NodeReservation, c amount) amount {
-	if isWhole(nr) {
-		return c
-	}
-	var a amount
-	if nr.Spec.GPU != nil {
-		a.GPU = int64(*nr.Spec.GPU)
-	}
-	if nr.Spec.CPU != nil {
-		a.CPU = nr.Spec.CPU.MilliValue()
-	}
-	return a
+	return amount(reservemode.ReservedOf(nr, reservemode.Amount(c)))
 }
 
 // shareText: nr's amounts as ShareAnnotation says them ("" when whole).
@@ -196,8 +183,7 @@ func inForce(nr *devpodv1alpha1.NodeReservation, t time.Time) bool {
 
 // overlaps: nr holds its share at some time in [start, end).
 func overlaps(nr *devpodv1alpha1.NodeReservation, start, end time.Time) bool {
-	over := overAt(nr)
-	return nr.Spec.Start.Time.Before(over) && nr.Spec.Start.Time.Before(end) && start.Before(over)
+	return reservemode.Overlaps(nr, start, end)
 }
 
 // held: what rs hold of a machine with capacity c at t — never more than
@@ -471,7 +457,7 @@ func (s *Server) roomsIn(ctx context.Context, nodes []corev1.Node) (*rooms, erro
 	if s.Reservations == nil {
 		return nil, nil
 	}
-	r := &rooms{cap: map[string]amount{}, rs: map[string][]*devpodv1alpha1.NodeReservation{}, now: s.Reservations.now()}
+	r := &rooms{cap: map[string]amount{}, rs: map[string][]*devpodv1alpha1.NodeReservation{}, now: s.Reservations.Clock()}
 	for i := range nodes {
 		if nodes[i].Labels[devpodv1alpha1.ReservableNodeLabel] == "true" {
 			r.cap[nodes[i].Name] = capacityOf(&nodes[i])

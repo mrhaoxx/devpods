@@ -25,16 +25,17 @@ func (fake) Routes(reservemode.Router)                                          
 func (fake) APIRoutes() []reservemode.APIRoute                                      { return nil }
 func (fake) LimitsInteractive() bool                                                { return false }
 func (fake) Decorate(*v1alpha1.NodeReservation, reservemode.Session) map[string]any { return nil }
-func (fake) Live(context.Context, string) ([]v1alpha1.NodeReservation, error) {
-	return nil, nil
-}
+func (fake) Live(context.Context) ([]v1alpha1.NodeReservation, error)               { return nil, nil }
 func (fake) Calendar(context.Context, string, time.Time, time.Time, string) ([]v1alpha1.NodeReservation, error) {
 	return nil, nil
 }
 func (fake) Mine(context.Context, string) ([]v1alpha1.NodeReservation, error) { return nil, nil }
-func (fake) EndRound(context.Context, string, func(context.Context, []v1alpha1.NodeReservation)) error {
+func (fake) EndRound(context.Context, string, []v1alpha1.NodeReservation, func(context.Context, []v1alpha1.NodeReservation)) error {
 	return nil
 }
+func (fake) Cleared(context.Context, *v1alpha1.NodeReservation, []string) error   { return nil }
+func (fake) Round(context.Context, []v1alpha1.NodeReservation)                    {}
+func (fake) ListFields(context.Context, string) map[string]any                    { return nil }
 func (fake) End(context.Context, *v1alpha1.NodeReservation, []string, bool) error { return nil }
 func (fake) Release(context.Context, *v1alpha1.NodeReservation, string) error     { return nil }
 func (fake) Switch(ctx context.Context, _ string, apply func(context.Context) error) error {

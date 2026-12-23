@@ -184,15 +184,12 @@ func sameVersion(old, cur any) bool {
 	return ok1 && ok2 && o.ResourceVersion == c.ResourceVersion
 }
 
-// live: the bookings of cluster not yet ended (cancelled ones too, until
+// live: the bookings not yet ended (cancelled ones too, until
 // their end is carried out).
-func (idx *creditIndex) live(cluster string) []api.NodeReservation {
+func (idx *creditIndex) live() []api.NodeReservation {
 	var rows []api.NodeReservation
 	idx.mu.RLock()
-	for target, bookings := range idx.byNode {
-		if target.Cluster != cluster {
-			continue
-		}
+	for _, bookings := range idx.byNode {
 		for _, nr := range bookings {
 			rows = append(rows, *nr.DeepCopy())
 		}

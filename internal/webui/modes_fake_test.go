@@ -37,6 +37,9 @@ type fakeMode struct {
 	ends     map[string]bool                                                         // row → done, as End was told
 	switches []string                                                                // clusters switched
 	released []string
+	cleared  []string // rows whose start cleared DevPods, as Cleared was told
+	upkeep   int      // Round calls
+	expired  []string // rows Round was given as over for keptFor
 	host     reservemode.Host
 }
 
@@ -72,8 +75,8 @@ func (f *fakeMode) of(keep func(*devpodv1alpha1.NodeReservation) bool) []devpodv
 	return out
 }
 
-func (f *fakeMode) Live(_ context.Context, cluster string) ([]devpodv1alpha1.NodeReservation, error) {
-	return f.of(func(nr *devpodv1alpha1.NodeReservation) bool { return !f.hideLive && nr.Spec.Cluster == cluster }), nil
+func (f *fakeMode) Live(context.Context) ([]devpodv1alpha1.NodeReservation, error) {
+	return f.of(func(*devpodv1alpha1.NodeReservation) bool { return !f.hideLive }), nil
 }
 func (f *fakeMode) Calendar(_ context.Context, cluster string, from, to time.Time, _ string) ([]devpodv1alpha1.NodeReservation, error) {
 	return f.of(func(nr *devpodv1alpha1.NodeReservation) bool {
@@ -84,7 +87,7 @@ func (f *fakeMode) Mine(_ context.Context, user string) ([]devpodv1alpha1.NodeRe
 	return f.of(func(nr *devpodv1alpha1.NodeReservation) bool { return nr.Spec.User == user }), nil
 }
 
-func (f *fakeMode) EndRound(ctx context.Context, cluster string, round func(context.Context, []devpodv1alpha1.NodeReservation)) error {
+func (f *fakeMode) EndRound(ctx context.Context, cluster string, _ []devpodv1alpha1.NodeReservation, round func(context.Context, []devpodv1alpha1.NodeReservation)) error {
 	rows := f.of(func(nr *devpodv1alpha1.NodeReservation) bool { return nr.Spec.Cluster == cluster })
 	f.mu.Lock()
 	f.rounds = append(f.rounds, cluster)
@@ -107,6 +110,24 @@ func (f *fakeMode) End(_ context.Context, row *devpodv1alpha1.NodeReservation, _
 		}
 	}
 	return nil
+}
+
+func (f *fakeMode) Cleared(_ context.Context, row *devpodv1alpha1.NodeReservation, names []string) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.cleared = append(f.cleared, row.Name)
+	return nil
+}
+func (f *fakeMode) Round(_ context.Context, expired []devpodv1alpha1.NodeReservation) {
+	f.mu.Lock()
+	f.upkeep++
+	for i := range expired {
+		f.expired = append(f.expired, expired[i].Name)
+	}
+	f.mu.Unlock()
+}
+func (f *fakeMode) ListFields(_ context.Context, cluster string) map[string]any {
+	return map[string]any{"fakeField": "of " + cluster}
 }
 
 func (f *fakeMode) Release(_ context.Context, row *devpodv1alpha1.NodeReservation, _ string) error {

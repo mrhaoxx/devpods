@@ -73,10 +73,11 @@ type Mode interface {
 	// APIRoutes lists those routes for the token table.
 	APIRoutes() []APIRoute
 
-	// Live: the bookings of cluster not yet over, as rows. From a cache —
-	// never listed from the API server; an error means "not known now"
-	// and every caller fails closed (no permit, no end carried out).
-	Live(ctx context.Context, cluster string) ([]v1alpha1.NodeReservation, error)
+	// Live: the mode's rows of every cluster not yet ended (the console
+	// keeps those of the clusters in this mode). Read once per request or
+	// round; an error means "not known now" and every caller fails closed
+	// (no permit, no end carried out).
+	Live(ctx context.Context) ([]v1alpha1.NodeReservation, error)
 	// Calendar: the rows of cluster that overlap [from, to), for the
 	// timeline viewer looks at (rows the mode keeps private to their
 	// holder may be left out). From a cache.
@@ -93,17 +94,31 @@ type Mode interface {
 	LimitsInteractive() bool
 
 	// EndRound wraps the console's end round for this mode's rows of
-	// cluster: the mode takes what it needs (a lock), reads its rows
-	// afresh from the API server and calls round with them; the console
-	// then re-checks each row (over? another booking still covers the
-	// holder?), hibernates, and calls End — all inside round.
-	EndRound(ctx context.Context, cluster string, round func(ctx context.Context, fresh []v1alpha1.NodeReservation)) error
+	// cluster: rows are what the round read; the mode takes what it needs
+	// (a lock), may read its rows afresh, and calls round with the rows to
+	// judge; the console then re-checks each row (over? another booking
+	// still covers the holder?), hibernates, and calls End — all inside
+	// round.
+	EndRound(ctx context.Context, cluster string, rows []v1alpha1.NodeReservation, round func(ctx context.Context, fresh []v1alpha1.NodeReservation)) error
 	// End records that row's end was carried out (done) or partly
 	// (hibernated so far), inside EndRound.
 	End(ctx context.Context, row *v1alpha1.NodeReservation, hibernated []string, done bool) error
+	// Cleared records that row's start cleared names (DevPods hibernated
+	// to make it room) — for a mode whose rows cap interactive DevPods.
+	Cleared(ctx context.Context, row *v1alpha1.NodeReservation, names []string) error
 	// Release cancels row now (its machine closed for reservations, or
 	// an admin's action), by whom.
 	Release(ctx context.Context, row *v1alpha1.NodeReservation, by string) error
+	// Round is called once per enforcement round on the replica that
+	// carries reservations out, after the round read the rows and before
+	// it carries ends out: expired are the mode's rows over for KeptFor
+	// (ended or not), which the console leaves to it (no end of theirs is
+	// carried out late); and the mode's own upkeep (archives, grants).
+	Round(ctx context.Context, expired []v1alpha1.NodeReservation)
+	// ListFields: what the mode adds, for cluster, to the timeline's
+	// answer (GET /api/reservations): key → this cluster's value, gathered
+	// by the console as key → cluster → value.
+	ListFields(ctx context.Context, cluster string) map[string]any
 	// Switch runs apply — the write that moves cluster into or out of
 	// this mode — as the mode needs it run (a lock around it).
 	Switch(ctx context.Context, cluster string, apply func(ctx context.Context) error) error
@@ -123,6 +138,8 @@ type Host interface {
 	LeaseNamespace() string
 	// Leads: whether this replica is the one that carries reservations out.
 	Leads() bool
+	// Rules are the console's reservation rules.
+	Rules() *Rules
 	// Notify tells live pages that reservations changed.
 	Notify()
 	// Sign signs payload with the console's session key (a quote id).
@@ -137,7 +154,11 @@ type Host interface {
 
 	// Clusters: the clusters sess may book in, by name ("" in a console
 	// of one cluster). ClusterReader reads one of them (false: unknown or
-	// away). Reaches: whether sess may see cluster at all.
+	// away). Reaches: whether sess may see cluster at all. RequestCluster:
+	// the cluster the request is about (its path or ?cluster=; "" in a
+	// console of one). Node: a machine of cluster, from its cache.
+	RequestCluster(ctx context.Context) string
+	Node(ctx context.Context, cluster, name string) (*corev1.Node, error)
 	Clusters(ctx context.Context, sess Session) []string
 	ClusterReader(cluster string) (client.Reader, bool)
 	Reaches(ctx context.Context, sess Session, cluster string) bool

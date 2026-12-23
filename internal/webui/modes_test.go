@@ -310,3 +310,48 @@ func TestPermitFromOwnRows(t *testing.T) {
 		t.Fatalf("alice, holding it: %d %v", code, out)
 	}
 }
+
+// TestModeRoundAndFields: a mode's upkeep runs once per enforcement round,
+// and what it adds to the timeline's answer is gathered by cluster.
+func TestModeRoundAndFields(t *testing.T) {
+	fake := newFakeMode("fake")
+	w, now := modeWorld(t, "fields", fake)
+	fake.add(fakeRow("fake", "fake-fields-1", "b", "fields-b1", "alice", now.Add(time.Hour), now.Add(2*time.Hour)),
+		fakeRow("fake", "fake-fields-old", "b", "fields-b1", "alice", now.Add(-100*24*time.Hour), now.Add(-99*24*time.Hour)))
+	setMode(t, w, "b", "fake")
+	w.until("the old row handed to Round", func() bool {
+		w.s.EnforceReservations(context.Background())
+		fake.mu.Lock()
+		defer fake.mu.Unlock()
+		return slices.Contains(fake.expired, "fake-fields-old")
+	})
+	fake.mu.Lock()
+	before := fake.upkeep
+	fake.mu.Unlock()
+	w.s.EnforceReservations(context.Background())
+	w.s.EnforceReservations(context.Background())
+	fake.mu.Lock()
+	upkeep := fake.upkeep - before
+	fake.mu.Unlock()
+	if upkeep != 2 {
+		t.Errorf("Round called %d times in 2 rounds", upkeep)
+	}
+	if _, _, ends := fake.seen(); len(ends) != 0 {
+		t.Errorf("ends %v: a row over for keptFor was ended late", ends)
+	}
+	w.until("b in the fake mode's timeline", func() bool {
+		_, ids, _ := listed(w, "alice", "/api/reservations?mode=fake")
+		return slices.Equal(ids, []string{"b/fake-fields-1"})
+	})
+	_, out, _ := w.call("alice", "GET", "/api/reservations?mode=fake", "")
+	if f, _ := out["fakeField"].(map[string]any); f["b"] != "of b" || len(f) != 1 {
+		t.Errorf("fakeField = %v", out["fakeField"])
+	}
+	if _, has := out["partial"]; has {
+		t.Error("a mode's timeline carries the console's partial")
+	}
+	_, out, _ = w.call("alice", "GET", "/api/reservations", "")
+	if _, has := out["fakeField"]; has {
+		t.Error("the console's timeline carries a mode's field")
+	}
+}

@@ -104,16 +104,18 @@ func (s *Server) limiting(rs []*devpodv1alpha1.NodeReservation) []*devpodv1alpha
 	return out
 }
 
+// modeState: a cluster's mode and whether it is paused.
+type modeState struct {
+	mode   string
+	paused bool
+}
+
 // withModes: of legacy (the console's own reservations), those of
 // clusters in the legacy mode, and every enabled mode's live rows of the
 // clusters in it. A mode's rows not known now are an error.
 func (s *Server) withModes(ctx context.Context, legacy []devpodv1alpha1.NodeReservation) ([]devpodv1alpha1.NodeReservation, error) {
-	type state struct {
-		mode   string
-		paused bool
-	}
-	seen := map[string]state{}
-	of := func(cluster string) state {
+	seen := map[string]modeState{}
+	of := func(cluster string) modeState {
 		st, ok := seen[cluster]
 		if !ok {
 			st.mode, st.paused = s.modeOf(ctx, cluster)
@@ -130,24 +132,35 @@ func (s *Server) withModes(ctx context.Context, legacy []devpodv1alpha1.NodeRese
 	if s.Modes.Empty() {
 		return out, nil
 	}
-	clusters := s.knownClusters(ctx)
 	for _, m := range s.Modes.Modes() {
-		for _, cluster := range clusters {
-			if st := of(cluster); st.paused || st.mode != m.Name() {
-				continue
-			}
-			rows, err := m.Live(ctx, cluster)
-			if err != nil {
-				return nil, fmt.Errorf("%s reservations of cluster %q: %w", m.Name(), cluster, err)
-			}
-			for i := range rows {
-				if rows[i].Spec.Cluster == cluster {
-					out = append(out, markMode(rows[i], m.Name()))
-				}
+		if !s.anyIn(ctx, m.Name(), of) {
+			continue // no cluster uses it: nothing of it is read
+		}
+		rows, err := m.Live(ctx)
+		if err != nil {
+			return nil, fmt.Errorf("%s reservations: %w", m.Name(), err)
+		}
+		for i := range rows {
+			if st := of(rows[i].Spec.Cluster); !st.paused && st.mode == m.Name() {
+				out = append(out, markMode(rows[i], m.Name()))
 			}
 		}
 	}
 	return out, nil
+}
+
+// anyIn: whether a known cluster (or the default, for a cluster no longer
+// known) is in mode now.
+func (s *Server) anyIn(ctx context.Context, mode string, of func(string) modeState) bool {
+	if s.DefaultMode == mode {
+		return true
+	}
+	for _, cluster := range s.knownClusters(ctx) {
+		if st := of(cluster); !st.paused && st.mode == mode {
+			return true
+		}
+	}
+	return false
 }
 
 // markMode: nr carrying mode's annotation.
@@ -213,8 +226,16 @@ func (s *Server) modeRefusal(ctx context.Context) *serverErr {
 type modeKey struct{ cluster, mode string }
 
 // endModeRows carries out the ends of modes' rows (by mode and cluster:
-// their ids) inside each mode's EndRound, on the rows it hands over.
-func (s *Server) endModeRows(ctx context.Context, ended map[modeKey][]string) {
+// their ids) inside each mode's EndRound, on the rows it hands over; all is
+// what the round read.
+func (s *Server) endModeRows(ctx context.Context, ended map[modeKey][]string, all []devpodv1alpha1.NodeReservation) {
+	rowsOf := map[modeKey][]devpodv1alpha1.NodeReservation{}
+	for i := range all {
+		if m := s.rowMode(&all[i]); m != nil {
+			k := modeKey{all[i].Spec.Cluster, m.Name()}
+			rowsOf[k] = append(rowsOf[k], all[i])
+		}
+	}
 	for k, ids := range ended {
 		m, ok := s.Modes.Get(k.mode)
 		if !ok {
@@ -224,8 +245,9 @@ func (s *Server) endModeRows(ctx context.Context, ended map[modeKey][]string) {
 		for _, id := range ids {
 			want[id] = true
 		}
-		err := m.EndRound(ctx, k.cluster, func(ctx context.Context, fresh []devpodv1alpha1.NodeReservation) {
-			now := s.Reservations.now()
+		rows := rowsOf[k]
+		err := m.EndRound(ctx, k.cluster, rows, func(ctx context.Context, fresh []devpodv1alpha1.NodeReservation) {
+			now := s.Reservations.Clock()
 			for i := range fresh {
 				fresh[i] = markMode(fresh[i], m.Name())
 			}
@@ -234,10 +256,6 @@ func (s *Server) endModeRows(ctx context.Context, ended map[modeKey][]string) {
 				nr := &fresh[i]
 				if nr.Spec.Cluster != k.cluster || !want[nr.Name] || nr.Status.Ended || now.Before(overAt(nr)) {
 					continue // extended, or ended, since the round looked
-				}
-				if now.Sub(overAt(nr)) > keptFor {
-					s.recordModeEnd(ctx, m, nr, nil, true) // long over: its end is not carried out late
-					continue
 				}
 				rs = append(rs, nr)
 			}
@@ -340,7 +358,7 @@ var _ reservemode.Host = modeHost{}
 
 func (h modeHost) Now() time.Time {
 	if h.s.Reservations != nil {
-		return h.s.Reservations.now()
+		return h.s.Reservations.Clock()
 	}
 	return time.Now()
 }
@@ -355,6 +373,21 @@ func (h modeHost) LeaseNamespace() string {
 		return h.s.LeaseNamespace
 	}
 	return h.s.NS
+}
+func (h modeHost) Rules() *reservemode.Rules { return h.s.Reservations }
+func (h modeHost) RequestCluster(ctx context.Context) string {
+	return h.s.resCluster(ctx)
+}
+func (h modeHost) Node(ctx context.Context, cluster, name string) (*corev1.Node, error) {
+	cc := h.s.clientsOf(cluster)
+	if cc == nil {
+		return nil, fmt.Errorf("cluster %q is not reachable", cluster)
+	}
+	var n corev1.Node
+	if err := cc.Client.Get(h.s.in(ctx, cc), types.NamespacedName{Name: name}, &n); err != nil {
+		return nil, err
+	}
+	return &n, nil
 }
 func (h modeHost) Leads() bool {
 	leads := h.s.modeLeads.Load()

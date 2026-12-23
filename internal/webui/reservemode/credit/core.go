@@ -5,19 +5,12 @@
 package credit
 
 import (
-	"crypto/rand"
 	"fmt"
 	"net/http"
 	"strconv"
 	"strings"
-	"time"
-	"unicode"
-	"unicode/utf8"
-
-	corev1 "k8s.io/api/core/v1"
 
 	api "github.com/mrhaoxx/devpod/api/v1alpha1"
-	"github.com/mrhaoxx/devpod/internal/gpures"
 	"github.com/mrhaoxx/devpod/internal/webui/reservemode"
 )
 
@@ -43,64 +36,23 @@ func noSuchNode(node string) *serverErr {
 	return &serverErr{http.StatusBadRequest, "BAD_REQUEST", fmt.Sprintf("node %q not found", node), nil}
 }
 
-// reservationTZ is the console's reservation time zone (Host.Location):
-// credit's hours are whole hours of it.
-var reservationTZ = time.FixedZone("Asia/Shanghai", 8*3600)
+// reservationTZ is the console's reservation time zone: credit's hours
+// are whole hours of it.
+var reservationTZ = reservemode.Location
 
-// keptFor: how long the console keeps an ended reservation's record.
-const keptFor = 90 * 24 * time.Hour
+// What a row holds and until when, as every mode has it (reservemode).
+type amount = reservemode.Amount
 
-// amount: cards and millicores.
-type amount struct{ GPU, CPU int64 }
+const keptFor = reservemode.KeptFor
 
-func capacityOf(n *corev1.Node) amount {
-	return amount{int64(gpures.Count(n.Status.Allocatable)), n.Status.Allocatable.Cpu().MilliValue()}
-}
-
-// overAt: when nr stops holding its share — its end, or when it was
-// cancelled before that.
-func overAt(nr *api.NodeReservation) time.Time {
-	if c := nr.Spec.Cancelled; c != nil && c.At.Time.Before(nr.Spec.End.Time) {
-		return c.At.Time
-	}
-	return nr.Spec.End.Time
-}
-
-// overlaps: nr holds its share at some time in [start, end).
-func overlaps(nr *api.NodeReservation, start, end time.Time) bool {
-	over := overAt(nr)
-	return nr.Spec.Start.Time.Before(over) && nr.Spec.Start.Time.Before(end) && start.Before(over)
-}
-
-func later(a, b time.Time) time.Time {
-	if a.After(b) {
-		return a
-	}
-	return b
-}
-
-// validPurpose: a reservation's purpose — one line of at most 200
-// characters, trimmed.
-func validPurpose(p string) (string, error) {
-	p = strings.TrimSpace(p)
-	if utf8.RuneCountInString(p) > 200 {
-		return "", fmt.Errorf("the purpose is longer than 200 characters")
-	}
-	if strings.IndexFunc(p, unicode.IsControl) >= 0 {
-		return "", fmt.Errorf("the purpose is one line, without control characters")
-	}
-	return p, nil
-}
-
-func randSuffix(n int) string {
-	const alphabet = "abcdefghijklmnopqrstuvwxyz0123456789"
-	b := make([]byte, n)
-	_, _ = rand.Read(b)
-	for i := range b {
-		b[i] = alphabet[int(b[i])%len(alphabet)]
-	}
-	return string(b)
-}
+var (
+	capacityOf   = reservemode.CapacityOf
+	overAt       = reservemode.OverAt
+	overlaps     = reservemode.Overlaps
+	later        = reservemode.Later
+	validPurpose = reservemode.ValidPurpose
+	randSuffix   = reservemode.RandSuffix
+)
 
 func trimmed(s string) string { return strings.TrimSpace(s) }
 

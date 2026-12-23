@@ -475,7 +475,7 @@ func (s *Server) placeNow(ctx context.Context, dp *devpodv1alpha1.DevPod, beside
 	kc := s.kc(ctx)
 	now := time.Now()
 	if s.Reservations != nil {
-		now = s.Reservations.now()
+		now = s.Reservations.Clock()
 	}
 	e := devPodEntry(dp, now, 0, s.homeNode(ctx, kc, dp), avoiding(dp, now))
 	v, _, err := s.queueViewFor(ctx, kc, nil, []qEntry{e}, now)
@@ -672,7 +672,7 @@ func (s *Server) fitsWhereItIs(ctx context.Context, before, after *devpodv1alpha
 	}
 	now := time.Now()
 	if s.Reservations != nil {
-		now = s.Reservations.now()
+		now = s.Reservations.Clock()
 	}
 	e := devPodEntry(after, now, 0, node, "")
 	v, _, err := s.queueViewFor(ctx, s.kc(ctx), nil, []qEntry{e}, now)
