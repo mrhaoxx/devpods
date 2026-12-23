@@ -88,3 +88,13 @@ func creditCall(t *testing.T, s *webui.Server, c *http.Cookie, method, path, bod
 	_ = json.Unmarshal(rec.Body.Bytes(), &out)
 	return rec.Code, out
 }
+
+// enforceKeepingAccounts: one round whose archive does not run (its scan
+// fails), so that the accounts still hold what the round ended — credit's
+// Round archives right after the ends.
+func enforceKeepingAccounts(ctx context.Context, s *webui.Server) {
+	c := s.Client
+	s.Client = noArchiveScan{c}
+	s.EnforceReservations(ctx)
+	s.Client = c
+}

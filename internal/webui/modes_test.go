@@ -460,3 +460,65 @@ func TestBasicNextAsMain(t *testing.T) {
 		t.Errorf("basic's next of cluster b: %v", out)
 	}
 }
+
+// TestStuckRoundDoesNotHoldEnds: a mode's upkeep that does not return (a
+// cache that never syncs) holds no end of another mode's rows, and is
+// bounded.
+func TestStuckRoundDoesNotHoldEnds(t *testing.T) {
+	fake := newFakeMode("fake")
+	fake.blockRound = make(chan struct{})
+	w, now := modeWorld(t, "stuck", fake)
+	basicRow(t, w, "stuck-over", "a", "stuck-a1", "alice", now.Add(-3*time.Hour), now.Add(-2*time.Hour))
+	done := make(chan struct{})
+	go func() { defer close(done); w.s.EnforceReservations(context.Background()) }()
+	defer func() { close(fake.blockRound); <-done }()
+	w.until("basic's end carried out while the fake mode's Round is stuck", func() bool {
+		var nr devpodv1alpha1.NodeReservation
+		return w.a.Get(context.Background(), client.ObjectKey{Name: "stuck-over"}, &nr) == nil && nr.Status.Ended
+	})
+	w.until("the stuck Round reached", func() bool {
+		fake.mu.Lock()
+		defer fake.mu.Unlock()
+		return fake.upkeep > 0
+	})
+	fake.mu.Lock()
+	bounded, deadline := fake.roundBounded, fake.roundDeadline
+	fake.mu.Unlock()
+	if !bounded || time.Until(deadline) > 20*time.Second {
+		t.Errorf("Round's ctx: bounded %v, deadline in %s", bounded, time.Until(deadline))
+	}
+}
+
+// TestMineReadsEachClusterOnce: a caller's own list (?mine=1) asks each
+// cluster's mode once, not once per row.
+func TestMineReadsEachClusterOnce(t *testing.T) {
+	w, now := modeWorld(t, "minereads")
+	rec := &recordingReader{}
+	w.s.Client = &recordingClient{Client: w.s.Client, rec: rec}
+	w.h = w.s.Routes()
+	clusterReads := func(rows int) int {
+		t.Helper()
+		w.until("alice's rows", func() bool {
+			_, ids, _ := listed(w, "alice", "/api/reservations?mine=1")
+			return len(ids) == rows
+		})
+		before := len(rec.seen())
+		if code, _, _ := listed(w, "alice", "/api/reservations?mine=1"); code != 200 {
+			t.Fatalf("mine: %d", code)
+		}
+		n := 0
+		for _, k := range rec.seen()[before:] {
+			if k == "Cluster" {
+				n++
+			}
+		}
+		return n
+	}
+	basicRow(t, w, "minereads-1", "a", "minereads-a1", "alice", now.Add(time.Hour), now.Add(2*time.Hour))
+	one := clusterReads(1)
+	basicRow(t, w, "minereads-2", "a", "minereads-a1", "alice", now.Add(3*time.Hour), now.Add(4*time.Hour))
+	basicRow(t, w, "minereads-3", "a", "minereads-a1", "alice", now.Add(5*time.Hour), now.Add(6*time.Hour))
+	if three := clusterReads(3); three != one {
+		t.Fatalf("Cluster reads: %d with one row, %d with three in the same cluster", one, three)
+	}
+}

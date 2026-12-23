@@ -602,9 +602,19 @@ func (s *Server) mineOf(ctx context.Context, m reservemode.Mode, user string) ([
 	for _, cc := range s.ksc(ctx) {
 		covered[s.resCluster(s.in(ctx, cc))] = true
 	}
+	in := map[string]bool{} // by cluster, asked once
 	out := rows[:0]
 	for i := range rows {
-		if c := rows[i].Spec.Cluster; covered[c] && s.reaches(ctx, c) && s.inMode(ctx, c, m) {
+		c := rows[i].Spec.Cluster
+		if !covered[c] {
+			continue
+		}
+		ok, seen := in[c]
+		if !seen {
+			ok = s.reaches(ctx, c) && s.inMode(ctx, c, m)
+			in[c] = ok
+		}
+		if ok {
 			out = append(out, markMode(rows[i], m.Name()))
 		}
 	}

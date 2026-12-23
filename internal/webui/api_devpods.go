@@ -159,6 +159,7 @@ type Server struct {
 	// reservations has been visited once since it started
 	clearMarked sync.Map
 	clearSwept  atomic.Bool
+	sweepOwed   atomic.Bool // a round not knowing every cluster's rows owes the full sweep (settleSweep)
 	// queueCleaning: ended jobs whose output is being kept and ranks
 	// deleted, in the background (by id)
 	queueCleaning sync.Map

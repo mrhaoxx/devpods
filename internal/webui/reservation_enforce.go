@@ -128,15 +128,28 @@ func (s *Server) EnforceReservations(ctx context.Context) {
 			ended[k] = append(ended[k], nr.Name)
 		}
 	}
-	for _, m := range s.modes().all.Modes() {
-		m.Round(ctx, expired[m.Name()])
-	}
 	s.endModeRows(ctx, ended, all)
 	for cluster := range s.clearingClusters(all, now, known) {
 		s.clearIn(ctx, cluster, all, now)
 	}
-	if unknown != nil {
-		s.clearSwept.Store(false) // swept again once every cluster's rows are known
+	s.settleSweep(unknown != nil)
+	// each mode's upkeep last, a round's time at most: one that is stuck
+	// (its cache not syncing) holds back no other mode's ends or clearing
+	for _, m := range s.modes().all.Modes() {
+		rctx, cancel := context.WithTimeout(ctx, reservationTick)
+		m.Round(rctx, expired[m.Name()])
+		cancel()
+	}
+}
+
+// settleSweep: after a round that did (unknown: did not) know every
+// cluster's rows.
+func (s *Server) settleSweep(unknown bool) {
+	switch {
+	case unknown:
+		s.sweepOwed.Store(true) // the clusters it skipped are swept once all are known
+	case s.sweepOwed.Swap(false):
+		s.clearSwept.Store(false) // the next round sweeps every cluster, once
 	}
 }
 

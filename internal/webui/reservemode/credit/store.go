@@ -21,8 +21,8 @@ import (
 	api "github.com/mrhaoxx/devpod/api/v1alpha1"
 )
 
-// The first actual activation starts accrual. Legacy writes also acquire
-// the writer lease, so its creation timestamp is not an activation date.
+// The first actual activation starts accrual: the epoch is a Lease of
+// its own (the writer lease's creation is not an activation date).
 func (s *Mode) creditEpochKey() types.NamespacedName {
 	return s.leaseKey("devpod-credit-epoch")
 }

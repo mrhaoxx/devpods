@@ -110,10 +110,11 @@ type Mode interface {
 	// an admin's action), by whom.
 	Release(ctx context.Context, row *v1alpha1.NodeReservation, by string) error
 	// Round is called once per enforcement round on the replica that
-	// carries reservations out, after the round read the rows and before
-	// it carries ends out: expired are the mode's rows over for KeptFor
-	// (ended or not), which the console leaves to it (no end of theirs is
-	// carried out late); and the mode's own upkeep (archives, grants).
+	// carries reservations out, after the round's ends and clearing, its
+	// ctx bounded by the round: expired are the mode's rows over for
+	// KeptFor (ended or not) as the round read them, which the console
+	// leaves to it (no end of theirs is carried out late); and the mode's
+	// own upkeep (archives, grants).
 	Round(ctx context.Context, expired []v1alpha1.NodeReservation)
 	// ListFields: what the mode adds to the timeline's answer (GET
 	// /api/reservations) of clusters, the ones in it that the caller is

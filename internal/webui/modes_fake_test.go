@@ -41,7 +41,11 @@ type fakeMode struct {
 	cleared  []string // rows whose start cleared DevPods, as Cleared was told
 	upkeep   int      // Round calls
 	expired  []string // rows Round was given as over for keptFor
-	host     reservemode.Host
+	// blockRound: Round waits on it (or its ctx); roundDeadline: its ctx's
+	blockRound    chan struct{}
+	roundDeadline time.Time
+	roundBounded  bool
+	host          reservemode.Host
 }
 
 func newFakeMode(name string) *fakeMode { return &fakeMode{name: name, ends: map[string]bool{}} }
@@ -128,13 +132,21 @@ func (f *fakeMode) Cleared(_ context.Context, row *devpodv1alpha1.NodeReservatio
 	f.cleared = append(f.cleared, row.Name)
 	return nil
 }
-func (f *fakeMode) Round(_ context.Context, expired []devpodv1alpha1.NodeReservation) {
+func (f *fakeMode) Round(ctx context.Context, expired []devpodv1alpha1.NodeReservation) {
 	f.mu.Lock()
 	f.upkeep++
 	for i := range expired {
 		f.expired = append(f.expired, expired[i].Name)
 	}
+	f.roundDeadline, f.roundBounded = ctx.Deadline()
+	block := f.blockRound
 	f.mu.Unlock()
+	if block != nil {
+		select { // stuck (a cache that never syncs) until released or out of time
+		case <-block:
+		case <-ctx.Done():
+		}
+	}
 }
 func (f *fakeMode) ListFields(_ context.Context, clusters []reservemode.ListCluster) map[string]any {
 	of := map[string]string{}

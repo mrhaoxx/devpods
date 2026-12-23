@@ -100,3 +100,26 @@ func TestLimitingRows(t *testing.T) {
 		t.Fatal("rs changed")
 	}
 }
+
+// TestSweepOwedOnce: rounds that do not know every cluster's rows sweep no
+// more than they would; the full sweep they missed is done once, by the
+// first round that knows them all.
+func TestSweepOwedOnce(t *testing.T) {
+	s := &Server{}
+	s.clearSwept.Store(true) // the sweep after start is done
+	for range 3 {
+		s.settleSweep(true)
+		if !s.clearSwept.Load() {
+			t.Fatal("a round with a mode's rows unknown set every round to sweep everything")
+		}
+	}
+	s.settleSweep(false)
+	if s.clearSwept.Load() {
+		t.Fatal("the round that knows every cluster again owes the sweep")
+	}
+	s.clearSwept.Store(true) // that sweep done
+	s.settleSweep(false)
+	if !s.clearSwept.Load() {
+		t.Fatal("swept again with nothing owed")
+	}
+}

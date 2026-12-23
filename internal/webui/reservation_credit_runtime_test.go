@@ -52,7 +52,7 @@ func TestCreditReservationPermit(t *testing.T) {
 				t.Fatalf("holder: running %v annotations %v", dp.Spec.Running, dp.Annotations)
 			}
 			*clock = p.slot.Add(time.Hour)
-			p.s.EnforceReservations(ctx)
+			enforceKeepingAccounts(ctx, p.s)
 			devPodWhen(t, p, name, "hibernated at end", func(dp *api.DevPod) bool {
 				return !dp.Spec.Running && dp.Annotations[api.HibernatedByAnnotation] == "reservation-end/"+r.ID
 			})
@@ -187,7 +187,7 @@ func TestCreditRenewalRuntime(t *testing.T) {
 			}
 			*clock = p.slot.Add(time.Hour)
 			p.s.Reader = scan
-			p.s.EnforceReservations(ctx)
+			enforceKeepingAccounts(ctx, p.s)
 			if (!tc.extend && !scan.locked) || !p.get(user+"-g1").Spec.Running {
 				t.Fatalf("renewal lost, re-read with lease: %v", scan.locked)
 			}

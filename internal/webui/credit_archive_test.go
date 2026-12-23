@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -67,6 +68,16 @@ func (c *interruptedArchive) Patch(ctx context.Context, obj client.Object, patch
 		return errInterrupted
 	}
 	return nil
+}
+
+// noArchiveScan: the archive's scan of the accounts fails (nothing else).
+type noArchiveScan struct{ client.Client }
+
+func (c noArchiveScan) List(ctx context.Context, list client.ObjectList, opts ...client.ListOption) error {
+	if _, ok := list.(*api.UserCreditList); ok {
+		return errInterrupted
+	}
+	return c.Client.List(ctx, list, opts...)
 }
 
 func TestCreditArchiveRecovery(t *testing.T) {
@@ -160,10 +171,18 @@ func TestCreditArchiveRecovery(t *testing.T) {
 	last := initial[1].(map[string]any)["id"].(string)
 	call(user, "PATCH", base+"/bookings/"+first, `{"purpose":"changed"}`, 200)
 	call(user, "DELETE", base+"/bookings/"+first, "", 204)
-	// the round archives too (credit's Round): interrupted at the same stage
-	s.Client = &interruptedArchive{Client: k8sClient, stage: "create"}
-	s.EnforceReservations(ctx)
-	s.Client = k8sClient
+	// rounds that end it (once the index has the cancellation) but archive
+	// nothing (credit's Round archives right after the ends): the archive
+	// below is the test's own
+	endedBy := func(id string) {
+		t.Helper()
+		waitFor(t, func() bool {
+			enforceKeepingAccounts(ctx, s)
+			a := get()
+			return slices.ContainsFunc(a.Spec.Bookings, func(b api.CreditBooking) bool { return b.ID == id && b.Status.Ended })
+		})
+	}
+	endedBy(first)
 	fail("create")
 	a := get()
 	if a.Spec.Pending == nil || len(a.Spec.Bookings) != 2 || len(a.Spec.Entries) != 3 {
@@ -217,7 +236,7 @@ func TestCreditArchiveRecovery(t *testing.T) {
 	// A new append must be invisible until publication, including on the
 	// second page of a read that began while the append was pending.
 	call(user, "DELETE", base+"/bookings/"+last, "", 204)
-	s.EnforceReservations(ctx)
+	endedBy(last)
 	fail("appended")
 	page := call(user, "GET", mine+"?limit=1", "", 200)
 	cursor := page["next"].(string)
@@ -245,9 +264,9 @@ func TestCreditArchiveRecovery(t *testing.T) {
 	// The old archive remains reachable through a new month's head.
 	now = now.AddDate(0, 1, 0)
 	order = strings.ReplaceAll(strings.Replace(order, "multi", "month", 1), "2026-11-12", "2026-12-12")
-	book()
+	month := book()[0].(map[string]any)["id"].(string)
 	now = now.Add(6 * time.Hour)
-	s.EnforceReservations(ctx)
+	endedBy(month)
 	fail("created")
 	now = now.AddDate(0, 4, 0)
 	concurrent()
@@ -392,9 +411,10 @@ func TestCreditArchiveVerification(t *testing.T) {
 	if code, out, _ := w.call(user, "DELETE", "/api/reservations/credit/bookings/"+created.ID, ""); code != 204 {
 		t.Fatal(code, out)
 	}
-	s.EnforceReservations(ctx)
+	// the round archives too (credit's Round, after the ends): with the same divergent read
 	reader := s.Reader
 	s.Reader = badHistoryRead{reader}
+	s.EnforceReservations(ctx)
 	for range 2 {
 		if err := cs.ArchiveAccount(ctx, user); err == nil || !strings.Contains(err.Error(), "mismatch") {
 			t.Fatalf("accepted divergent history: %v", err)
