@@ -1,0 +1,158 @@
+// Copyright 2026 The DevPod Authors.
+//
+// SPDX-License-Identifier: Apache-2.0
+
+// Package reservemode is what a way of allocating reservable machines — a
+// reservation mode — implements, and what the console gives it. The
+// console's own reservations are the built-in mode "legacy" and are not
+// one of these; each other mode is a package of its own (credit:
+// reservemode/credit), registered when the console starts, and each
+// cluster uses exactly one mode (Cluster.spec.reservationMode).
+//
+// A mode reaches the console only through Host; the console reaches a mode
+// only through Mode. Nothing here imports the console.
+package reservemode
+
+import (
+	"context"
+	"net/http"
+	"time"
+
+	corev1 "k8s.io/api/core/v1"
+	"sigs.k8s.io/controller-runtime/pkg/cache"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+
+	v1alpha1 "github.com/mrhaoxx/devpod/api/v1alpha1"
+	"github.com/mrhaoxx/devpod/internal/access"
+)
+
+// Annotation is on every row a mode returns, with the mode's name: the
+// console hands the row back to that mode (End, Release). Rows of the
+// console's own reservations carry none.
+const Annotation = "devpod.io/reservation-mode"
+
+// Legacy is the name of the console's own reservations; no mode may take it.
+const Legacy = "legacy"
+
+// Session is who is asking: the user, whether an admin, and Via (non-empty
+// when it is a token's or another program's request rather than a person's
+// in the console).
+type Session struct {
+	User  string
+	Admin bool
+	Via   string
+}
+
+// APIRoute is one route of a mode's API for the token table: the pattern
+// ("GET /api/reservations/credit/account"), the scope a token needs and
+// what it does.
+type APIRoute struct{ Pattern, Scope, Summary string }
+
+// Router is where a mode registers its HTTP handlers (Go 1.22 patterns).
+type Router interface {
+	HandleFunc(pattern string, h http.HandlerFunc)
+}
+
+// Mode is one way of allocating reservable machines.
+type Mode interface {
+	// Name is the value of Cluster.spec.reservationMode that selects it:
+	// a DNS label, never "legacy".
+	Name() string
+	// Start is called once on every console replica before it serves:
+	// informers, background loops (work for one replica only asks
+	// h.Leads()). An error stops the console.
+	Start(ctx context.Context, h Host) error
+	// Routes registers its API, under /api/reservations/<name>/ and
+	// /api/admin/reservations/<name>/.
+	Routes(r Router)
+	// APIRoutes lists those routes for the token table.
+	APIRoutes() []APIRoute
+
+	// Live: the bookings of cluster not yet over, as rows. From a cache —
+	// never listed from the API server; an error means "not known now"
+	// and every caller fails closed (no permit, no end carried out).
+	Live(ctx context.Context, cluster string) ([]v1alpha1.NodeReservation, error)
+	// Calendar: the rows of cluster that overlap [from, to), for the
+	// timeline viewer looks at (rows the mode keeps private to their
+	// holder may be left out). From a cache.
+	Calendar(ctx context.Context, cluster string, from, to time.Time, viewer string) ([]v1alpha1.NodeReservation, error)
+	// Mine: user's own rows of every cluster, read from the API server
+	// (a page right after a booking must show it).
+	Mine(ctx context.Context, user string) ([]v1alpha1.NodeReservation, error)
+	// Decorate: the mode's own fields of row's view for viewer, merged
+	// into the console's view of it (nil: none).
+	Decorate(row *v1alpha1.NodeReservation, viewer string, admin bool) map[string]any
+	// LimitsInteractive: whether its bookings cap interactive DevPods on
+	// the machine by the share they hold (false: a booking is a permit
+	// only). Queue jobs yield to every row whatever this says.
+	LimitsInteractive() bool
+
+	// EndRound wraps the console's end round for this mode's rows of
+	// cluster: the mode takes what it needs (a lock), reads its rows
+	// afresh from the API server and calls round with them; the console
+	// then re-checks each row (over? another booking still covers the
+	// holder?), hibernates, and calls End — all inside round.
+	EndRound(ctx context.Context, cluster string, round func(ctx context.Context, fresh []v1alpha1.NodeReservation)) error
+	// End records that row's end was carried out (done) or partly
+	// (hibernated so far), inside EndRound.
+	End(ctx context.Context, row *v1alpha1.NodeReservation, hibernated []string, done bool) error
+	// Release cancels row now (its machine closed for reservations, or
+	// an admin's action), by whom.
+	Release(ctx context.Context, row *v1alpha1.NodeReservation, by string) error
+	// Switch runs apply — the write that moves cluster into or out of
+	// this mode — as the mode needs it run (a lock around it).
+	Switch(ctx context.Context, cluster string, apply func(ctx context.Context) error) error
+}
+
+// Host is what the console gives a mode.
+type Host interface {
+	// Now is the console's clock; Location its reservation time zone.
+	Now() time.Time
+	Location() *time.Location
+	// Client reads the console's cluster through the cache and writes;
+	// Reader reads it from the API server; Cache gives informers.
+	Client() client.Client
+	Reader() client.Reader
+	Cache() cache.Cache
+	// LeaseNamespace is where a mode keeps its Leases.
+	LeaseNamespace() string
+	// Leads: whether this replica is the one that carries reservations out.
+	Leads() bool
+	// Notify tells live pages that reservations changed.
+	Notify()
+	// Sign signs payload with the console's session key (a quote id).
+	Sign(payload string) string
+
+	// Session is the caller of r (false: the answer is written already);
+	// RequireAdmin the same for an admin only.
+	Session(w http.ResponseWriter, r *http.Request) (Session, bool)
+	RequireAdmin(w http.ResponseWriter, r *http.Request) (Session, bool)
+	WriteJSON(w http.ResponseWriter, status int, v any)
+	WriteError(w http.ResponseWriter, status int, code, message string, detail any)
+
+	// Clusters: the clusters sess may book in, by name ("" in a console
+	// of one cluster). ClusterReader reads one of them (false: unknown or
+	// away). Reaches: whether sess may see cluster at all.
+	Clusters(ctx context.Context, sess Session) []string
+	ClusterReader(cluster string) (client.Reader, bool)
+	Reaches(ctx context.Context, sess Session, cluster string) bool
+	// ModeOf: cluster's mode ("legacy" or a mode's name), whether it is
+	// paused (it names a mode not enabled), from the cache — or from the
+	// API server when fresh. ClustersInMode: the clusters using mode.
+	ModeOf(ctx context.Context, cluster string, fresh bool) (mode string, paused bool, err error)
+	ClustersInMode(ctx context.Context, mode string) ([]string, error)
+
+	// MayManage: whether sess may manage reservations of node (an admin,
+	// or a 管理预约 grant). Unseen: whether node is one the access rules
+	// keep sess off — never to be revealed to them. Decide: what the
+	// access rules say of user on node, and whether user is an admin.
+	MayManage(ctx context.Context, sess Session, cluster, node string) bool
+	Unseen(ctx context.Context, sess Session, cluster, node string) bool
+	Decide(ctx context.Context, user, cluster string, node *corev1.Node) (access.Decision, bool, error)
+
+	// View is the console's view of row for viewer, as the reservation
+	// API shows rows. History records event of row in the reservation
+	// history (best effort), with the DevPods it names.
+	View(row *v1alpha1.NodeReservation, viewer string) map[string]any
+	History(ctx context.Context, row *v1alpha1.NodeReservation, event string, names ...string)
+}
