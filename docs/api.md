@@ -233,59 +233,94 @@ The `labels` shown are the built-in ones (`node-role.kubernetes.io/*`,
 ending in `*` (`*` alone: every label). Every user who can see the node sees
 them.
 
-For browser sessions, `GET /api/reservations` includes the holder's current
-`displayName` when available. Both calendars fall back to the username
-(`user` for reservations, `owner` for queue jobs). Ownership and permissions
-always use the username.
-The browser calendar shows the booking `channel` (`priority` or `open`)
-and `purpose` for visible Credit reservations. Only the holder receives
-`bookingId` and `paidUnits`.
+```sh
+# what would a reservation do? (nothing is created)
+curl -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' \
+  -d '{"node":"g206","start":"2026-11-12T06:00:00Z","end":"2026-11-12T10:00:00Z"}' \
+  "$DEVPOD/api/reservations?dryRun=true"        # → {"willHibernate": 2}
 
-### Credit reservations
+# reserve, extend a started one, release
+curl … -d '{"node":"g206","start":"…","end":"…"}' $DEVPOD/api/reservations
+curl -X PATCH … -d '{"end":"2026-11-12T12:00:00Z"}' $DEVPOD/api/reservations/<id>
+curl -X DELETE … $DEVPOD/api/reservations/<id>
+```
 
-Enable reservations with `reservation.enabled: true` in the console chart.
-The default for `reservation.credit.defaultEnabled` is `false`. To upgrade
-an existing Credit console, stop all old WebUI writers first. Older binaries
-can drop fields they do not understand, including the history pointer. Back up
-the hub data and apply the CRDs before starting the new release. Helm does
-not upgrade an installed CRD on its own.
+Times are RFC 3339 and must fall on the granularity from
+`GET /api/reservations/rules`. A period that overlaps someone else's answers
+`409 RESERVATION_CONFLICT` with the winner in `detail`.
+
+## Reservations may overlap
+
+A reservation is leave to use a machine up to its share for a time — not a promise of the share. Reservations of one machine may overlap past what it has: two people may each reserve the whole of it for the same hours, and none is refused for the room others hold (one reservation alone still asks no more than the machine has). Those that do not fit beside the others carry `overbooked: true` in `GET /api/reservations`.
+
+- A DevPod pinned to the machine starts at once inside its owner's reservation, up to the share it holds. The console does not judge whether the machine has that free at the moment — other holders, a job or an admin's container may be there, and that does not mean a new container cannot be placed: the scheduler places it, or keeps it waiting until it can. No holder is hibernated for another holder.
+- Whoever holds no reservation there is still told and hibernated after the notice, as before, when reservations in force need the room.
+
+## Reservation modes
+
+A cluster's reservable machines are allocated one way at a time: by the
+console's own reservations (above; the mode `legacy`), or by a reservation
+mode the console has enabled (`credit`, below). A cluster names its mode in
+`Cluster.spec.reservationMode` — on the 集群 page, or with
+`PATCH /api/admin/clusters/{name}` `{"reservationMode":"credit"}`
+(`"legacy"`: the console's own; `""`: the console's default, chart
+`reservation.defaultMode`, flag `--reservation-default-mode`). A console of
+one cluster uses the default.
+
+- `GET /api/reservations`, `GET /api/reservations/next` and the
+  `reservations` / `reservations.mine` socket topics are of the console's
+  own reservations' clusters; add `mode=<name>` for a mode's (a name not
+  enabled: 400). A list is of one mode.
+- The console's own reservation routes refuse a cluster of another mode
+  with `409 RESERVATION_MODE`.
+- A cluster naming a mode the console has not enabled (the mode turned
+  off in the chart, a hand edit) has its reservations **paused**: no
+  reservation of any store counts there — no permit, no clearing, nothing
+  carried out at an end — new ones are refused with `409
+  RESERVATION_PAUSED`, and its DevPods run on untouched. `GET
+  /api/clusters` shows it as `reservationModePaused: true`. Enable the mode
+  again, or choose another one.
+- A switch moves no order and refunds nothing: a store's orders count only
+  while their cluster uses its mode, and switching back brings them back
+  with their pending ends (hibernation included). Drain active
+  reservations and resolve future bookings before switching.
+- `GET /api/me` lists, in `features`, `reservationModes` (those the
+  clusters you see use) and `reservationModesEnabled`.
+
+### Credit
+
+Users book whole hours of all of a node's GPUs, all its CPUs or the whole
+machine, paid from weekly credits that every credit cluster shares. Enable
+it with `reservation.modes.credit.enabled: true` (and `reservation.enabled`)
+in the console's chart, then choose `credit` for clusters on the 集群 page
+or as `reservation.defaultMode`. Apply the CRDs before starting the release
+— the clusters CRD (its `reservationMode`), `usercredits` **and**
+`usercredithistories`; Helm does not upgrade an installed CRD on its own.
 
 ```sh
 kubectl apply -f deploy/chart/crds/devpod.io_clusters.yaml
-kubectl apply -f deploy/chart/crds/devpod.io_usercredithistories.yaml
 kubectl apply -f deploy/chart/crds/devpod.io_usercredits.yaml
+kubectl apply -f deploy/chart/crds/devpod.io_usercredithistories.yaml
 ```
 
-An administrator can override the default in 集群 or send
-`PATCH /api/admin/clusters/{name}` with `{"creditReservations":true}`.
-Use `false` for legacy reservations and `null` to inherit the default.
-`GET /api/reservations` includes a `credit` map keyed by cluster name
-(`""` for a single local cluster). Each user shares one credit balance
-across participating clusters. Legacy reservations have no charge.
+The console lists credit nodes on `/reservations/credit`; users manage
+their bookings and see grants and transactions on
+`/reservations/credit/mine`. Each user shares one credit balance across
+the credit clusters.
 
-The console lists legacy nodes on `/reservations` and credit nodes on
-`/credit-reservations`. Users can manage their credit reservations and
-view grants and transactions on `/credit-reservations/mine`.
-To filter by the cluster's current mode, add
-`mode=legacy` or `mode=credit` to `GET /api/reservations` (including
-`mine=1`), `GET /api/reservations/next` or the reservations WebSocket
-subscription. Without the filter each cluster uses its active store.
-The two stores are independent. A mode switch preserves the original orders
-without transferring or refunding them. Inactive orders are excluded from
-the calendar, edits, conflict checks, permits, queue and end-of-booking
-actions. Switching back restores visibility and any still-valid reservations.
-
-Each WebUI replica indexes live Credit bookings from its Kubernetes informer.
-Calendars and quote availability can briefly lag other users' writes.
-Balances and quote amounts read the relevant account directly. The server
-rechecks availability against the live accounts under the writer lease.
-A new order never scans historical shards. A retry of an archived order
-can read its original rows until the original end time.
+Each console replica indexes live credit bookings from its informer:
+calendars, permits and what carries reservations out read the index, and
+can briefly lag other users' writes — one's own booking is a permit at once
+(read from one's account). Balances and quote amounts read the account
+directly; a booking, change or end re-checks against the live accounts
+under the credit writer lease (`devpod-credit-write-lock`). A new order
+never scans historical shards. A retry of an archived order can read its
+original rows until the original end time.
 
 #### Credit history and audit
 
-The read-only administrator page at `/admin/credits` uses
-`GET /api/admin/credits?q={name}&page=1`. This requires an administrator
+The read-only administrator page at `/admin/reservations/credit` uses
+`GET /api/admin/reservations/credit/accounts?q={name}&page=1`. This requires an administrator
 and the `admin:read` scope for tokens. The optional case-insensitive search
 matches usernames and display names. Each page lists up to ten users in
 username order, including those who have never booked. The response
@@ -296,12 +331,13 @@ Grants issued before the `issuedUnits` field was added may lack the
 original amount. The list uses the controller cache and may briefly lag
 writes. Viewing it does not create accounts or persist grants.
 
-`GET /api/reservations?mine=1&mode=credit` returns the holder's current
+`GET /api/reservations/credit/history` returns the holder's current
 bookings and pending records first, then committed history in reverse
 archive order. Add `active=1` to read only upcoming and in-progress bookings.
-The calendar and the legacy reservation API do not read the archive.
+The calendar (`GET /api/reservations?mode=credit`) and the console's own
+reservation API do not read the archive.
 
-`GET /api/admin/users/{name}/credit-history` requires an administrator
+`GET /api/admin/reservations/credit/users/{name}/history` requires an administrator
 and the `admin:read` scope for tokens. It returns records for one username,
 including orders from clusters that have switched to legacy mode. Each
 record contains a per-node `booking` with its ordered events and the
@@ -347,7 +383,8 @@ pruned by earlier versions and pre-upgrade edits cannot be recovered.
 
 #### Credit policy and booking
 
-`GET /api/reservations/rules` includes the server time and `creditHours`.
+`GET /api/reservations/credit/rules` gives the server time, `creditHours`
+and `clusters`, the credit clusters you reach.
 The `creditPolicy` object reports the deployed `weeklyUnits`, `validityDays`,
 `priorityAdvanceSeconds`, `openAdvanceSeconds` and Shanghai clock hours
 (0–23) for `workingStart`, `workingEnd` and `dailyOpen`.
@@ -356,7 +393,7 @@ times and the prices in units for GPU, CPU and whole-machine reservations.
 The calendar covers at least four Shanghai calendar days and extends
 through the configured priority window.
 
-Use `GET /api/reservations/credits` for the current balance, grants and
+Use `GET /api/reservations/credit/account` for the current balance, grants and
 recent transactions. `totalUsedUnits` is the user's cumulative booking
 charges across all credit clusters minus actual refunds. It includes
 upcoming bookings already paid for and excludes unused credits that expired.
@@ -368,9 +405,9 @@ One Credit equals 512 units. The default grant is 25 Credits
 every Monday at 00:00 in Asia/Shanghai. Each grant expires after 28 days.
 Prices per hour on weekdays from 10:00 to 21:00 are 1 Credit for a whole
 machine, 0.75 for all GPUs and 0.25 for all CPUs. Other hours cost a quarter
-of those prices. See `reservation.credit` in the chart for the settings.
+of those prices. See `reservation.modes.credit` in the chart for the settings.
 
-Send the following body to `POST /api/reservations/quote` for a preview.
+Send the following body to `POST /api/reservations/credit/quote` for a preview.
 Use RFC 3339 times aligned to whole hours. The end is exclusive.
 Credit reservations require a nonblank `purpose` of up to 200 characters
 on one line. You can preview prices before entering it. Refresh the quote
@@ -387,7 +424,7 @@ purpose by omitting the field. Legacy reservations still allow a blank purpose.
 }
 ```
 
-- Submit the same body to `POST /api/reservations/book` with a fresh
+- Submit the same body to `POST /api/reservations/credit/book` with a fresh
   `requestId` and the returned `quoteId`. Reuse the request ID on retry.
   If the quote changes, refresh it and confirm the new price. Quotes
   hold no capacity. The server checks all nodes again and commits the
@@ -407,7 +444,7 @@ purpose by omitting the field. Legacy reservations still allow a blank purpose.
   day on Friday and Saturday. Early submissions receive `WINDOW_CLOSED`.
 - To change one node, include its reservation `id` and a single target in
   the quote. Send changes and the quote ID to
-  `PATCH /api/clusters/{cluster}/reservations/{id}`. Use `DELETE` on the
+  `PATCH /api/reservations/credit/bookings/{id}`. Use `DELETE` on the
   same path to release it. For a refund preview, request a quote with
   the reservation ID, its single target and `"release":true`. The owner
   receives `refundUnits`. To guard against a stale confirmation, send
@@ -416,25 +453,8 @@ purpose by omitting the field. Legacy reservations still allow a blank purpose.
   Each removed hour returns its actual payment
   to the original, still valid grants. Refunds are 100% at least two
   hours ahead, 75% closer to the start and zero once the hour starts.
-- Single-node creation also accepts `resourceType` and an optional
-  `requestId` on `POST /api/clusters/{cluster}/reservations`. The CLI
-  provides `reserve credits` and `reserve add --resource gpu|cpu|whole --purpose P`.
-
-### Legacy reservations
-
-```sh
-curl … -d '{"node":"g206","start":"…","end":"…"}' $DEVPOD/api/reservations
-curl -X PATCH … -d '{"end":"2026-11-12T12:00:00Z"}' $DEVPOD/api/reservations/<id>
-curl -X DELETE … $DEVPOD/api/reservations/<id>
-```
-
-Times are RFC 3339 and must fall on the granularity from
-`GET /api/reservations/rules`. Only legacy reservations apply in this mode.
-
-A reservation is leave to use a machine up to its share for a time — not a promise of the share. Reservations of one machine may overlap past what it has: two people may each reserve the whole of it for the same hours, and none is refused for the room others hold (one reservation alone still asks no more than the machine has). Those that do not fit beside the others carry `overbooked: true` in `GET /api/reservations`.
-
-- A DevPod pinned to the machine starts at once inside its owner's reservation, up to the share it holds. The console does not judge whether the machine has that free at the moment — other holders, a job or an admin's container may be there, and that does not mean a new container cannot be placed: the scheduler places it, or keeps it waiting until it can. No holder is hibernated for another holder.
-- Whoever holds no reservation there is still told and hibernated after the notice, as before, when reservations in force need the room.
+- The console's own `POST /api/reservations` refuses a credit cluster
+  (`409 RESERVATION_MODE`). The CLI provides `credit` (docs/cli.md).
 
 ## An admin's pinned DevPod
 

@@ -146,8 +146,16 @@ spec:
         {{- end }}
         {{- if dig "enabled" false (.Values.reservation | default dict) }}
         - --reservations=true
-        {{- with .Values.reservation.credit }}
-        - --credit-default-enabled={{ .defaultEnabled }}
+        {{- $mode := .Values.reservation.defaultMode | default "" }}
+        {{- if and $mode (ne $mode "legacy") (not (dig "modes" $mode "enabled" false .Values.reservation)) }}
+        {{- fail (printf "reservation.defaultMode %q names a reservation mode that is not enabled (reservation.modes.%s.enabled)" $mode $mode) }}
+        {{- end }}
+        {{- with $mode }}
+        - --reservation-default-mode={{ . }}
+        {{- end }}
+        {{- with (dig "modes" "credit" dict .Values.reservation) }}
+        {{- if .enabled }}
+        - --credit-enabled=true
         - --credit-weekly-grant={{ .weeklyGrant }}
         - --credit-validity-days={{ .validityDays }}
         - --credit-working-start={{ .workingHours.start }}
@@ -161,6 +169,7 @@ spec:
         - --credit-off-peak-multiplier={{ .pricing.offPeakMultiplier }}
         - --credit-full-refund-advance={{ .cancellation.fullRefundAdvance }}
         - --credit-partial-refund-ratio={{ .cancellation.partialRefundRatio }}
+        {{- end }}
         {{- end }}
         - --reservation-granularity={{ .Values.reservation.granularity }}
         - --reservation-max-duration={{ .Values.reservation.maxDuration }}

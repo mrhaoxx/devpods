@@ -55,6 +55,11 @@ The login name `devpod` is configurable (`--cli-user`, chart value `gateway.cli.
 | `config share <name> [user…]` / `config public <name> on\|off` | Who may use it besides you (no user: nobody) / open it to everyone signed in. |
 | `config delete <name>` | Delete a config. |
 | `config launch <name> [--set VAR=value]… [--node N]… [--count N] [--dry-run]` | Create DevPods from a config, one per `--node` or `--count` of them. |
+| `credit [account]` | Where the console has the credit reservation mode: your shared credit balance and when each grant expires. |
+| `credit list [--days N]` | Credit bookings from now on (default 14 days ahead). |
+| `credit add <node> --start T (--end T \| --for D) --resource gpu\|cpu\|whole --purpose P [--request-id ID]` | Book all of a credit cluster's node's GPUs, all its CPUs, or the whole machine, for whole hours; prints what was paid. `--request-id` makes a retry the same booking. `<cluster>/<node>` for another cluster. |
+| `credit change <id> [--start T] [--end T] [--resource …] [--purpose P]` | Change a credit booking (the price is quoted again). |
+| `credit cancel <id>…` | Cancel a booking not begun, or release one under way; what the rules refund goes back to your grants. |
 
 `<name>` is the DevPod's full name as `list` shows it (`alice-a`), except in `create`, where it is the part after your user name.
 

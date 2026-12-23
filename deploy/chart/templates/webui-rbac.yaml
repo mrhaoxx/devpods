@@ -97,12 +97,15 @@ rules:
 - apiGroups: ["devpod.io"]
   resources: ["reservations"]
   verbs: ["get", "list", "watch", "create", "update", "delete"]
+{{- if dig "modes" "credit" "enabled" false .Values.reservation }}
+# the credit reservation mode: each user's account, and its archive
 - apiGroups: ["devpod.io"]
   resources: ["usercredits"]
   verbs: ["get", "list", "watch", "create", "update"]
 - apiGroups: ["devpod.io"]
   resources: ["usercredithistories"]
   verbs: ["get", "create", "patch"]
+{{- end }}
 - apiGroups: ["devpod.io"]
   resources: ["nodereservations", "nodereservations/status"]
   verbs: ["get", "list", "watch", "create", "update", "patch", "delete"]
