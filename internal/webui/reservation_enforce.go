@@ -203,6 +203,14 @@ func clearedFor(rs []*devpodv1alpha1.NodeReservation, t time.Time) string {
 // sooner than ClearNotice after it is first marked — and hibernated when
 // that time comes; one no longer in the way loses its mark.
 func (s *Server) clearIn(ctx context.Context, cluster string, all []devpodv1alpha1.NodeReservation, now time.Time) {
+	s.clearInWith(ctx, cluster, all, now, false)
+}
+
+// clearInWith is clearIn; fresh: all was read for it, not at the round's
+// start. Before it stops anything (a DevPod whose time is up, a job in the
+// way) on rows read at the start, it reads them afresh and judges again: a
+// reservation cancelled meanwhile clears no one.
+func (s *Server) clearInWith(ctx context.Context, cluster string, all []devpodv1alpha1.NodeReservation, now time.Time, fresh bool) {
 	cc := s.clientsOf(cluster)
 	if cc == nil {
 		return // away: done when it is back
@@ -321,6 +329,16 @@ func (s *Server) clearIn(ctx context.Context, cluster string, all []devpodv1alph
 			}
 		}
 	}
+	if !fresh && (len(requeue) > 0 || dueToClear(on, want, hold, now)) {
+		rows, err := s.nodeReservations(readReservationsAfresh(ctx))
+		if knownIn(err, cluster) != nil {
+			slog.Warn("reservation_clear", "cluster", cluster, "err", err)
+			s.clearMarked.Store(cluster, true) // not known now: nothing stopped, looked at again next round
+			return
+		}
+		s.clearInWith(ctx, cluster, rows, now, true)
+		return
+	}
 	for id := range requeue {
 		if j := jobs[id]; j != nil {
 			s.stopForOthers(ctx, cc, j, reasonPreempted)
@@ -384,6 +402,24 @@ func (s *Server) clearIn(ctx context.Context, cluster string, all []devpodv1alph
 			}
 		}
 	}
+}
+
+// dueToClear: some DevPod of on is to be hibernated now — wanted cleared,
+// told, its time up.
+func dueToClear[M any](on map[string][]placed, want map[string]M, hold map[string]bool, now time.Time) bool {
+	for _, ps := range on {
+		for _, p := range ps {
+			dp := p.DP
+			if _, listed := want[dp.Name]; !listed || hold[dp.Name] || (p.Job != nil) {
+				continue
+			}
+			at, err := time.Parse(time.RFC3339, dp.Annotations[devpodv1alpha1.ClearAtAnnotation])
+			if err == nil && !now.Before(at) {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // readyOrUnknown: n says it is Ready, or says nothing either way.

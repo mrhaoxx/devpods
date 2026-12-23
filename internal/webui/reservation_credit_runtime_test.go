@@ -204,3 +204,57 @@ func TestCreditRenewalRuntime(t *testing.T) {
 		})
 	}
 }
+
+// TestClearingRechecksCancelledReservation: a reservation cancelled after
+// the round read the reservations, before its start's clearing hibernates
+// anyone: no one is hibernated for it — the clearing looks again first.
+func TestClearingRechecksCancelledReservation(t *testing.T) {
+	p, clock := clearRig(t, "crc")
+	ctx := context.Background()
+	p.createGPU("crc-bob", "g2", 2, p.n1, http.StatusCreated)
+	alice := p.as("crc-alice")
+	code, r := reserveAs(t, p.s, alice, p.n1, p.slot, p.slot.Add(time.Hour))
+	if code != http.StatusCreated {
+		t.Fatalf("reserve: %d %+v", code, r)
+	}
+	p.s.EnforceReservations(ctx)
+	devPodWhen(t, p, "crc-bob-g2", "marked", marked(clock.Add(30*time.Minute), r.ID))
+	scan := &staleBookingScan{Reader: p.s.Reader, beforeBasic: &api.NodeReservationList{}}
+	if err := p.s.Reader.List(ctx, scan.beforeBasic); err != nil {
+		t.Fatal(err)
+	}
+	del := doJSON(t, p.s.HandleDeleteReservationForTest(), "DELETE", "/api/reservations/"+r.ID, map[string]string{"id": r.ID}, alice, "")
+	if del.Code != http.StatusNoContent {
+		t.Fatalf("cancel: %d %s", del.Code, del.Body)
+	}
+	p.s.Reader = scan // the round's read is from before the cancellation
+	*clock = clock.Add(31 * time.Minute)
+	p.s.EnforceReservations(ctx)
+	devPodWhen(t, p, "crc-bob-g2", "unmarked after cancellation", unmarked)
+}
+
+// TestClearingRechecksBeforeRequeue: a reservation cancelled after the
+// round read the reservations stops no preemptible job in its way.
+func TestClearingRechecksBeforeRequeue(t *testing.T) {
+	p, _ := queueRig(t, "crr", "crr-alice")
+	id := startedJob(t, p, "crr-alice", 4, true)
+	bob := p.as("crr-bob")
+	code, r := reserveAs(t, p.s, bob, p.n1, p.slot, p.slot.Add(time.Hour))
+	if code != http.StatusCreated {
+		t.Fatalf("reserve: %d %+v", code, r)
+	}
+	ctx := context.Background()
+	scan := &staleBookingScan{Reader: p.s.Reader, beforeBasic: &api.NodeReservationList{}}
+	if err := p.s.Reader.List(ctx, scan.beforeBasic); err != nil {
+		t.Fatal(err)
+	}
+	del := doJSON(t, p.s.HandleDeleteReservationForTest(), "DELETE", "/api/reservations/"+r.ID, map[string]string{"id": r.ID}, bob, "")
+	if del.Code != http.StatusNoContent {
+		t.Fatalf("release: %d %s", del.Code, del.Body)
+	}
+	p.s.Reader = scan // the round's read is from before the release
+	p.s.EnforceReservations(ctx)
+	if j := jobNow(t, id); j.Status.Phase != api.JobStarting && j.Status.Phase != api.JobRunning {
+		t.Fatalf("the preemptible job after the reservation's release: %s %s", j.Status.Phase, j.Status.Reason)
+	}
+}
