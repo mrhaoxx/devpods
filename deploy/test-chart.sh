@@ -401,6 +401,9 @@ docHas credit ClusterRole devpod-webui 'resources: ["usercredithistories"]'
 docHas credit ClusterRole devpod-webui 'verbs: ["get", "create", "patch"]'
 lacks defaults "--credit-"
 # a default mode that is not enabled is refused when the chart renders
+render basicmode "${WEBUI[@]}" --set reservation.enabled=true --set reservation.defaultMode=basic
+docHas basicmode Deployment devpod-webui "- --reservation-default-mode=basic"
+lacks basicmode "--credit-enabled"
 if helm template devpod "$CHART" "${WEBUI[@]}" --set reservation.enabled=true --set reservation.defaultMode=credit >"$OUT/badmode.out" 2>&1; then
   echo "FAIL [badmode]: rendered with a default reservation mode that is not enabled"; fail=1
 elif ! grep -q "not enabled" "$OUT/badmode.out"; then

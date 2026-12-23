@@ -147,7 +147,7 @@ spec:
         {{- if dig "enabled" false (.Values.reservation | default dict) }}
         - --reservations=true
         {{- $mode := .Values.reservation.defaultMode | default "" }}
-        {{- if and $mode (ne $mode "legacy") (not (dig "modes" $mode "enabled" false .Values.reservation)) }}
+        {{- if and $mode (ne $mode "basic") (not (dig "modes" $mode "enabled" false .Values.reservation)) }}
         {{- fail (printf "reservation.defaultMode %q names a reservation mode that is not enabled (reservation.modes.%s.enabled)" $mode $mode) }}
         {{- end }}
         {{- with $mode }}

@@ -314,9 +314,10 @@ reservation:
   clearNotice: 30m         # other DevPods on the node are warned this long before the start
   endingNotice: "30m,5m"   # the holder's DevPods are warned at these moments before the end
   retention: 720h          # ended / cancelled reservations are kept this long
-  # Reservation modes besides the console's own: a cluster chooses one by
-  # spec.reservationMode (the 集群 page); one naming none uses defaultMode
-  # — "" or "legacy" (the console's own reservations), or an enabled mode.
+  # Reservation modes besides the console's own (basic, which every
+  # console has): a cluster chooses one by spec.reservationMode (the 集群
+  # page); one naming none uses defaultMode — "" or "basic" (the console's
+  # own reservations), or an enabled mode.
   # A cluster naming a mode not enabled has its reservations paused.
   defaultMode: ""
   modes:

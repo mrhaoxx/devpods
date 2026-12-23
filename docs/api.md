@@ -259,18 +259,18 @@ A reservation is leave to use a machine up to its share for a time — not a pro
 ## Reservation modes
 
 A cluster's reservable machines are allocated one way at a time: by the
-console's own reservations (above; the mode `legacy`), or by a reservation
-mode the console has enabled (`credit`, below). A cluster names its mode in
+console's own reservations (above; the mode `basic`, which every console
+has), or by a reservation mode the console has enabled (`credit`, below). A cluster names its mode in
 `Cluster.spec.reservationMode` — on the 集群 page, or with
 `PATCH /api/admin/clusters/{name}` `{"reservationMode":"credit"}`
-(`"legacy"`: the console's own; `""`: the console's default, chart
+(`"basic"`: the console's own; `""`: the console's default, chart
 `reservation.defaultMode`, flag `--reservation-default-mode`). A console of
 one cluster uses the default.
 
 - `GET /api/reservations`, `GET /api/reservations/next` and the
   `reservations` / `reservations.mine` socket topics are of the console's
-  own reservations' clusters; add `mode=<name>` for a mode's (a name not
-  enabled: 400). A list is of one mode.
+  own reservations' clusters (`mode=basic` is the same); add `mode=<name>`
+  for another mode's (a name not enabled: 400). A list is of one mode.
 - The console's own reservation routes refuse a cluster of another mode
   with `409 RESERVATION_MODE`.
 - A cluster naming a mode the console has not enabled (the mode turned
@@ -339,7 +339,7 @@ reservation API do not read the archive.
 
 `GET /api/admin/reservations/credit/users/{name}/history` requires an administrator
 and the `admin:read` scope for tokens. It returns records for one username,
-including orders from clusters that have switched to legacy mode. Each
+including orders from clusters that have switched to basic. Each
 record contains a per-node `booking` with its ordered events and the
 associated debit and refund `entries`. Events snapshot the reservation,
 actor, time, allocated payments, charges and refunds. The holder UID and
@@ -412,7 +412,7 @@ Use RFC 3339 times aligned to whole hours. The end is exclusive.
 Credit reservations require a nonblank `purpose` of up to 200 characters
 on one line. You can preview prices before entering it. Refresh the quote
 after entering or changing the purpose. A PATCH may keep the existing
-purpose by omitting the field. Legacy reservations still allow a blank purpose.
+purpose by omitting the field. The console's own (basic) reservations still allow a blank purpose.
 
 ```json
 {
