@@ -142,3 +142,46 @@ func TestCreditLiveNotSynced(t *testing.T) {
 	p.s.EnforceReservations(ctx) // the console that knows them carries it out
 	devPodWhen(t, p, user+"-g1", "hibernated at the end", func(dp *api.DevPod) bool { return !dp.Spec.Running })
 }
+
+// TestCreditPermitReadsOnStartOnly: credit's own rows are read from the
+// accounts (Mine) only where a DevPod is let start on a request; the
+// queue's rounds and the admins' access check judge by the index — a
+// DevPod waiting for its owner's booking starts when it begins, reading no
+// account.
+func TestCreditPermitReadsOnStartOnly(t *testing.T) {
+	p, clock := clearRig(t, "permreads")
+	ctx := context.Background()
+	creditOn(t, p.s)
+	queueOn(p.s)
+	p.s.Queue.Now = func() time.Time { return *clock }
+	const user = "permreads-alice"
+	later := p.slot.Add(time.Hour)
+	if code, r := creditBook(t, p.s, p.as(user), p.n1, later, later.Add(time.Hour), map[string]any{"purpose": "reads", "resourceType": "whole", "requestId": user}); code != http.StatusCreated {
+		t.Fatalf("book: %d %+v", code, r)
+	}
+	t.Cleanup(func() {
+		_ = k8sClient.Delete(context.Background(), &api.UserCredit{ObjectMeta: metav1.ObjectMeta{Name: user}})
+	})
+	p.createGPU(user, "g1", 1, p.n1, http.StatusCreated)
+	if dp := p.get(user + "-g1"); dp.Spec.Running || !queuedNow(dp) {
+		t.Fatalf("before the booking: running %v, annotations %v", dp.Spec.Running, dp.Annotations)
+	}
+	*clock = later.Add(10 * time.Minute)
+	waitFor(t, func() bool {
+		rows, err := p.s.Modes.Modes()[0].Live(ctx)
+		return err == nil && len(rows) == 1
+	})
+	probe := &creditReadProbe{Reader: p.s.Reader}
+	p.s.Reader = probe
+	p.s.QueueRound(ctx)
+	devPodWhen(t, p, user+"-g1", "started inside its owner's booking", func(dp *api.DevPod) bool { return dp.Spec.Running })
+	if len(probe.gets) != 0 {
+		t.Fatalf("the queue's round read accounts %v", probe.gets)
+	}
+	if code, out := creditCall(t, p.s, forge(p.sm, "permreads-admin", true), "POST", "/api/admin/access/check", ""); code != http.StatusOK {
+		t.Fatalf("access check: %d %v", code, out)
+	}
+	if len(probe.gets) != 0 {
+		t.Fatalf("the access check read accounts %v", probe.gets)
+	}
+}

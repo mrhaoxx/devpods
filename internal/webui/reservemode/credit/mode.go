@@ -121,7 +121,7 @@ func (s *Mode) Mine(ctx context.Context, user string) ([]api.NodeReservation, er
 // its resource type; to its holder its order, channel and what was paid;
 // to others in the console (not a token) its channel; and the holder's
 // display name.
-func (s *Mode) Decorate(row *api.NodeReservation, sess reservemode.Session) map[string]any {
+func (s *Mode) Decorate(ctx context.Context, row *api.NodeReservation, sess reservemode.Session) map[string]any {
 	out := map[string]any{}
 	if row.Spec.Cluster != "" {
 		out["cluster"] = row.Spec.Cluster // where the console's view says none (the strip of one's own)
@@ -139,14 +139,27 @@ func (s *Mode) Decorate(row *api.NodeReservation, sess reservemode.Session) map[
 		out["channel"] = row.Annotations[creditChannelKey]
 	}
 	if sess.Via == "" {
-		var u api.User
-		if s.h.Client() != nil && s.h.Client().Get(context.Background(), client.ObjectKey{Name: row.Spec.User}, &u) == nil {
-			if name := trimmed(u.Spec.DisplayName); name != "" {
-				out["displayName"] = name
-			}
+		if name := s.displayName(ctx, row.Spec.User); name != "" {
+			out["displayName"] = name
 		}
 	}
 	return out
+}
+
+// displayNameKey: a holder's display name, read once per request
+// (reservemode.Once) however many of their rows it shows.
+type displayNameKey struct{ user string }
+
+// displayName: user's display name ("" when none, or unread).
+func (s *Mode) displayName(ctx context.Context, user string) string {
+	name, _ := reservemode.Once(ctx, displayNameKey{user}, func() (string, error) {
+		var u api.User
+		if s.h.Client() == nil || s.h.Client().Get(ctx, client.ObjectKey{Name: user}, &u) != nil {
+			return "", nil
+		}
+		return trimmed(u.Spec.DisplayName), nil
+	})
+	return name
 }
 
 // EndRound: the ends of cluster's bookings are carried out under the
@@ -285,9 +298,9 @@ func (s *Mode) inCredit(ctx context.Context, cluster string) (bool, error) {
 }
 
 // view: the console's view of a booking row for sess, with credit's fields.
-func (s *Mode) view(nr *api.NodeReservation, sess Session) map[string]any {
+func (s *Mode) view(ctx context.Context, nr *api.NodeReservation, sess Session) map[string]any {
 	v := s.h.View(nr, sess.User)
-	for k, x := range s.Decorate(nr, sess) {
+	for k, x := range s.Decorate(ctx, nr, sess) {
 		v[k] = x
 	}
 	return v

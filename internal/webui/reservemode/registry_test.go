@@ -20,13 +20,15 @@ import (
 // fake is a Mode that only has a name.
 type fake string
 
-func (f fake) Name() string                                                         { return string(f) }
-func (fake) Start(context.Context, reservemode.Host) error                          { return nil }
-func (fake) Routes(reservemode.Router)                                              {}
-func (fake) APIRoutes() []reservemode.APIRoute                                      { return nil }
-func (fake) LimitsInteractive() bool                                                { return false }
-func (fake) Decorate(*v1alpha1.NodeReservation, reservemode.Session) map[string]any { return nil }
-func (fake) Live(context.Context) ([]v1alpha1.NodeReservation, error)               { return nil, nil }
+func (f fake) Name() string                                { return string(f) }
+func (fake) Start(context.Context, reservemode.Host) error { return nil }
+func (fake) Routes(reservemode.Router)                     {}
+func (fake) APIRoutes() []reservemode.APIRoute             { return nil }
+func (fake) LimitsInteractive() bool                       { return false }
+func (fake) Decorate(context.Context, *v1alpha1.NodeReservation, reservemode.Session) map[string]any {
+	return nil
+}
+func (fake) Live(context.Context) ([]v1alpha1.NodeReservation, error) { return nil, nil }
 func (fake) Calendar(context.Context, []string, time.Time, time.Time, string) ([]v1alpha1.NodeReservation, error) {
 	return nil, nil
 }

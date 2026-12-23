@@ -744,7 +744,7 @@ func (s *Server) startInOwnReservation(ctx context.Context, cc *clusters.Cluster
 		return false
 	}
 	ctx = boundCtx(ctx, dp)
-	j, err := s.judgeFor(ctx, dp.Spec.Owner)
+	j, err := s.sightJudge(ctx, dp.Spec.Owner) // a round: no account read per waiting DevPod
 	if err != nil || !j.reserved[node] {
 		return false
 	}

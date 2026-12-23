@@ -54,7 +54,7 @@ func (f *fakeMode) Start(_ context.Context, h reservemode.Host) error {
 func (f *fakeMode) Routes(reservemode.Router)         {}
 func (f *fakeMode) APIRoutes() []reservemode.APIRoute { return nil }
 func (f *fakeMode) LimitsInteractive() bool           { return f.limits }
-func (f *fakeMode) Decorate(*devpodv1alpha1.NodeReservation, reservemode.Session) map[string]any {
+func (f *fakeMode) Decorate(context.Context, *devpodv1alpha1.NodeReservation, reservemode.Session) map[string]any {
 	return map[string]any{"fake": true}
 }
 

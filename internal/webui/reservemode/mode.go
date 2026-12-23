@@ -87,7 +87,7 @@ type Mode interface {
 	Mine(ctx context.Context, user string) ([]v1alpha1.NodeReservation, error)
 	// Decorate: the mode's own fields of row's view for sess, merged into
 	// the console's view of it (nil: none).
-	Decorate(row *v1alpha1.NodeReservation, sess Session) map[string]any
+	Decorate(ctx context.Context, row *v1alpha1.NodeReservation, sess Session) map[string]any
 	// LimitsInteractive: whether its bookings cap interactive DevPods on
 	// the machine by the share they hold (false: a booking is a permit
 	// only). Queue jobs yield to every row whatever this says.

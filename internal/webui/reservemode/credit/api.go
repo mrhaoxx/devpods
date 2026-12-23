@@ -267,7 +267,7 @@ func (s *Mode) processCredit(w http.ResponseWriter, r *http.Request, sess Sessio
 			return
 		}
 		if len(existing) > 0 {
-			s.writeBookings(w, existing, sess, now, single, false)
+			s.writeBookings(r.Context(), w, existing, sess, now, single, false)
 			return
 		}
 	}
@@ -327,14 +327,14 @@ func (s *Mode) processCredit(w http.ResponseWriter, r *http.Request, sess Sessio
 		}
 		s.history(ctx, &nr, event)
 	}
-	s.writeBookings(w, result, sess, now, single, old != nil)
+	s.writeBookings(r.Context(), w, result, sess, now, single, old != nil)
 }
 
-func (s *Mode) writeBookings(w http.ResponseWriter, rows []api.CreditBooking, sess Session, now time.Time, single, edit bool) {
+func (s *Mode) writeBookings(ctx context.Context, w http.ResponseWriter, rows []api.CreditBooking, sess Session, now time.Time, single, edit bool) {
 	items := make([]map[string]any, 0, len(rows))
 	for i := range rows {
 		nr := creditReservation(&rows[i])
-		v := s.view(&nr, sess)
+		v := s.view(ctx, &nr, sess)
 		v["cluster"] = nr.Spec.Cluster
 		v["canManage"] = true
 		items = append(items, v)

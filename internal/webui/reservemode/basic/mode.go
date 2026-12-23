@@ -95,7 +95,9 @@ func (m *Mode) Mine(ctx context.Context, user string) ([]v1alpha1.NodeReservatio
 }
 
 // Decorate: a basic row adds nothing to the console's view of it.
-func (m *Mode) Decorate(*v1alpha1.NodeReservation, reservemode.Session) map[string]any { return nil }
+func (m *Mode) Decorate(context.Context, *v1alpha1.NodeReservation, reservemode.Session) map[string]any {
+	return nil
+}
 
 // EndRound: the ends are carried out on the rows the round read (they are
 // the API server's, read this round).

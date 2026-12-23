@@ -149,7 +149,7 @@ func (s *Mode) creditHistoryPage(w http.ResponseWriter, r *http.Request, sess Se
 			return nil
 		}
 		nr := creditReservation(b)
-		v := s.view(&nr, Session{User: user})
+		v := s.view(r.Context(), &nr, Session{User: user})
 		start, end := nr.Spec.Start.Time.UTC(), overAt(&nr).UTC()
 		if projection == "bookings" {
 			// A cancellation can precede the scheduled start. The admin

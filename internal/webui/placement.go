@@ -35,12 +35,17 @@ type judge struct {
 	reserved map[string]bool // machines the owner holds a reservation of now
 }
 
+// judgeFor: owner's judge for a start on a request — in a cluster of a
+// mode whose rows are a cache, the owner's own rows read from the mode
+// (ownPermits): a booking just made is a permit at once.
 func (s *Server) judgeFor(ctx context.Context, owner string) (*judge, error) {
 	return s.judgeWith(ctx, owner, true)
 }
 
-// sightJudge is judgeFor for what is only shown (others' reservations, a
-// job's wait): a reservation mode's own rows (ownPermits) are not read.
+// sightJudge is judgeFor by the rows as read (no ownPermits): for what is
+// only shown (others' reservations, a job's wait, the admins' access
+// check) and for the queue's rounds, which see a booking at the next round
+// once the cache has it.
 func (s *Server) sightJudge(ctx context.Context, owner string) (*judge, error) {
 	return s.judgeWith(ctx, owner, false)
 }

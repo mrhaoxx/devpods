@@ -290,7 +290,6 @@ func (s *Server) handleListReservations(w http.ResponseWriter, r *http.Request) 
 				continue
 			}
 			v := viewOfReservation(nr, sess.User, now)
-			v.Extra = mode.Decorate(nr, modeSession(sess))
 			if mine && !v.Mine {
 				continue
 			}
@@ -299,6 +298,7 @@ func (s *Server) handleListReservations(w http.ResponseWriter, r *http.Request) 
 				continue // others' reservations in a cluster, or of a machine, not shown to them
 			}
 			if v.Start.Before(to) && from.Before(v.End) {
+				v.Extra = mode.Decorate(ctx, nr, modeSession(sess)) // of a row shown only
 				v.Cluster = s.clusterLabel(cc)
 				if now.Before(overAt(nr)) && s.limits(nr) {
 					v.Overbooked = overbookedOn(nr.Spec.Node)[nr.Name]

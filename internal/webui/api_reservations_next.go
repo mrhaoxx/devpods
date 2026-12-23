@@ -93,8 +93,8 @@ func (s *Server) handleNextReservations(w http.ResponseWriter, r *http.Request) 
 	out := map[string]any{}
 	view := func(nr *devpodv1alpha1.NodeReservation) nextReservation {
 		v := viewOfReservation(nr, sess.User, now)
-		v.Extra = mode.Decorate(nr, modeSession(sess)) // a mode's own fields (credit's: its cluster)
-		v.CanManage = true                             // one's own
+		v.Extra = mode.Decorate(ctx, nr, modeSession(sess)) // a mode's own fields (credit's: its cluster)
+		v.CanManage = true                                  // one's own
 		return nextReservation{reservationView: v}
 	}
 	if current != nil {
