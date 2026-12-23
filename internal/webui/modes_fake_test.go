@@ -26,8 +26,9 @@ import (
 // fakeMode is a reservation mode whose bookings are rows held in memory;
 // it records what the console asks of it.
 type fakeMode struct {
-	name   string
-	limits bool
+	name     string
+	limits   bool
+	hideLive bool // Live (a cache) lags: it has none of the rows yet
 
 	mu       sync.Mutex
 	rows     []devpodv1alpha1.NodeReservation
@@ -72,7 +73,7 @@ func (f *fakeMode) of(keep func(*devpodv1alpha1.NodeReservation) bool) []devpodv
 }
 
 func (f *fakeMode) Live(_ context.Context, cluster string) ([]devpodv1alpha1.NodeReservation, error) {
-	return f.of(func(nr *devpodv1alpha1.NodeReservation) bool { return nr.Spec.Cluster == cluster }), nil
+	return f.of(func(nr *devpodv1alpha1.NodeReservation) bool { return !f.hideLive && nr.Spec.Cluster == cluster }), nil
 }
 func (f *fakeMode) Calendar(_ context.Context, cluster string, from, to time.Time, _ string) ([]devpodv1alpha1.NodeReservation, error) {
 	return f.of(func(nr *devpodv1alpha1.NodeReservation) bool {

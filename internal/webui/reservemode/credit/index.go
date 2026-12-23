@@ -107,7 +107,9 @@ func (idx *creditIndex) replace(old, cur *api.UserCredit) {
 	}
 	if cur != nil {
 		for i := range cur.Spec.Bookings {
-			if cur.Spec.Bookings[i].Status.Ended || cur.Spec.Bookings[i].Reservation.Cancelled != nil {
+			// a booking cancelled under way stays until its end is carried
+			// out: its holder's DevPods there may have to go (Live)
+			if cur.Spec.Bookings[i].Status.Ended {
 				continue
 			}
 			nr := creditReservation(&cur.Spec.Bookings[i])
@@ -180,4 +182,22 @@ func sameVersion(old, cur any) bool {
 	o, ok1 := old.(*api.UserCredit)
 	c, ok2 := cur.(*api.UserCredit)
 	return ok1 && ok2 && o.ResourceVersion == c.ResourceVersion
+}
+
+// live: the bookings of cluster not yet ended (cancelled ones too, until
+// their end is carried out).
+func (idx *creditIndex) live(cluster string) []api.NodeReservation {
+	var rows []api.NodeReservation
+	idx.mu.RLock()
+	for target, bookings := range idx.byNode {
+		if target.Cluster != cluster {
+			continue
+		}
+		for _, nr := range bookings {
+			rows = append(rows, *nr.DeepCopy())
+		}
+	}
+	idx.mu.RUnlock()
+	slices.SortFunc(rows, func(a, b api.NodeReservation) int { return strings.Compare(a.Name, b.Name) })
+	return rows
 }

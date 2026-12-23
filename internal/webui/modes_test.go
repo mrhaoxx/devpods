@@ -290,3 +290,23 @@ func TestModeSwitchUsesSwitch(t *testing.T) {
 		t.Errorf("legacy: %d %v", code, out)
 	}
 }
+
+// TestPermitFromOwnRows: one's booking is a permit to start there as soon
+// as the mode has it in one's own rows, though its cache (Live) does not
+// have it yet.
+func TestPermitFromOwnRows(t *testing.T) {
+	fake := newFakeMode("fake")
+	fake.hideLive = true
+	w, now := modeWorld(t, "ownrows", fake)
+	setRules(t, onNode("ownrows-b1", needsReservation))
+	fake.add(fakeRow("fake", "fake-own-1", "b", "ownrows-b1", "alice", now.Add(-time.Hour), now.Add(time.Hour)))
+	setMode(t, w, "b", "fake")
+	start := func(user string) (int, map[string]any) {
+		code, out, _ := w.call(user, "POST", "/api/clusters/b/devpods", `{"name":"own","image":"ubuntu:24.04","cpu":"2","memory":"4Gi","node":"ownrows-b1"}`)
+		return code, out
+	}
+	w.until("b in fake", func() bool { code, out := start("bob"); return code == 409 && out["code"] == "RESERVATION_REQUIRED" })
+	if code, out := start("alice"); code != 201 {
+		t.Fatalf("alice, holding it: %d %v", code, out)
+	}
+}

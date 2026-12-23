@@ -36,6 +36,16 @@ type judge struct {
 }
 
 func (s *Server) judgeFor(ctx context.Context, owner string) (*judge, error) {
+	return s.judgeWith(ctx, owner, true)
+}
+
+// sightJudge is judgeFor for what is only shown (others' reservations, a
+// job's wait): a reservation mode's own rows (ownPermits) are not read.
+func (s *Server) sightJudge(ctx context.Context, owner string) (*judge, error) {
+	return s.judgeWith(ctx, owner, false)
+}
+
+func (s *Server) judgeWith(ctx context.Context, owner string, own bool) (*judge, error) {
 	j := &judge{owner: owner, cluster: s.resCluster(ctx)}
 	// an admin's rules are none, but their reservations are theirs too
 	if j.admin = s.ownerIsAdmin(ctx, owner); !j.admin {
@@ -55,6 +65,13 @@ func (s *Server) judgeFor(ctx context.Context, owner string) (*judge, error) {
 			nr := &all[i]
 			if nr.Spec.Cluster == j.cluster && nr.Spec.User == owner && !now.Before(nr.Spec.Start.Time) && now.Before(overAt(nr)) {
 				j.reserved[nr.Spec.Node] = true
+			}
+		}
+		// in a cluster of a reservation mode, the owner's own bookings as
+		// the mode has them: one just made is a permit at once
+		if own {
+			if err := s.ownPermits(ctx, j, now); err != nil {
+				return nil, err
 			}
 		}
 	}

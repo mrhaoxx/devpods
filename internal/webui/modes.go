@@ -536,3 +536,28 @@ func (s *Server) anyLegacy(ctx context.Context) bool {
 	}
 	return false
 }
+
+// ownPermits adds to j the machines its owner holds now by the bookings of
+// its cluster's mode, read from the mode itself (Mine): a mode's Live is a
+// cache, and a booking just made is a permit at once.
+func (s *Server) ownPermits(ctx context.Context, j *judge, now time.Time) error {
+	if s.Modes.Empty() {
+		return nil
+	}
+	name, paused := s.modeOf(ctx, j.cluster)
+	m, ok := s.Modes.Get(name)
+	if paused || !ok {
+		return nil
+	}
+	mine, err := s.mineOf(ctx, m, j.owner)
+	if err != nil {
+		return err
+	}
+	for i := range mine {
+		nr := &mine[i]
+		if nr.Spec.Cluster == j.cluster && nr.Spec.User == j.owner && !now.Before(nr.Spec.Start.Time) && now.Before(overAt(nr)) {
+			j.reserved[nr.Spec.Node] = true
+		}
+	}
+	return nil
+}

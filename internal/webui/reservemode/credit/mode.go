@@ -75,13 +75,15 @@ func (s *Mode) APIRoutes() []reservemode.APIRoute {
 	}
 }
 
-// Live: the credit bookings of cluster not yet ended.
+// Live: the credit bookings of cluster not yet ended, from the index (an
+// error while it cannot be had: callers fail closed). Writers read the
+// accounts themselves, under the lease (liveCredits).
 func (s *Mode) Live(ctx context.Context, cluster string) ([]api.NodeReservation, error) {
-	rows, err := s.liveCredits(ctx)
+	idx, err := s.bookingIndexForRead(ctx)
 	if err != nil {
 		return nil, err
 	}
-	return inCluster(rows, cluster), nil
+	return idx.live(cluster), nil
 }
 
 // Calendar: the bookings of cluster for the timeline, from the index.

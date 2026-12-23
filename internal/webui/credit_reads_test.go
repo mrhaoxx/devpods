@@ -51,7 +51,6 @@ func (p *creditReadProbe) List(ctx context.Context, list client.ObjectList, opts
 }
 
 func TestCreditIndexedReads(t *testing.T) {
-	t.Skip("Task 5 of the reservation-modes plan: credit's Live from the informer index")
 	writer, sm, _, node := rsvRig(t, "idx")
 	creditOn(t, writer)
 	reader, _ := newServerWith(sm)

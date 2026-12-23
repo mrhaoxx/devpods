@@ -403,7 +403,7 @@ func (s *Server) handleListReservations(w http.ResponseWriter, r *http.Request) 
 		// are not shown to them, as the machine is not
 		var j *judge
 		if !sess.Admin {
-			if j, err = s.judgeFor(ctx, sess.User); err != nil {
+			if j, err = s.sightJudge(ctx, sess.User); err != nil {
 				s.writeErr(w, http.StatusInternalServerError, "INTERNAL", err.Error(), nil)
 				return
 			}
@@ -1082,7 +1082,7 @@ func (s *Server) nodeChoicesIn(ctx context.Context, sess Session) ([]nodeChoice,
 		now = s.Reservations.now()
 	}
 	cluster := s.resCluster(ctx)
-	j, err := s.judgeFor(ctx, sess.User)
+	j, err := s.sightJudge(ctx, sess.User) // what is shown: the machines' access as the caches have it
 	if err != nil {
 		return nil, err
 	}

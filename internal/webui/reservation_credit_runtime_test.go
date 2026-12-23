@@ -172,10 +172,11 @@ func TestCreditRenewalRuntime(t *testing.T) {
 				_ = k8sClient.Delete(ctx, &api.UserCredit{ObjectMeta: metav1.ObjectMeta{Name: user}})
 			})
 			p.createGPU(user, "g1", 1, p.n1, http.StatusCreated)
-			scan := &staleBookingScan{Reader: p.s.Reader, before: &api.UserCreditList{}}
-			if err := p.s.Reader.List(ctx, scan.before); err != nil {
-				t.Fatal(err)
-			}
+			// the round's first look is credit's index (it cannot be made
+			// stale here: a stale look re-checked on fresh rows is the
+			// console's, TestFakeModeEndRound); what it re-reads, it reads
+			// under the lease
+			scan := &staleBookingScan{Reader: p.s.Reader}
 			if tc.extend {
 				body := fmt.Sprintf(`{"end":%q}`, p.slot.Add(2*time.Hour).Format(time.RFC3339))
 				if code, out := creditCall(t, p.s, p.as(user), "PATCH", "/api/reservations/credit/bookings/"+id, body); code != http.StatusOK {
@@ -187,7 +188,7 @@ func TestCreditRenewalRuntime(t *testing.T) {
 			*clock = p.slot.Add(time.Hour)
 			p.s.Reader = scan
 			p.s.EnforceReservations(ctx)
-			if !scan.locked || !p.get(user+"-g1").Spec.Running {
+			if (!tc.extend && !scan.locked) || !p.get(user+"-g1").Spec.Running {
 				t.Fatalf("renewal lost, re-read with lease: %v", scan.locked)
 			}
 			var a api.UserCredit
