@@ -5,6 +5,7 @@
 package webui
 
 import (
+	"context"
 	"encoding/json"
 	"testing"
 	"time"
@@ -23,8 +24,10 @@ type limMode struct {
 	lim  bool
 }
 
-func (m limMode) Name() string            { return m.name }
-func (m limMode) LimitsInteractive() bool { return m.lim }
+func (m limMode) Name() string                                { return m.name }
+func (m limMode) LimitsInteractive() bool                     { return m.lim }
+func (limMode) APIRoutes() []reservemode.APIRoute             { return nil }
+func (limMode) Start(context.Context, reservemode.Host) error { return nil }
 
 // TestReservationViewJSON: a view without a mode's fields is the same
 // JSON as before modes; a mode's fields join the object.
@@ -69,8 +72,8 @@ func TestReservationViewJSON(t *testing.T) {
 }
 
 // TestLimitingRows: the rows that cap interactive DevPods — every row of
-// a console without modes (the same slice), else legacy rows and those of
-// a mode that says so.
+// a console with the built-in mode alone (the same slice), else basic's
+// rows and those of a mode that says so.
 func TestLimitingRows(t *testing.T) {
 	row := func(name, mode string) *devpodv1alpha1.NodeReservation {
 		nr := &devpodv1alpha1.NodeReservation{ObjectMeta: metav1.ObjectMeta{Name: name, Annotations: map[string]string{}}}
@@ -79,10 +82,10 @@ func TestLimitingRows(t *testing.T) {
 		}
 		return nr
 	}
-	rs := []*devpodv1alpha1.NodeReservation{row("legacy", ""), row("p", "permit"), row("c", "caps")}
+	rs := []*devpodv1alpha1.NodeReservation{row("b", "basic"), row("p", "permit"), row("c", "caps")}
 	s := &Server{}
 	if got := s.limiting(rs); len(got) != 3 || &got[0] != &rs[0] {
-		t.Fatalf("no modes: %v", got)
+		t.Fatalf("basic alone: %v", got)
 	}
 	reg, err := reservemode.NewRegistry(limMode{name: "permit"}, limMode{name: "caps", lim: true})
 	if err != nil {
@@ -90,7 +93,7 @@ func TestLimitingRows(t *testing.T) {
 	}
 	s.Modes = reg
 	got := s.limiting(rs)
-	if len(got) != 2 || got[0].Name != "legacy" || got[1].Name != "c" {
+	if len(got) != 2 || got[0].Name != "b" || got[1].Name != "c" {
 		t.Fatalf("modes: %v", got)
 	}
 	if len(rs) != 3 {

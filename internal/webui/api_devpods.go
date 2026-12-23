@@ -137,14 +137,15 @@ type Server struct {
 	cliHostErr     error
 	// Reservations: node reservation rules; nil = off.
 	Reservations *ReservationRules
-	// Modes: the reservation modes enabled besides the console's own
-	// (nil: none); DefaultMode: the mode of a cluster that names none (""
-	// or "legacy": the console's own). See modes.go.
+	// Modes: the reservation modes enabled besides the built-in one (nil:
+	// none); DefaultMode: the mode of a cluster that names none ("": the
+	// built-in one). See modes.go.
 	Modes       *reservemode.Registry
 	DefaultMode string
 	// LeaseNamespace: where modes keep their Leases ("": NS).
 	LeaseNamespace string
-	modeScopes     map[string]string // the modes' routes → a token's scope
+	modeMu         sync.Mutex
+	modeSet        atomic.Pointer[modeSet] // the console's modes, started
 	modeLeads      atomic.Pointer[func() bool]
 	// Queue: the job queue's rules; nil turns the queue off.
 	Queue *QueueRules

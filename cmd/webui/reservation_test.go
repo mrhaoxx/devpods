@@ -17,7 +17,7 @@ type namedMode struct {
 
 func (m namedMode) Name() string { return m.name }
 
-// TestDefaultModeFlag: the console's default mode is "", legacy or an
+// TestDefaultModeFlag: the console's default mode is "", basic or an
 // enabled mode — else it does not start.
 func TestDefaultModeFlag(t *testing.T) {
 	none, _ := reservemode.NewRegistry()
@@ -27,7 +27,7 @@ func TestDefaultModeFlag(t *testing.T) {
 		modes *reservemode.Registry
 		ok    bool
 	}{
-		{"", nil, true}, {"legacy", nil, true}, {"", none, true}, {"legacy", none, true},
+		{"", nil, true}, {"basic", nil, true}, {"", none, true}, {"basic", none, true}, {"legacy", nil, false},
 		{"credit", none, false}, {"credit", nil, false}, {"credit", credit, true}, {"Credit", credit, false},
 	} {
 		if err := checkDefaultMode(c.mode, c.modes); (err == nil) != c.ok {

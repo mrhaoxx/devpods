@@ -11,6 +11,7 @@ import (
 
 	"github.com/mrhaoxx/devpod/internal/webui"
 	"github.com/mrhaoxx/devpod/internal/webui/reservemode"
+	"github.com/mrhaoxx/devpod/internal/webui/reservemode/basic"
 	"github.com/mrhaoxx/devpod/internal/webui/reservemode/credit"
 )
 
@@ -33,7 +34,7 @@ func addReservationFlags(fs *flag.FlagSet) *reservationFlags {
 	fs.DurationVar(&f.maxDuration, "reservation-max-duration", 0, "longest single reservation; 0 = unlimited")
 	fs.DurationVar(&f.maxAdvance, "reservation-max-advance", 336*time.Hour, "how far ahead a reservation may start; 0 = unlimited")
 	fs.DurationVar(&f.clearBy, "reservation-clear-notice", 30*time.Minute, "how long before a start (or an end) the DevPods on the node are warned")
-	fs.StringVar(&f.defaultMode, "reservation-default-mode", "", `the reservation mode of a cluster whose spec.reservationMode names none: "" or "legacy" (the console's own reservations), or an enabled mode`)
+	fs.StringVar(&f.defaultMode, "reservation-default-mode", "", `the reservation mode of a cluster whose spec.reservationMode names none: "" or "basic" (the console's own reservations), or an enabled mode`)
 	creditMode := credit.AddFlags(fs)
 	f.modes = append(f.modes, func() (reservemode.Mode, error) {
 		if m, err := creditMode(); m != nil || err != nil {
@@ -56,9 +57,9 @@ func (f *reservationFlags) build() (*webui.ReservationRules, error) {
 	return &webui.ReservationRules{Granularity: f.granularity, MaxDuration: f.maxDuration, MaxAdvance: f.maxAdvance, ClearNotice: f.clearBy, Partial: f.partial}, nil
 }
 
-// checkDefaultMode: the default mode is "", legacy or an enabled mode.
+// checkDefaultMode: the default mode is "", basic or an enabled mode.
 func checkDefaultMode(mode string, modes *reservemode.Registry) error {
-	if mode == "" || mode == reservemode.Legacy {
+	if mode == "" || mode == basic.Name {
 		return nil
 	}
 	if _, ok := modes.Get(mode); !ok {
@@ -67,7 +68,8 @@ func checkDefaultMode(mode string, modes *reservemode.Registry) error {
 	return nil
 }
 
-// enabledModes: the reservation modes the flags enable.
+// enabledModes: the reservation modes the flags enable (besides basic,
+// which every console has).
 func (f *reservationFlags) enabledModes() (*reservemode.Registry, error) {
 	var on []reservemode.Mode
 	for _, build := range f.modes {

@@ -3,11 +3,11 @@
 // SPDX-License-Identifier: Apache-2.0
 
 // Package reservemode is what a way of allocating reservable machines — a
-// reservation mode — implements, and what the console gives it. The
-// console's own reservations are the built-in mode "legacy" and are not
-// one of these; each other mode is a package of its own (credit:
-// reservemode/credit), registered when the console starts, and each
-// cluster uses exactly one mode (Cluster.spec.reservationMode).
+// reservation mode — implements, and what the console gives it. Each mode
+// is a package of its own: the built-in one every console has
+// (reservemode/basic, the console's own reservations), and those enabled
+// when the console starts (reservemode/credit). Each cluster uses exactly
+// one mode (Cluster.spec.reservationMode, else the console's default).
 //
 // A mode reaches the console only through Host; the console reaches a mode
 // only through Mode. Nothing here imports the console.
@@ -26,13 +26,12 @@ import (
 	"github.com/mrhaoxx/devpod/internal/access"
 )
 
-// Annotation is on every row a mode returns, with the mode's name: the
-// console hands the row back to that mode (End, Release). Rows of the
-// console's own reservations carry none.
+// Annotation is put by the console on every row a mode returns, with the
+// mode's name: the console hands the row back to that mode (End, Release).
 const Annotation = "devpod.io/reservation-mode"
 
-// Legacy is the name of the console's own reservations; no mode may take it.
-const Legacy = "legacy"
+// ScopeAny: an APIRoute any token may call.
+const ScopeAny = ""
 
 // Session is who is asking: the user, whether an admin, and Via (non-empty
 // when it is a token's or another program's request rather than a person's
@@ -61,7 +60,7 @@ type Router interface {
 // Mode is one way of allocating reservable machines.
 type Mode interface {
 	// Name is the value of Cluster.spec.reservationMode that selects it:
-	// a DNS label, never "legacy".
+	// a DNS label.
 	Name() string
 	// Start is called once on every console replica before it serves:
 	// informers, background loops (work for one replica only asks
@@ -73,17 +72,18 @@ type Mode interface {
 	// APIRoutes lists those routes for the token table.
 	APIRoutes() []APIRoute
 
-	// Live: the mode's rows of every cluster not yet ended (the console
-	// keeps those of the clusters in this mode). Read once per request or
-	// round; an error means "not known now" and every caller fails closed
-	// (no permit, no end carried out).
+	// Live: the mode's rows of every cluster not yet ended — ended ones
+	// may be among them; the console keeps those of the clusters in this
+	// mode and judges each. Read once per request or round; an error means
+	// "not known now" and every caller fails closed (no permit, no end
+	// carried out).
 	Live(ctx context.Context) ([]v1alpha1.NodeReservation, error)
-	// Calendar: the rows of cluster that overlap [from, to), for the
+	// Calendar: the rows of clusters that overlap [from, to), for the
 	// timeline viewer looks at (rows the mode keeps private to their
-	// holder may be left out). From a cache.
-	Calendar(ctx context.Context, cluster string, from, to time.Time, viewer string) ([]v1alpha1.NodeReservation, error)
-	// Mine: user's own rows of every cluster, read from the API server
-	// (a page right after a booking must show it).
+	// holder may be left out; more may be given — the console filters).
+	Calendar(ctx context.Context, clusters []string, from, to time.Time, viewer string) ([]v1alpha1.NodeReservation, error)
+	// Mine: user's own rows of every cluster, as just written (a page
+	// right after a booking must show it).
 	Mine(ctx context.Context, user string) ([]v1alpha1.NodeReservation, error)
 	// Decorate: the mode's own fields of row's view for sess, merged into
 	// the console's view of it (nil: none).
@@ -115,20 +115,30 @@ type Mode interface {
 	// (ended or not), which the console leaves to it (no end of theirs is
 	// carried out late); and the mode's own upkeep (archives, grants).
 	Round(ctx context.Context, expired []v1alpha1.NodeReservation)
-	// ListFields: what the mode adds, for cluster, to the timeline's
-	// answer (GET /api/reservations): key → this cluster's value, gathered
-	// by the console as key → cluster → value.
-	ListFields(ctx context.Context, cluster string) map[string]any
+	// ListFields: what the mode adds to the timeline's answer (GET
+	// /api/reservations) of clusters, the ones in it that the caller is
+	// shown: key → value.
+	ListFields(ctx context.Context, clusters []ListCluster) map[string]any
 	// Switch runs apply — the write that moves cluster into or out of
 	// this mode — as the mode needs it run (a lock around it).
 	Switch(ctx context.Context, cluster string, apply func(ctx context.Context) error) error
 }
 
+// ListCluster is a cluster of a timeline: its name, as rows say it, and
+// its label, as the answer says it.
+type ListCluster struct{ Name, Label string }
+
+// Cached is a Mode whose Live is read from a cache: what admits a DevPod
+// or job of a user then adds the user's own rows read through Mine, so a
+// booking just made is a permit at once.
+type Cached interface {
+	LiveCached() bool
+}
+
 // Host is what the console gives a mode.
 type Host interface {
-	// Now is the console's clock; Location its reservation time zone.
+	// Now is the console's clock (Rules' when reservations are on).
 	Now() time.Time
-	Location() *time.Location
 	// Client reads the console's cluster through the cache and writes;
 	// Reader reads it from the API server; Cache gives informers.
 	Client() client.Client
@@ -138,8 +148,11 @@ type Host interface {
 	LeaseNamespace() string
 	// Leads: whether this replica is the one that carries reservations out.
 	Leads() bool
-	// Rules are the console's reservation rules.
+	// Rules are the console's reservation rules (nil: reservations are
+	// off). Partial: whether reservations of cluster may be of part of a
+	// machine.
 	Rules() *Rules
+	Partial(ctx context.Context, cluster string) bool
 	// Notify tells live pages that reservations changed.
 	Notify()
 	// Sign signs payload with the console's session key (a quote id).
@@ -151,6 +164,9 @@ type Host interface {
 	RequireAdmin(w http.ResponseWriter, r *http.Request) (Session, bool)
 	WriteJSON(w http.ResponseWriter, status int, v any)
 	WriteError(w http.ResponseWriter, status int, code, message string, detail any)
+	// Rejected: why the API server refused to what (an error of a write),
+	// as the console says it.
+	Rejected(what string, err error) string
 
 	// Clusters: the clusters sess may book in, by name ("" in a console
 	// of one cluster). ClusterReader reads one of them (false: unknown or
@@ -162,7 +178,7 @@ type Host interface {
 	Clusters(ctx context.Context, sess Session) []string
 	ClusterReader(cluster string) (client.Reader, bool)
 	Reaches(ctx context.Context, sess Session, cluster string) bool
-	// ModeOf: cluster's mode ("legacy" or a mode's name), whether it is
+	// ModeOf: cluster's mode (a mode's name), whether it is
 	// paused (it names a mode not enabled), from the cache — or from the
 	// API server when fresh. ClustersInMode: the clusters using mode.
 	ModeOf(ctx context.Context, cluster string, fresh bool) (mode string, paused bool, err error)

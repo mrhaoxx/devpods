@@ -20,7 +20,7 @@ import (
 )
 
 // Both stores have the same time slots. Cluster A inherits the default,
-// cluster B explicitly uses legacy reservations. Filter before paging.
+// cluster B explicitly uses basic reservations. Filter before paging.
 func TestReservationModes(t *testing.T) {
 	w := setupWorld(t)
 	ctx := context.Background()
@@ -53,7 +53,7 @@ func TestReservationModes(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = w.a.Delete(ctx, account) })
-	if code, out, _ := w.call("root", "PATCH", "/api/admin/clusters/b", `{"reservationMode":"legacy","partialReservations":true}`); code != http.StatusOK {
+	if code, out, _ := w.call("root", "PATCH", "/api/admin/clusters/b", `{"reservationMode":"basic","partialReservations":true}`); code != http.StatusOK {
 		t.Fatalf("cluster override: %d %v", code, out)
 	}
 	get := func(suffix string) map[string]any {
@@ -83,12 +83,12 @@ func TestReservationModes(t *testing.T) {
 	w.until("initial calendar of both stores", func() bool {
 		return len(get("?node=mode-node&mode=credit")["items"].([]any)) == 2 && len(get("?node=mode-node")["items"].([]any)) == 2
 	})
-	for mode, cluster := range map[string]string{"credit": "a", "legacy": "b"} {
+	for mode, cluster := range map[string]string{"credit": "a", "basic": "b"} {
 		out := get("?node=mode-node&mode=" + mode)
 		check(out["items"], cluster, 2)
 		// PR #3's "credit" map is gone: a list is of one mode, and carries
 		// that mode's fields only (partial is the console's own)
-		if got, ok := out["partial"].(map[string]any); mode == "legacy" && (!ok || len(got) != 1 || got[cluster] != true) {
+		if got, ok := out["partial"].(map[string]any); mode == "basic" && (!ok || len(got) != 1 || got[cluster] != true) {
 			t.Fatalf("%s partial: %v", mode, got)
 		} else if _, has := out["partial"]; mode == "credit" && has {
 			t.Fatalf("credit partial: %v", out["partial"])
@@ -108,7 +108,7 @@ func TestReservationModes(t *testing.T) {
 		next := get("/next?mode=" + mode)
 		for _, kind := range []string{"current", "next"} {
 			// the console's own strip says no cluster (as on main); a mode's does
-			if row, ok := next[kind].(map[string]any); !ok || (mode == "credit" && row["cluster"] != cluster) || (mode == "legacy" && row["id"] != fmt.Sprintf("mode-b-%d", map[string]int{"current": 0, "next": 1}[kind])) {
+			if row, ok := next[kind].(map[string]any); !ok || (mode == "credit" && row["cluster"] != cluster) || (mode == "basic" && row["id"] != fmt.Sprintf("mode-b-%d", map[string]int{"current": 0, "next": 1}[kind])) {
 				t.Fatalf("%s %s: %v", mode, kind, next)
 			}
 		}

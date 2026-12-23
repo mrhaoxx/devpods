@@ -24,19 +24,89 @@ import (
 	"github.com/mrhaoxx/devpod/internal/webui/reservemode"
 )
 
-// Reservation modes (design 2026-12-23): the console's own reservations
-// are the mode "legacy"; each other way of allocating reservable machines
-// is a reservemode.Mode, enabled in Server.Modes. A cluster uses one mode
-// (Cluster.spec.reservationMode, else Server.DefaultMode); one naming a
-// mode not enabled is paused — no store's reservations count there.
+// Reservation modes (design 2026-12-23): every way of allocating
+// reservable machines is a reservemode.Mode — the built-in one every
+// console has (its own reservations, reservemode/basic) and those enabled
+// in Server.Modes. A cluster uses one mode (Cluster.spec.reservationMode,
+// else Server.DefaultMode, else the built-in); one naming a mode not
+// enabled is paused — no mode's rows count there.
 
-// modesOn: whether modes are anything to this console — a mode enabled,
-// or a console of several clusters (one of which may name a mode not
-// enabled). A console of one cluster with none is as before modes.
-func (s *Server) modesOn() bool { return !s.Modes.Empty() || s.Clusters != nil }
+// modeSet: the console's modes, started.
+type modeSet struct {
+	from    *reservemode.Registry // the Server.Modes it was made of
+	all     *reservemode.Registry // the built-in mode and from's
+	builtin reservemode.Mode      // nil: none linked in
+	scopes  map[string]string     // the modes' routes: the scope a token needs
+}
 
-// modeOf: the mode of cluster's reservations (reservemode.Legacy or an
-// enabled mode's name) and whether it is paused, from the cache.
+// only: the built-in mode is the only one (no other is enabled).
+func (ms *modeSet) only() bool { return len(ms.all.Names()) <= 1 }
+
+// builtinName: the built-in mode's name ("" when none).
+func (ms *modeSet) builtinName() string {
+	if ms.builtin == nil {
+		return ""
+	}
+	return ms.builtin.Name()
+}
+
+// modes: the console's modes — made and started at the first asking (or by
+// StartModes), and again when Server.Modes is another.
+func (s *Server) modes() *modeSet {
+	if ms := s.modeSet.Load(); ms != nil && ms.from == s.Modes {
+		return ms
+	}
+	s.modeMu.Lock()
+	defer s.modeMu.Unlock()
+	if ms := s.modeSet.Load(); ms != nil && ms.from == s.Modes {
+		return ms
+	}
+	ms, err := s.startModes(context.Background())
+	if err != nil {
+		slog.Error("reservation_modes", "err", err)
+	}
+	return ms
+}
+
+// startModes makes the console's modes of Server.Modes and starts them
+// (with s.modeMu held). Failing, the built-in one alone.
+func (s *Server) startModes(ctx context.Context) (*modeSet, error) {
+	ms := &modeSet{from: s.Modes, builtin: reservemode.Builtin(), scopes: map[string]string{}}
+	modes := s.Modes.Modes()
+	if ms.builtin != nil {
+		modes = append([]reservemode.Mode{ms.builtin}, modes...)
+	}
+	all, err := reservemode.NewRegistry(modes...)
+	if err != nil {
+		all, _ = reservemode.NewRegistry(modes[:min(1, len(modes))]...)
+	}
+	ms.all = all
+	var failed error
+	for _, m := range ms.all.Modes() {
+		for _, rt := range m.APIRoutes() {
+			ms.scopes[rt.Pattern] = rt.Scope
+		}
+		if err := m.Start(ctx, modeHost{s}); err != nil && failed == nil {
+			failed = fmt.Errorf("reservation mode %s: %w", m.Name(), err)
+		}
+	}
+	s.modeSet.Store(ms)
+	if err != nil {
+		return ms, err
+	}
+	return ms, failed
+}
+
+// defaultMode: the mode of a cluster that names none.
+func (s *Server) defaultMode() string {
+	if s.DefaultMode != "" {
+		return s.DefaultMode
+	}
+	return s.modes().builtinName()
+}
+
+// modeOf: the mode of cluster's reservations and whether it is paused,
+// from the cache.
 func (s *Server) modeOf(ctx context.Context, cluster string) (string, bool) {
 	name, paused, _ := s.readMode(ctx, cluster, s.Client)
 	return name, paused
@@ -44,6 +114,7 @@ func (s *Server) modeOf(ctx context.Context, cluster string) (string, bool) {
 
 // readMode is modeOf through rd; an error is a paused answer too.
 func (s *Server) readMode(ctx context.Context, cluster string, rd client.Reader) (string, bool, error) {
+	ms := s.modes()
 	name := ""
 	if cluster != "" && s.Clusters != nil {
 		var c devpodv1alpha1.Cluster
@@ -51,48 +122,38 @@ func (s *Server) readMode(ctx context.Context, cluster string, rd client.Reader)
 		case err == nil:
 			name = c.Spec.ReservationMode
 		case apierrors.IsNotFound(err):
-		case s.Modes.Empty():
-			// nothing but the console's own to be in
+		case ms.only():
+			// nothing but the built-in mode to be in
 		default:
 			return name, true, err // not known now: nothing counts there
 		}
 	}
 	if name == "" {
-		name = s.DefaultMode
+		name = s.defaultMode()
 	}
-	if name == "" || name == reservemode.Legacy {
-		return reservemode.Legacy, false, nil
-	}
-	if _, ok := s.Modes.Get(name); ok {
+	if _, ok := ms.all.Get(name); ok {
 		return name, false, nil
 	}
 	return name, true, nil
 }
 
-// rowMode: the mode a row is of (nil: the console's own).
+// rowMode: the mode a row is of (nil: a row no mode gave).
 func (s *Server) rowMode(nr *devpodv1alpha1.NodeReservation) reservemode.Mode {
-	if s.Modes.Empty() {
-		return nil
-	}
-	name := nr.Annotations[reservemode.Annotation]
-	if name == "" {
-		return nil
-	}
-	m, _ := s.Modes.Get(name)
+	m, _ := s.modes().all.Get(nr.Annotations[reservemode.Annotation])
 	return m
 }
 
-// limits: whether nr caps interactive DevPods by its share (the
-// console's own do; a mode's as it says).
+// limits: whether nr caps interactive DevPods by its share, as its mode
+// says.
 func (s *Server) limits(nr *devpodv1alpha1.NodeReservation) bool {
 	m := s.rowMode(nr)
 	return m == nil || m.LimitsInteractive()
 }
 
-// limiting: the rows of rs that cap interactive DevPods — rs itself in a
-// console without modes.
+// limiting: the rows of rs that cap interactive DevPods — rs itself when
+// the built-in mode (which does) is the only one.
 func (s *Server) limiting(rs []*devpodv1alpha1.NodeReservation) []*devpodv1alpha1.NodeReservation {
-	if s.Modes.Empty() {
+	if s.modes().only() {
 		return rs
 	}
 	var out []*devpodv1alpha1.NodeReservation
@@ -110,10 +171,9 @@ type modeState struct {
 	paused bool
 }
 
-// withModes: of legacy (the console's own reservations), those of
-// clusters in the legacy mode, and every enabled mode's live rows of the
-// clusters in it. A mode's rows not known now are an error.
-func (s *Server) withModes(ctx context.Context, legacy []devpodv1alpha1.NodeReservation) ([]devpodv1alpha1.NodeReservation, error) {
+// withModes: every mode's rows of the clusters in it (one in no mode, or
+// paused, has none). A mode's rows not known now are an error.
+func (s *Server) withModes(ctx context.Context) ([]devpodv1alpha1.NodeReservation, error) {
 	seen := map[string]modeState{}
 	of := func(cluster string) modeState {
 		st, ok := seen[cluster]
@@ -123,16 +183,8 @@ func (s *Server) withModes(ctx context.Context, legacy []devpodv1alpha1.NodeRese
 		}
 		return st
 	}
-	out := legacy[:0]
-	for i := range legacy {
-		if st := of(legacy[i].Spec.Cluster); !st.paused && st.mode == reservemode.Legacy {
-			out = append(out, legacy[i])
-		}
-	}
-	if s.Modes.Empty() {
-		return out, nil
-	}
-	for _, m := range s.Modes.Modes() {
+	var out []devpodv1alpha1.NodeReservation
+	for _, m := range s.modes().all.Modes() {
 		if !s.anyIn(ctx, m.Name(), of) {
 			continue // no cluster uses it: nothing of it is read
 		}
@@ -152,7 +204,7 @@ func (s *Server) withModes(ctx context.Context, legacy []devpodv1alpha1.NodeRese
 // anyIn: whether a known cluster (or the default, for a cluster no longer
 // known) is in mode now.
 func (s *Server) anyIn(ctx context.Context, mode string, of func(string) modeState) bool {
-	if s.DefaultMode == mode {
+	if s.defaultMode() == mode {
 		return true
 	}
 	for _, cluster := range s.knownClusters(ctx) {
@@ -175,15 +227,15 @@ func markMode(nr devpodv1alpha1.NodeReservation, mode string) devpodv1alpha1.Nod
 	return nr
 }
 
-// asked: the mode a reservation list asks for (?mode=): nil for the
-// console's own ("" or legacy, and anything in a console without modes);
-// false when refused (written).
+// asked: the mode a reservation list asks for (?mode=; none: the built-in
+// one, as before modes); false when refused (written).
 func (s *Server) asked(w http.ResponseWriter, r *http.Request) (reservemode.Mode, bool) {
+	ms := s.modes()
 	name := r.URL.Query().Get("mode")
-	if s.Modes.Empty() || name == "" || name == reservemode.Legacy {
-		return nil, true
+	if name == "" {
+		name = ms.builtinName()
 	}
-	m, ok := s.Modes.Get(name)
+	m, ok := ms.all.Get(name)
 	if !ok {
 		s.writeErr(w, http.StatusBadRequest, "BAD_REQUEST", fmt.Sprintf("no reservation mode %q here", name), nil)
 		return nil, false
@@ -191,35 +243,10 @@ func (s *Server) asked(w http.ResponseWriter, r *http.Request) (reservemode.Mode
 	return m, true
 }
 
-// inMode: whether cluster's reservations are m's (nil: the console's own)
-// and not paused. Always so in a console without modes, for its own.
+// inMode: whether cluster's reservations are m's, and not paused.
 func (s *Server) inMode(ctx context.Context, cluster string, m reservemode.Mode) bool {
-	if !s.modesOn() {
-		return m == nil
-	}
 	name, paused := s.modeOf(ctx, cluster)
-	if paused {
-		return false
-	}
-	if m == nil {
-		return name == reservemode.Legacy
-	}
-	return name == m.Name()
-}
-
-// modeRefusal: why the console's own reservations cannot be made or
-// changed in ctx's cluster — it uses another mode, or is paused.
-func (s *Server) modeRefusal(ctx context.Context) *serverErr {
-	if !s.modesOn() {
-		return nil
-	}
-	switch name, paused := s.modeOf(ctx, s.resCluster(ctx)); {
-	case paused:
-		return &serverErr{http.StatusConflict, "RESERVATION_PAUSED", fmt.Sprintf("该集群的预约方式 %s 未启用", name), map[string]any{"mode": name}}
-	case name != reservemode.Legacy:
-		return &serverErr{http.StatusConflict, "RESERVATION_MODE", fmt.Sprintf("该集群使用 %s 预约方式", name), map[string]any{"mode": name}}
-	}
-	return nil
+	return !paused && m != nil && name == m.Name()
 }
 
 // modeKey: one mode's rows of one cluster.
@@ -237,7 +264,7 @@ func (s *Server) endModeRows(ctx context.Context, ended map[modeKey][]string, al
 		}
 	}
 	for k, ids := range ended {
-		m, ok := s.Modes.Get(k.mode)
+		m, ok := s.modes().all.Get(k.mode)
 		if !ok {
 			continue
 		}
@@ -278,29 +305,23 @@ func (s *Server) recordModeEnd(ctx context.Context, m reservemode.Mode, nr *devp
 	}
 }
 
-// StartModes starts the enabled modes (before serving) and takes their
-// routes' scopes for tokens; leads says whether this replica carries
-// reservations out (nil: every replica).
+// StartModes starts the console's modes (before serving); leads says
+// whether this replica carries reservations out (nil: every replica).
 func (s *Server) StartModes(ctx context.Context, leads func() bool) error {
 	s.modeLeads.Store(&leads)
-	s.modeScopes = map[string]string{}
-	for _, m := range s.Modes.Modes() {
-		for _, rt := range m.APIRoutes() {
-			s.modeScopes[rt.Pattern] = rt.Scope
-		}
-		if err := m.Start(ctx, modeHost{s}); err != nil {
-			return fmt.Errorf("reservation mode %s: %w", m.Name(), err)
-		}
-	}
-	return nil
+	s.modeMu.Lock()
+	defer s.modeMu.Unlock()
+	_, err := s.startModes(ctx)
+	return err
 }
 
-// modesInUse: the enabled modes clusters sess sees use.
+// modesInUse: the enabled modes (not the built-in one) clusters sess sees
+// use.
 func (s *Server) modesInUse(ctx context.Context, sess Session) []string {
 	shown := s.clusterGate(ctx, sess)
 	used := map[string]bool{}
 	for _, cc := range s.ksc(ctx) {
-		if name, paused := s.modeOf(ctx, s.resCluster(s.in(ctx, cc))); shown(cc.Name) && !paused && name != reservemode.Legacy {
+		if name, paused := s.modeOf(ctx, s.resCluster(s.in(ctx, cc))); shown(cc.Name) && !paused && name != s.modes().builtinName() {
 			used[name] = true
 		}
 	}
@@ -362,7 +383,6 @@ func (h modeHost) Now() time.Time {
 	}
 	return time.Now()
 }
-func (modeHost) Location() *time.Location     { return reservationTZ }
 func (h modeHost) Client() client.Client      { return h.s.Client }
 func (h modeHost) Reader() client.Reader      { return h.s.Reader }
 func (h modeHost) Cache() cache.Cache         { return h.s.Cache }
@@ -375,16 +395,20 @@ func (h modeHost) LeaseNamespace() string {
 	return h.s.NS
 }
 func (h modeHost) Rules() *reservemode.Rules { return h.s.Reservations }
+func (h modeHost) Partial(ctx context.Context, cluster string) bool {
+	return h.s.partialReservations(ctx, cluster)
+}
+func (modeHost) Rejected(what string, err error) string { return rejected(what, err) }
 func (h modeHost) RequestCluster(ctx context.Context) string {
 	return h.s.resCluster(ctx)
 }
 func (h modeHost) Node(ctx context.Context, cluster, name string) (*corev1.Node, error) {
-	cc := h.s.clientsOf(cluster)
-	if cc == nil {
+	here := h.inCluster(ctx, cluster)
+	if here == nil {
 		return nil, fmt.Errorf("cluster %q is not reachable", cluster)
 	}
 	var n corev1.Node
-	if err := cc.Client.Get(h.s.in(ctx, cc), types.NamespacedName{Name: name}, &n); err != nil {
+	if err := h.s.kc(here).Client.Get(here, types.NamespacedName{Name: name}, &n); err != nil {
 		return nil, err
 	}
 	return &n, nil
@@ -458,8 +482,19 @@ func (h modeHost) ClustersInMode(ctx context.Context, mode string) ([]string, er
 	return out, nil
 }
 
-// inCluster: ctx scoped to cluster (nil: not reachable now).
+// inCluster: ctx scoped to cluster (nil: not reachable now) — ctx itself
+// when it is of cluster already (the request's own, as the console's
+// handlers have it: one away is refused a write).
 func (h modeHost) inCluster(ctx context.Context, cluster string) context.Context {
+	if h.s.Clusters == nil {
+		if cluster == "" {
+			return ctx
+		}
+		return nil
+	}
+	if sc, _ := ctx.Value(scopeKey{}).(*reqScope); sc != nil && sc.cc != nil && sc.cc.Name == cluster {
+		return ctx
+	}
 	cc := h.s.clientsOf(cluster)
 	if cc == nil {
 		return nil
@@ -526,19 +561,19 @@ func (s *Server) switchMode(w http.ResponseWriter, r *http.Request, to *string, 
 		return nil
 	}
 	var wrap []reservemode.Mode // outermost first: the mode left, then the one entered
-	if to != nil && !s.Modes.Empty() {
+	if to != nil {
 		var cur devpodv1alpha1.Cluster
 		if err := s.Reader.Get(r.Context(), types.NamespacedName{Name: r.PathValue("name")}, &cur); err == nil {
 			from, next := cur.Spec.ReservationMode, *to
 			if from == "" {
-				from = s.DefaultMode
+				from = s.defaultMode()
 			}
 			if next == "" {
-				next = s.DefaultMode
+				next = s.defaultMode()
 			}
 			if from != next {
 				for _, name := range []string{from, next} {
-					if m, has := s.Modes.Get(name); has {
+					if m, has := s.modes().all.Get(name); has {
 						wrap = append(wrap, m)
 					}
 				}
@@ -556,30 +591,13 @@ func (s *Server) switchMode(w http.ResponseWriter, r *http.Request, to *string, 
 	return c, ok, done
 }
 
-// anyLegacy: whether a cluster's reservations are the console's own — the
-// default mode's, or a cluster's that says so.
-func (s *Server) anyLegacy(ctx context.Context) bool {
-	if d := s.DefaultMode; d == "" || d == reservemode.Legacy {
-		return true // unnamed clusters, and clusters no longer known
-	}
-	for _, cluster := range s.knownClusters(ctx) {
-		if name, paused := s.modeOf(ctx, cluster); !paused && name == reservemode.Legacy {
-			return true
-		}
-	}
-	return false
-}
-
 // ownPermits adds to j the machines its owner holds now by the bookings of
-// its cluster's mode, read from the mode itself (Mine): a mode's Live is a
-// cache, and a booking just made is a permit at once.
+// its cluster's mode, read from the mode itself (Mine) when its Live is a
+// cache: a booking just made is a permit at once.
 func (s *Server) ownPermits(ctx context.Context, j *judge, now time.Time) error {
-	if s.Modes.Empty() {
-		return nil
-	}
 	name, paused := s.modeOf(ctx, j.cluster)
-	m, ok := s.Modes.Get(name)
-	if paused || !ok {
+	m, ok := s.modes().all.Get(name)
+	if paused || !ok || !cached(m) {
 		return nil
 	}
 	mine, err := s.mineOf(ctx, m, j.owner)
@@ -593,4 +611,10 @@ func (s *Server) ownPermits(ctx context.Context, j *judge, now time.Time) error 
 		}
 	}
 	return nil
+}
+
+// cached: m's Live is read from a cache (reservemode.Cached).
+func cached(m reservemode.Mode) bool {
+	c, ok := m.(reservemode.Cached)
+	return ok && c.LiveCached()
 }

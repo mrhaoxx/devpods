@@ -127,11 +127,7 @@ var apiRoutes = []apiRoute{
 	{"DELETE /api/snapshots/{id}", "snapshots:write", "Cancel a running snapshot, or forget a finished one (the image stays in the registry)"},
 
 	{"GET /api/reservations", "reservations:read", "Node reservation timeline (?from=&to=&node=)"},
-	{"GET /api/reservations/rules", scopeAny, "Reservation rules: granularity, limits, timezone"},
 	{"GET /api/reservations/next", "reservations:read", "Your own: the reservation you are in now (atEnd: your DevPods its end hibernates) and your next (clears: what its start will clear, and when)"},
-	{"POST /api/reservations", "reservations:write", "Reserve a reservable node you may use: {node, start, end, user? (admins)}"},
-	{"PATCH /api/reservations/{id}", "reservations:write", "Move a reservation that has not started, or move the end of one that has: {start?, end?}"},
-	{"DELETE /api/reservations/{id}", "reservations:write", "Delete one that has not started, or end one now"},
 	{"POST /api/jobs", "jobs:write", "Submit a job: {from: {devpod|config, vars}, command|script, args, nodes, gpus, cpus?, timeLimitSeconds?, priority?, preemptible?, privileges?, env?, workdir?, title?, dryRun?}"},
 	{"GET /api/jobs", "jobs:read", "The queues (?mine=1, ?ended=1)"},
 	{"GET /api/jobs/limits", "jobs:read", "Your priority cap and the time limits here"},
@@ -362,7 +358,7 @@ func (s *Server) bearerSession(w http.ResponseWriter, r *http.Request, bearer st
 	}
 	need, listed := routeScope[r.Pattern]
 	if !listed {
-		need, listed = s.modeScopes[r.Pattern] // a reservation mode's route
+		need, listed = s.modes().scopes[r.Pattern] // a reservation mode's route
 	}
 	switch {
 	case !listed || need == scopeNone:
@@ -603,7 +599,7 @@ func (s *Server) handleDeleteToken(w http.ResponseWriter, r *http.Request) {
 func (s *Server) handleOpenAPI(w http.ResponseWriter, _ *http.Request) {
 	paths := map[string]map[string]any{}
 	routes := slices.Clone(apiRoutes)
-	for _, m := range s.Modes.Modes() {
+	for _, m := range s.modes().all.Modes() {
 		for _, rt := range m.APIRoutes() {
 			routes = append(routes, apiRoute{rt.Pattern, rt.Scope, rt.Summary})
 		}

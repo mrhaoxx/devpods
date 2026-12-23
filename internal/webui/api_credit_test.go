@@ -193,10 +193,10 @@ func TestCreditSharedAcrossClusters(t *testing.T) {
 	storedCreditUsage(t, w.s, "alice", 8*384)
 	check(19 * 512)
 	// Switching stores leaves inactive orders untouched, without reserving the node.
-	call("root", "PATCH", "/api/admin/clusters/a", `{"reservationMode":"legacy"}`, 200)
-	const legacy = `{"node":"gpu-01","start":"2026-12-22T05:00:00Z","end":"2026-12-22T09:00:00Z"}`
-	call("alice", "POST", "/api/clusters/a/reservations", legacy, 201)
-	old := call("alice", "POST", "/api/clusters/a/reservations", strings.Replace(legacy, "gpu-01", "cpu-01", 1), 201)
+	call("root", "PATCH", "/api/admin/clusters/a", `{"reservationMode":"basic"}`, 200)
+	const basicRow = `{"node":"gpu-01","start":"2026-12-22T05:00:00Z","end":"2026-12-22T09:00:00Z"}`
+	call("alice", "POST", "/api/clusters/a/reservations", basicRow, 201)
+	old := call("alice", "POST", "/api/clusters/a/reservations", strings.Replace(basicRow, "gpu-01", "cpu-01", 1), 201)
 	call("root", "PATCH", "/api/admin/clusters/a", `{"reservationMode":"credit"}`, 200)
 	call("alice", "PATCH", "/api/clusters/a/reservations/"+old["id"].(string), `{"end":"2026-12-22T10:00:00Z"}`, 409)
 	cpu := strings.ReplaceAll(strings.Replace(firstOnly, "gpu-01", "cpu-01", 1), `"gpu"`, `"cpu"`)

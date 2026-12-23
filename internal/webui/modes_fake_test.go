@@ -78,11 +78,14 @@ func (f *fakeMode) of(keep func(*devpodv1alpha1.NodeReservation) bool) []devpodv
 func (f *fakeMode) Live(context.Context) ([]devpodv1alpha1.NodeReservation, error) {
 	return f.of(func(*devpodv1alpha1.NodeReservation) bool { return !f.hideLive }), nil
 }
-func (f *fakeMode) Calendar(_ context.Context, cluster string, from, to time.Time, _ string) ([]devpodv1alpha1.NodeReservation, error) {
+func (f *fakeMode) Calendar(_ context.Context, clusters []string, from, to time.Time, _ string) ([]devpodv1alpha1.NodeReservation, error) {
 	return f.of(func(nr *devpodv1alpha1.NodeReservation) bool {
-		return nr.Spec.Cluster == cluster && nr.Spec.Start.Time.Before(to) && from.Before(nr.Spec.End.Time)
+		return slices.Contains(clusters, nr.Spec.Cluster) && nr.Spec.Start.Time.Before(to) && from.Before(nr.Spec.End.Time)
 	}), nil
 }
+
+// LiveCached: the fake's Live stands for a cache (hideLive: one lagging).
+func (f *fakeMode) LiveCached() bool { return true }
 func (f *fakeMode) Mine(_ context.Context, user string) ([]devpodv1alpha1.NodeReservation, error) {
 	return f.of(func(nr *devpodv1alpha1.NodeReservation) bool { return nr.Spec.User == user }), nil
 }
@@ -126,8 +129,12 @@ func (f *fakeMode) Round(_ context.Context, expired []devpodv1alpha1.NodeReserva
 	}
 	f.mu.Unlock()
 }
-func (f *fakeMode) ListFields(_ context.Context, cluster string) map[string]any {
-	return map[string]any{"fakeField": "of " + cluster}
+func (f *fakeMode) ListFields(_ context.Context, clusters []reservemode.ListCluster) map[string]any {
+	of := map[string]string{}
+	for _, c := range clusters {
+		of[c.Label] = "of " + c.Name
+	}
+	return map[string]any{"fakeField": of}
 }
 
 func (f *fakeMode) Release(_ context.Context, row *devpodv1alpha1.NodeReservation, _ string) error {

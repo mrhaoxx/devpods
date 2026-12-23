@@ -56,9 +56,9 @@ type ClusterSpec struct {
 	PartialReservations bool `json:"partialReservations,omitempty"`
 
 	// ReservationMode: how this cluster's reservable machines are
-	// allocated — "legacy" (the console's own reservations) or the name of
-	// a reservation mode the console has enabled ("credit"); "" is the
-	// console's default. A cluster naming a mode the console has not
+	// allocated — "basic" (the console's own reservations) or the name of
+	// another reservation mode the console has enabled ("credit"); "" is
+	// the console's default. A cluster naming a mode the console has not
 	// enabled has its reservations paused.
 	//
 	// +optional

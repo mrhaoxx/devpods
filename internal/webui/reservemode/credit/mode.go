@@ -40,7 +40,10 @@ type Mode struct {
 // New is the mode with these rules.
 func New(r CreditRules) *Mode { return &Mode{rules: r.withDefaults()} }
 
-var _ reservemode.Mode = (*Mode)(nil)
+var (
+	_ reservemode.Mode   = (*Mode)(nil)
+	_ reservemode.Cached = (*Mode)(nil)
+)
 
 func (s *Mode) Name() string            { return Name }
 func (s *Mode) LimitsInteractive() bool { return false }
@@ -87,13 +90,17 @@ func (s *Mode) Live(ctx context.Context) ([]api.NodeReservation, error) {
 	return idx.live(), nil
 }
 
-// Calendar: the bookings of cluster for the timeline, from the index.
-func (s *Mode) Calendar(ctx context.Context, cluster string, from, to time.Time, viewer string) ([]api.NodeReservation, error) {
+// Calendar: the bookings of clusters for the timeline, from the index.
+func (s *Mode) Calendar(ctx context.Context, clusters []string, from, to time.Time, viewer string) ([]api.NodeReservation, error) {
 	idx, err := s.bookingIndexForRead(ctx)
 	if err != nil {
 		return nil, err
 	}
-	return idx.calendar(map[string]bool{cluster: true}, s.now(), from, to, viewer), nil
+	in := map[string]bool{}
+	for _, c := range clusters {
+		in[c] = true
+	}
+	return idx.calendar(in, s.now(), from, to, viewer), nil
 }
 
 // Mine: user's bookings, from their account itself.
@@ -111,6 +118,9 @@ func (s *Mode) Mine(ctx context.Context, user string) ([]api.NodeReservation, er
 // display name.
 func (s *Mode) Decorate(row *api.NodeReservation, sess reservemode.Session) map[string]any {
 	out := map[string]any{}
+	if row.Spec.Cluster != "" {
+		out["cluster"] = row.Spec.Cluster // where the console's view says none (the strip of one's own)
+	}
 	kind := row.Annotations[creditResourceKey]
 	if kind != "" {
 		out["resourceType"] = kind
@@ -201,7 +211,10 @@ func (s *Mode) endExpired(ctx context.Context) error {
 }
 
 // ListFields: credit adds nothing to the timeline's answer.
-func (s *Mode) ListFields(context.Context, string) map[string]any { return nil }
+func (s *Mode) ListFields(context.Context, []reservemode.ListCluster) map[string]any { return nil }
+
+// LiveCached: Live is the index, an informer's.
+func (s *Mode) LiveCached() bool { return true }
 
 // Release cancels a booking now, under the writer lease.
 func (s *Mode) Release(ctx context.Context, row *api.NodeReservation, by string) error {

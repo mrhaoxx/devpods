@@ -21,7 +21,6 @@ import (
 	devpodv1alpha1 "github.com/mrhaoxx/devpod/api/v1alpha1"
 	"github.com/mrhaoxx/devpod/internal/tunnel"
 	"github.com/mrhaoxx/devpod/internal/webui/clusters"
-	"github.com/mrhaoxx/devpod/internal/webui/reservemode"
 )
 
 // Clusters this console manages. An admin registers one and is shown a
@@ -78,9 +77,9 @@ func (s *Server) clusterView(c *devpodv1alpha1.Cluster) clusterView {
 		Connected: c.Status.Connected && !c.Spec.Paused, Capabilities: c.Status.Capabilities,
 		ReservationMode: c.Spec.ReservationMode,
 	}
-	if c.Spec.ReservationMode != "" && c.Spec.ReservationMode != reservemode.Legacy {
-		_, v.ReservationModePaused = s.Modes.Get(c.Spec.ReservationMode)
-		v.ReservationModePaused = !v.ReservationModePaused
+	if c.Spec.ReservationMode != "" {
+		_, enabled := s.modes().all.Get(c.Spec.ReservationMode)
+		v.ReservationModePaused = !enabled
 	}
 	if c.Status.LastSeen != nil {
 		t := c.Status.LastSeen.Time
@@ -277,8 +276,8 @@ func (s *Server) handlePatchCluster(w http.ResponseWriter, r *http.Request) {
 		Gateway             *string     `json:"gateway,omitempty"`
 		PartialReservations *bool       `json:"partialReservations,omitempty"`
 		Partitions          *[]string   `json:"partitions,omitempty"`
-		// ReservationMode: "" (the console's default), "legacy", or an
-		// enabled reservation mode
+		// ReservationMode: "" (the console's default) or a reservation
+		// mode it has
 		ReservationMode *string `json:"reservationMode,omitempty"`
 		// Env: the cluster's environment, whole (given, it replaces it)
 		Env *[]devpodv1alpha1.ClusterEnvVar `json:"env,omitempty"`
@@ -312,9 +311,9 @@ func (s *Server) handlePatchCluster(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	if m := req.ReservationMode; m != nil && *m != "" && *m != reservemode.Legacy {
-		if _, ok := s.Modes.Get(*m); !ok {
-			s.writeServerErr(w, badRequest("no reservation mode %q here: \"\", %q or one of %v", *m, reservemode.Legacy, s.Modes.Names()))
+	if m := req.ReservationMode; m != nil && *m != "" {
+		if _, ok := s.modes().all.Get(*m); !ok {
+			s.writeServerErr(w, badRequest("no reservation mode %q here: \"\" or one of %v", *m, s.modes().all.Names()))
 			return
 		}
 	}

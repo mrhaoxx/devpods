@@ -14,6 +14,7 @@ import (
 
 	v1alpha1 "github.com/mrhaoxx/devpod/api/v1alpha1"
 	"github.com/mrhaoxx/devpod/internal/webui/reservemode"
+	"github.com/mrhaoxx/devpod/internal/webui/reservemode/basic"
 )
 
 // fake is a Mode that only has a name.
@@ -26,7 +27,7 @@ func (fake) APIRoutes() []reservemode.APIRoute                                  
 func (fake) LimitsInteractive() bool                                                { return false }
 func (fake) Decorate(*v1alpha1.NodeReservation, reservemode.Session) map[string]any { return nil }
 func (fake) Live(context.Context) ([]v1alpha1.NodeReservation, error)               { return nil, nil }
-func (fake) Calendar(context.Context, string, time.Time, time.Time, string) ([]v1alpha1.NodeReservation, error) {
+func (fake) Calendar(context.Context, []string, time.Time, time.Time, string) ([]v1alpha1.NodeReservation, error) {
 	return nil, nil
 }
 func (fake) Mine(context.Context, string) ([]v1alpha1.NodeReservation, error) { return nil, nil }
@@ -35,7 +36,7 @@ func (fake) EndRound(context.Context, string, []v1alpha1.NodeReservation, func(c
 }
 func (fake) Cleared(context.Context, *v1alpha1.NodeReservation, []string) error   { return nil }
 func (fake) Round(context.Context, []v1alpha1.NodeReservation)                    {}
-func (fake) ListFields(context.Context, string) map[string]any                    { return nil }
+func (fake) ListFields(context.Context, []reservemode.ListCluster) map[string]any { return nil }
 func (fake) End(context.Context, *v1alpha1.NodeReservation, []string, bool) error { return nil }
 func (fake) Release(context.Context, *v1alpha1.NodeReservation, string) error     { return nil }
 func (fake) Switch(ctx context.Context, _ string, apply func(context.Context) error) error {
@@ -46,7 +47,6 @@ func (fake) Switch(ctx context.Context, _ string, apply func(context.Context) er
 func TestRegistry(t *testing.T) {
 	for _, bad := range [][]reservemode.Mode{
 		{fake("credit"), fake("credit")}, // twice
-		{fake(reservemode.Legacy)},       // reserved
 		{fake("Credit")},
 		{fake("")},
 		{fake("-credit")},
@@ -88,3 +88,12 @@ func TestRegistry(t *testing.T) {
 
 // a ServeMux is a Router
 var _ reservemode.Router = (*http.ServeMux)(nil)
+
+// TestBuiltin: the built-in mode is basic, once its package is linked in;
+// each call makes a new instance.
+func TestBuiltin(t *testing.T) {
+	a, b := reservemode.Builtin(), reservemode.Builtin()
+	if a == nil || a.Name() != basic.Name || a == b {
+		t.Fatalf("Builtin() = %v, %v", a, b)
+	}
+}

@@ -172,14 +172,10 @@ func (s *Server) routes() http.Handler {
 	mux.HandleFunc("POST /api/configs:check", s.handleCheckConfig)
 	mux.HandleFunc("POST /api/configs:launch", s.handleLaunchYAML)
 	mux.HandleFunc("GET /api/reservations", s.handleListReservations)
-	for _, m := range s.Modes.Modes() {
-		m.Routes(mux) // a reservation mode's own API
+	for _, m := range s.modes().all.Modes() {
+		m.Routes(mux) // a reservation mode's own API (the built-in one's: making, moving, releasing; its rules)
 	}
-	mux.HandleFunc("GET /api/reservations/rules", s.handleReservationRules)
 	mux.HandleFunc("GET /api/reservations/next", s.handleNextReservations)
-	mux.HandleFunc("POST /api/reservations", s.handleCreateReservation)
-	mux.HandleFunc("PATCH /api/reservations/{id}", s.handlePatchReservation)
-	mux.HandleFunc("DELETE /api/reservations/{id}", s.handleDeleteReservation)
 	mux.HandleFunc("POST /api/jobs", s.handleSubmitJob)
 	mux.HandleFunc("GET /api/jobs", s.handleListJobs)
 	mux.HandleFunc("GET /api/jobs/limits", s.handleJobLimits)

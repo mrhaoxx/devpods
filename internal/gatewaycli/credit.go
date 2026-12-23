@@ -62,7 +62,9 @@ func creditRules(e *Env, cluster string) (*reserveRules, error) {
 	return &r, err
 }
 
-func credits(units int64) string { return strconv.FormatFloat(float64(units)/creditCredit, 'g', -1, 64) }
+func credits(units int64) string {
+	return strconv.FormatFloat(float64(units)/creditCredit, 'g', -1, 64)
+}
 
 // creditResource reads --resource into body.
 func creditResource(a *parsed, body map[string]any) error {

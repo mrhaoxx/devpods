@@ -65,7 +65,7 @@ func TestCreditReservationPermit(t *testing.T) {
 }
 
 // Switching to credits rescinds any notice to clear a DevPod for a
-// reservation, including one issued for an existing legacy reservation.
+// reservation, including one issued for an existing basic reservation.
 func TestCreditClearingRuntime(t *testing.T) {
 	p, clock := clearRig(t, "crs")
 	ctx := context.Background()
@@ -86,7 +86,7 @@ func TestCreditClearingRuntime(t *testing.T) {
 
 // A credit order still fences off queued jobs. Interactive DevPods on
 // open-access nodes can start and are never marked for clearing, even
-// after the cluster is switched back to legacy reservations.
+// after the cluster is switched back to basic reservations.
 func TestCreditQueueRuntime(t *testing.T) {
 	p, _ := queueRig(t, "crj", "crj-alice")
 	ctx := context.Background()
@@ -123,14 +123,14 @@ func TestCreditQueueRuntime(t *testing.T) {
 // the actual cluster state. Record whether the re-check held the lease.
 type staleBookingScan struct {
 	client.Reader
-	before       *api.UserCreditList
-	beforeLegacy *api.NodeReservationList
-	locked       bool
+	before      *api.UserCreditList
+	beforeBasic *api.NodeReservationList
+	locked      bool
 }
 
 func (s *staleBookingScan) List(ctx context.Context, list client.ObjectList, opts ...client.ListOption) error {
-	if rows, ok := list.(*api.NodeReservationList); ok && s.beforeLegacy != nil {
-		*rows, s.beforeLegacy = *s.beforeLegacy, nil
+	if rows, ok := list.(*api.NodeReservationList); ok && s.beforeBasic != nil {
+		*rows, s.beforeBasic = *s.beforeBasic, nil
 		return nil
 	}
 	if rows, ok := list.(*api.UserCreditList); ok && s.before != nil {

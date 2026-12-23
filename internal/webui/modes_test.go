@@ -11,8 +11,10 @@ import (
 	"testing"
 	"time"
 
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
+	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	devpodv1alpha1 "github.com/mrhaoxx/devpod/api/v1alpha1"
 	"github.com/mrhaoxx/devpod/internal/webui"
@@ -70,8 +72,8 @@ func nodeChoices(out map[string]any, prefix string) map[string]map[string]any {
 	return got
 }
 
-// legacyRow makes one of the console's own reservations.
-func legacyRow(t *testing.T, w *world, name, cluster, node, user string, start, end time.Time) {
+// basicRow makes one of the console's own reservations (basic).
+func basicRow(t *testing.T, w *world, name, cluster, node, user string, start, end time.Time) {
 	t.Helper()
 	nr := &devpodv1alpha1.NodeReservation{ObjectMeta: metav1.ObjectMeta{Name: name},
 		Spec: devpodv1alpha1.NodeReservationSpec{Cluster: cluster, Node: node, User: user, Start: metav1.NewTime(start), End: metav1.NewTime(end)}}
@@ -125,13 +127,13 @@ func listed(w *world, user, path string) (int, []string, map[string]map[string]a
 	return code, ids, rows
 }
 
-// TestNoModeMakesNoCalls: a console with no mode enabled reads and
-// writes reservations as main does — no Lease, no UserCredit, no Cluster
-// from the API server.
-func TestNoModeMakesNoCalls(t *testing.T) {
+// TestBasicOnlyMakesNoCalls: a console with no mode enabled besides the
+// built-in one reads and writes reservations as main does — no Lease, no
+// UserCredit, no Cluster from the API server.
+func TestBasicOnlyMakesNoCalls(t *testing.T) {
 	w, now := modeWorld(t, "nocalls")
-	legacyRow(t, w, "nocalls-a", "a", "nocalls-a1", "alice", now.Add(-time.Hour), now.Add(time.Hour))
-	legacyRow(t, w, "nocalls-b", "b", "nocalls-b1", "alice", now.Add(-2*time.Hour), now.Add(-time.Hour))
+	basicRow(t, w, "nocalls-a", "a", "nocalls-a1", "alice", now.Add(-time.Hour), now.Add(time.Hour))
+	basicRow(t, w, "nocalls-b", "b", "nocalls-b1", "alice", now.Add(-2*time.Hour), now.Add(-time.Hour))
 	reader := &recordingReader{Reader: w.s.Reader}
 	cached := &recordingReader{}
 	w.s.Reader = reader
@@ -158,13 +160,13 @@ func TestNoModeMakesNoCalls(t *testing.T) {
 }
 
 // TestFakeModeRows: a cluster in a mode has that mode's rows (permits,
-// counted as not over) and not its old legacy ones; the legacy timeline
-// lists legacy clusters only; ?mode= lists the mode's, decorated.
+// counted as not over) and not its old basic ones; the basic timeline
+// lists basic clusters only; ?mode= lists the mode's, decorated.
 func TestFakeModeRows(t *testing.T) {
 	fake := newFakeMode("fake")
 	w, now := modeWorld(t, "rows", fake)
-	legacyRow(t, w, "rows-legacy-a", "a", "rows-a1", "alice", now.Add(-time.Hour), now.Add(time.Hour))
-	legacyRow(t, w, "rows-legacy-b", "b", "rows-b1", "alice", now.Add(-time.Hour), now.Add(time.Hour))
+	basicRow(t, w, "rows-basic-a", "a", "rows-a1", "alice", now.Add(-time.Hour), now.Add(time.Hour))
+	basicRow(t, w, "rows-basic-b", "b", "rows-b1", "alice", now.Add(-time.Hour), now.Add(time.Hour))
 	fake.add(fakeRow("fake", "fake-rows-1", "b", "rows-b1", "alice", now.Add(-time.Hour), now.Add(2*time.Hour)))
 	setMode(t, w, "b", "fake")
 	w.until("b's rows from the fake mode", func() bool {
@@ -175,11 +177,11 @@ func TestFakeModeRows(t *testing.T) {
 		t.Errorf("a: mine %v pending %v", mine, pending)
 	}
 	code, ids, rows := listed(w, "alice", "/api/reservations")
-	if code != 200 || !slices.Equal(ids, []string{"a/rows-legacy-a"}) {
-		t.Errorf("legacy timeline: %d %v", code, ids)
+	if code != 200 || !slices.Equal(ids, []string{"a/rows-basic-a"}) {
+		t.Errorf("basic timeline: %d %v", code, ids)
 	}
-	if _, has := rows["a/rows-legacy-a"]["fake"]; has {
-		t.Error("a legacy row decorated")
+	if _, has := rows["a/rows-basic-a"]["fake"]; has {
+		t.Error("a basic row decorated")
 	}
 	code, ids, rows = listed(w, "alice", "/api/reservations?mode=fake")
 	if code != 200 || !slices.Equal(ids, []string{"b/fake-rows-1"}) || rows["b/fake-rows-1"]["fake"] != true {
@@ -188,12 +190,12 @@ func TestFakeModeRows(t *testing.T) {
 	if code, _, _ := w.call("alice", "GET", "/api/reservations?mode=nope", ""); code != 400 {
 		t.Errorf("?mode=nope: %d", code)
 	}
-	if code, _, _ := w.call("alice", "GET", "/api/reservations?mode=legacy", ""); code != 200 {
-		t.Errorf("?mode=legacy: %d", code)
+	if code, _, _ := w.call("alice", "GET", "/api/reservations?mode=basic", ""); code != 200 {
+		t.Errorf("?mode=basic: %d", code)
 	}
 	body := fmt.Sprintf(`{"node":"rows-b1","start":%q,"end":%q}`, now.Add(4*time.Hour).Format(time.RFC3339), now.Add(5*time.Hour).Format(time.RFC3339))
 	if code, out, _ := w.call("alice", "POST", "/api/clusters/b/reservations", body); code != 409 || out["code"] != "RESERVATION_MODE" {
-		t.Errorf("legacy reservation in a fake cluster: %d %v", code, out)
+		t.Errorf("basic reservation in a fake cluster: %d %v", code, out)
 	}
 }
 
@@ -228,11 +230,11 @@ func TestFakeModeEndRound(t *testing.T) {
 
 // TestPausedCluster: a cluster naming a mode not enabled counts no
 // reservation of any store, takes none, carries no end out, and says so;
-// named back to the default, its legacy rows count again.
+// named back to the default, its basic rows count again.
 func TestPausedCluster(t *testing.T) {
 	w, now := modeWorld(t, "paused", newFakeMode("fake"))
-	legacyRow(t, w, "paused-now", "b", "paused-b1", "alice", now.Add(-time.Hour), now.Add(time.Hour))
-	legacyRow(t, w, "paused-over", "b", "paused-b1", "alice", now.Add(-3*time.Hour), now.Add(-2*time.Hour))
+	basicRow(t, w, "paused-now", "b", "paused-b1", "alice", now.Add(-time.Hour), now.Add(time.Hour))
+	basicRow(t, w, "paused-over", "b", "paused-b1", "alice", now.Add(-3*time.Hour), now.Add(-2*time.Hour))
 	setMode(t, w, "b", "gone")
 	w.until("b paused", func() bool {
 		mine, pending := mineOn(w, "paused", "b/paused-b1")
@@ -258,20 +260,20 @@ func TestPausedCluster(t *testing.T) {
 		t.Errorf("an end carried out in a paused cluster: %v %+v", err, over.Status)
 	}
 	setMode(t, w, "b", "")
-	w.until("b's legacy rows back", func() bool {
+	w.until("b's basic rows back", func() bool {
 		mine, _ := mineOn(w, "paused", "b/paused-b1")
 		return mine
 	})
 }
 
 // TestModeSwitchUsesSwitch: an admin's switch into or out of a mode runs
-// inside the mode's Switch; a mode not enabled is refused; a legacy row
+// inside the mode's Switch; a mode not enabled is refused; a basic row
 // stops counting in the mode and counts again after.
 func TestModeSwitchUsesSwitch(t *testing.T) {
 	fake := newFakeMode("fake")
 	w, now := modeWorld(t, "switch", fake)
-	legacyRow(t, w, "switch-now", "b", "switch-b1", "alice", now.Add(-time.Hour), now.Add(time.Hour))
-	w.until("b's legacy row", func() bool { mine, _ := mineOn(w, "switch", "b/switch-b1"); return mine })
+	basicRow(t, w, "switch-now", "b", "switch-b1", "alice", now.Add(-time.Hour), now.Add(time.Hour))
+	w.until("b's basic row", func() bool { mine, _ := mineOn(w, "switch", "b/switch-b1"); return mine })
 	if code, out, _ := w.call("root", "PATCH", "/api/admin/clusters/b", `{"reservationMode":"nope"}`); code != 400 {
 		t.Errorf("nope: %d %v", code, out)
 	}
@@ -282,12 +284,12 @@ func TestModeSwitchUsesSwitch(t *testing.T) {
 	if code, out, _ := w.call("root", "PATCH", "/api/admin/clusters/b", `{"reservationMode":""}`); code != 200 {
 		t.Fatalf("back: %d %v", code, out)
 	}
-	w.until("b's legacy row again", func() bool { mine, _ := mineOn(w, "switch", "b/switch-b1"); return mine })
+	w.until("b's basic row again", func() bool { mine, _ := mineOn(w, "switch", "b/switch-b1"); return mine })
 	if _, switches, _ := fake.seen(); !slices.Equal(switches, []string{"b", "b"}) {
 		t.Errorf("switches %v", switches)
 	}
-	if code, out, _ := w.call("root", "PATCH", "/api/admin/clusters/b", `{"reservationMode":"legacy"}`); code != 200 {
-		t.Errorf("legacy: %d %v", code, out)
+	if code, out, _ := w.call("root", "PATCH", "/api/admin/clusters/b", `{"reservationMode":"basic"}`); code != 200 {
+		t.Errorf("basic: %d %v", code, out)
 	}
 }
 
@@ -353,5 +355,25 @@ func TestModeRoundAndFields(t *testing.T) {
 	_, out, _ = w.call("alice", "GET", "/api/reservations", "")
 	if _, has := out["fakeField"]; has {
 		t.Error("the console's timeline carries a mode's field")
+	}
+}
+
+// TestBasicPrunesExpired: a basic row over for 90 days goes in the round
+// (its end is not carried out late); one over for less stays.
+func TestBasicPrunesExpired(t *testing.T) {
+	w, now := modeWorld(t, "prune")
+	basicRow(t, w, "prune-old", "a", "prune-a1", "alice", now.Add(-92*24*time.Hour), now.Add(-91*24*time.Hour))
+	basicRow(t, w, "prune-recent", "a", "prune-a1", "alice", now.Add(-89*24*time.Hour), now.Add(-88*24*time.Hour))
+	w.until("the old row gone", func() bool {
+		w.s.EnforceReservations(context.Background())
+		var nr devpodv1alpha1.NodeReservation
+		return apierrors.IsNotFound(w.a.Get(context.Background(), client.ObjectKey{Name: "prune-old"}, &nr))
+	})
+	var nr devpodv1alpha1.NodeReservation
+	if err := w.a.Get(context.Background(), client.ObjectKey{Name: "prune-recent"}, &nr); err != nil {
+		t.Fatalf("a row over for 89 days: %v", err)
+	}
+	if nr.Status.Ended != true {
+		t.Errorf("the recent row's end not carried out: %+v", nr.Status)
 	}
 }

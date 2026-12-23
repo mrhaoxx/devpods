@@ -160,7 +160,10 @@ func TestCreditArchiveRecovery(t *testing.T) {
 	last := initial[1].(map[string]any)["id"].(string)
 	call(user, "PATCH", base+"/bookings/"+first, `{"purpose":"changed"}`, 200)
 	call(user, "DELETE", base+"/bookings/"+first, "", 204)
+	// the round archives too (credit's Round): interrupted at the same stage
+	s.Client = &interruptedArchive{Client: k8sClient, stage: "create"}
 	s.EnforceReservations(ctx)
+	s.Client = k8sClient
 	fail("create")
 	a := get()
 	if a.Spec.Pending == nil || len(a.Spec.Bookings) != 2 || len(a.Spec.Entries) != 3 {

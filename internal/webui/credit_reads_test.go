@@ -24,7 +24,7 @@ type creditReadProbe struct {
 	client.Reader
 	gets    []string
 	lists   int
-	legacy  int
+	basic   int
 	history int
 }
 
@@ -45,7 +45,7 @@ func (p *creditReadProbe) List(ctx context.Context, list client.ObjectList, opts
 	case *api.UserCreditList:
 		p.lists++
 	case *api.NodeReservationList:
-		p.legacy++
+		p.basic++
 	}
 	return p.Reader.List(ctx, list, opts...)
 }
@@ -66,8 +66,8 @@ func TestCreditIndexedReads(t *testing.T) {
 		t.Helper()
 		probe.gets = nil
 		code, out, _ := read.call(user, method, path, body)
-		if code != want || probe.lists != 0 || probe.legacy != 0 || !slices.Equal(probe.gets, gets) {
-			t.Fatalf("%s %s: %d %v, credit GETs %v (want %v), credit LISTs %d legacy LISTs %d", method, path, code, out, probe.gets, gets, probe.lists, probe.legacy)
+		if code != want || probe.lists != 0 || probe.basic != 0 || !slices.Equal(probe.gets, gets) {
+			t.Fatalf("%s %s: %d %v, credit GETs %v (want %v), credit LISTs %d basic LISTs %d", method, path, code, out, probe.gets, gets, probe.lists, probe.basic)
 		}
 		return out
 	}
@@ -103,7 +103,7 @@ func TestCreditIndexedReads(t *testing.T) {
 	check("alice", "POST", credit+"/quote", release, 200, "alice")
 	// A previously valid quote cannot override a conflicting write.
 	stale := fmt.Sprintf(`%s,"quoteId":%q}`, order[:len(order)-1], quote["quoteId"])
-	if code, out, _ := read.call("bob", "POST", credit+"/book", stale); code != 409 || out["code"] != "RESERVATION_CONFLICT" || probe.lists == 0 || probe.legacy != 0 {
+	if code, out, _ := read.call("bob", "POST", credit+"/book", stale); code != 409 || out["code"] != "RESERVATION_CONFLICT" || probe.lists == 0 || probe.basic != 0 {
 		t.Fatalf("commit did not revalidate credit bookings: %d %v", code, out)
 	}
 	probe.lists = 0
@@ -123,8 +123,8 @@ func TestCreditIndexedReads(t *testing.T) {
 
 	creditOff(reader)
 	probe.gets = nil
-	if code, _, _ := read.call("bob", "GET", base+"?mode=legacy", ""); code != 200 || probe.legacy != 1 || probe.lists != 0 || len(probe.gets) != 0 {
-		t.Fatalf("legacy calendar read the wrong store: %d, %+v", code, probe)
+	if code, _, _ := read.call("bob", "GET", base+"?mode=basic", ""); code != 200 || probe.basic != 1 || probe.lists != 0 || len(probe.gets) != 0 {
+		t.Fatalf("basic calendar read the wrong store: %d, %+v", code, probe)
 	}
 }
 
@@ -134,7 +134,7 @@ func TestCreditModeIsolatedPermits(t *testing.T) {
 	setRules(t, onNode(p.n1, needsReservation))
 	end := p.slot.Add(time.Hour)
 	if code, r := reserveAs(t, p.s, p.as("modes-alice"), p.n1, p.slot, end); code != 201 {
-		t.Fatalf("legacy: %d %v", code, r)
+		t.Fatalf("basic: %d %v", code, r)
 	}
 	creditOn(t, p.s)
 	p.createGPU("modes-alice", "blocked", 1, p.n1, http.StatusConflict)
@@ -148,6 +148,6 @@ func TestCreditModeIsolatedPermits(t *testing.T) {
 	*clock = end
 	p.s.EnforceReservations(ctx)
 	if !p.get("modes-alice-allowed").Spec.Running {
-		t.Fatal("inactive legacy order hibernated a DevPod")
+		t.Fatal("inactive basic order hibernated a DevPod")
 	}
 }

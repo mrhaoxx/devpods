@@ -250,7 +250,7 @@ func main() {
 		slog.Error("reservations", "err", err)
 		os.Exit(1)
 	}
-	// the reservation modes enabled besides the console's own (modes.go)
+	// the reservation modes enabled besides the built-in one (modes.go)
 	if srv.Modes, err = rf.enabledModes(); err != nil {
 		fatal(err)
 	}
@@ -330,15 +330,16 @@ func main() {
 		el.Name = "devpod-webui-reservations"
 		go el.Run(ctx, func(context.Context) {}, func() {})
 		leads = el.IsLeader
-		if srv.Reservations != nil {
-			go srv.RunReservations(ctx, el.IsLeader)
-		}
-		if srv.Queue != nil {
-			go srv.RunQueue(ctx, el.IsLeader)
-		}
 	}
+	// the reservation modes start before anything that asks them
 	if err := srv.StartModes(ctx, leads); err != nil {
 		fatal(err)
+	}
+	if srv.Reservations != nil {
+		go srv.RunReservations(ctx, leads)
+	}
+	if srv.Queue != nil {
+		go srv.RunQueue(ctx, leads)
 	}
 	// with the queue off, the pins its placement gave are swept on their own
 	go srv.RunPinSweep(ctx, leads)
