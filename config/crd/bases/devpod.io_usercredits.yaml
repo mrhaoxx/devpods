@@ -1,0 +1,469 @@
+---
+apiVersion: apiextensions.k8s.io/v1
+kind: CustomResourceDefinition
+metadata:
+  annotations:
+    controller-gen.kubebuilder.io/version: v0.16.5
+  name: usercredits.devpod.io
+spec:
+  group: devpod.io
+  names:
+    kind: UserCredit
+    listKind: UserCreditList
+    plural: usercredits
+    singular: usercredit
+  scope: Cluster
+  versions:
+  - name: v1alpha1
+    schema:
+      openAPIV3Schema:
+        description: |-
+          UserCredit stores one user's live bookings and credit balance
+          across clusters. A single versioned write commits a multi-node booking
+          together with its payments. The name is the DevPods username.
+        properties:
+          apiVersion:
+            description: |-
+              APIVersion defines the versioned schema of this representation of an object.
+              Servers should convert recognized schemas to the latest internal value, and
+              may reject unrecognized values.
+              More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#resources
+            type: string
+          kind:
+            description: |-
+              Kind is a string value representing the REST resource this object represents.
+              Servers may infer this from the endpoint the client submits requests to.
+              Cannot be updated.
+              In CamelCase.
+              More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#types-kinds
+            type: string
+          metadata:
+            type: object
+          spec:
+            properties:
+              archivedUsage:
+                format: int64
+                type: integer
+              archivedWeek:
+                format: int64
+                type: integer
+              bookings:
+                items:
+                  description: CreditBooking is one independently releasable node
+                    of an order.
+                  properties:
+                    bookingId:
+                      type: string
+                    channel:
+                      type: string
+                    displayName:
+                      type: string
+                    events:
+                      items:
+                        description: |-
+                          Each event snapshots the resulting reservation and its payment allocations.
+                          The previous event supplies the before-image, including after a release.
+                        properties:
+                          action:
+                            type: string
+                          actor:
+                            type: string
+                          actorUID:
+                            type: string
+                          at:
+                            format: date-time
+                            type: string
+                          channel:
+                            type: string
+                          chargedUnits:
+                            format: int64
+                            type: integer
+                          paidUnits:
+                            format: int64
+                            type: integer
+                          payments:
+                            items:
+                              description: |-
+                                CreditPayment records the part of one resource-hour paid from a grant.
+                                Slot and grant identify their start times in Unix seconds.
+                              properties:
+                                grant:
+                                  format: int64
+                                  type: integer
+                                resource:
+                                  type: string
+                                slot:
+                                  format: int64
+                                  type: integer
+                                units:
+                                  format: int64
+                                  type: integer
+                              required:
+                              - grant
+                              - resource
+                              - slot
+                              - units
+                              type: object
+                            type: array
+                          refundedUnits:
+                            format: int64
+                            type: integer
+                          reservation:
+                            description: |-
+                              NodeReservationSpec is one user's share of one machine (of one of the
+                              console's clusters) for a while — some of its cards and cores, or all of
+                              it — guaranteed: a machine's reservations never add up to more than it
+                              has. Where the access rules say so, it is also the permit to use it.
+                            properties:
+                              cancelled:
+                                description: 'Cancelled: ended early (or never started)
+                                  — by whom, when.'
+                                properties:
+                                  at:
+                                    format: date-time
+                                    type: string
+                                  by:
+                                    type: string
+                                required:
+                                - at
+                                - by
+                                type: object
+                              cluster:
+                                description: 'Cluster: the node''s cluster ("" in
+                                  a console of one cluster).'
+                                type: string
+                              cpu:
+                                anyOf:
+                                - type: integer
+                                - type: string
+                                description: |-
+                                  CPU: the cores reserved. Both absent: the whole machine, which
+                                  overlaps no other reservation; one alone: none of the other.
+                                pattern: ^(\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))(([KMGTPE]i)|[numkMGTPE]|([eE](\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))))?$
+                                x-kubernetes-int-or-string: true
+                              end:
+                                format: date-time
+                                type: string
+                              gpu:
+                                description: 'GPU: the cards reserved.'
+                                format: int32
+                                minimum: 0
+                                type: integer
+                              node:
+                                minLength: 1
+                                type: string
+                              purpose:
+                                description: 'Purpose: what it is for, as its holder
+                                  says — one line.'
+                                maxLength: 200
+                                type: string
+                              start:
+                                format: date-time
+                                type: string
+                              user:
+                                minLength: 1
+                                type: string
+                            required:
+                            - end
+                            - node
+                            - start
+                            - user
+                            type: object
+                          resourceType:
+                            type: string
+                        required:
+                        - action
+                        - actor
+                        - at
+                        - channel
+                        - paidUnits
+                        - reservation
+                        - resourceType
+                        type: object
+                      type: array
+                    id:
+                      type: string
+                    paidUnits:
+                      format: int64
+                      type: integer
+                    payments:
+                      items:
+                        description: |-
+                          CreditPayment records the part of one resource-hour paid from a grant.
+                          Slot and grant identify their start times in Unix seconds.
+                        properties:
+                          grant:
+                            format: int64
+                            type: integer
+                          resource:
+                            type: string
+                          slot:
+                            format: int64
+                            type: integer
+                          units:
+                            format: int64
+                            type: integer
+                        required:
+                        - grant
+                        - resource
+                        - slot
+                        - units
+                        type: object
+                      type: array
+                    requestHash:
+                      type: string
+                    requestUntil:
+                      description: |-
+                        RequestUntil is the original order end in Unix seconds. Keep the
+                        retry key until then, even when moved, shortened or cancelled.
+                      format: int64
+                      type: integer
+                    reservation:
+                      description: |-
+                        NodeReservationSpec is one user's share of one machine (of one of the
+                        console's clusters) for a while — some of its cards and cores, or all of
+                        it — guaranteed: a machine's reservations never add up to more than it
+                        has. Where the access rules say so, it is also the permit to use it.
+                      properties:
+                        cancelled:
+                          description: 'Cancelled: ended early (or never started)
+                            — by whom, when.'
+                          properties:
+                            at:
+                              format: date-time
+                              type: string
+                            by:
+                              type: string
+                          required:
+                          - at
+                          - by
+                          type: object
+                        cluster:
+                          description: 'Cluster: the node''s cluster ("" in a console
+                            of one cluster).'
+                          type: string
+                        cpu:
+                          anyOf:
+                          - type: integer
+                          - type: string
+                          description: |-
+                            CPU: the cores reserved. Both absent: the whole machine, which
+                            overlaps no other reservation; one alone: none of the other.
+                          pattern: ^(\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))(([KMGTPE]i)|[numkMGTPE]|([eE](\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))))?$
+                          x-kubernetes-int-or-string: true
+                        end:
+                          format: date-time
+                          type: string
+                        gpu:
+                          description: 'GPU: the cards reserved.'
+                          format: int32
+                          minimum: 0
+                          type: integer
+                        node:
+                          minLength: 1
+                          type: string
+                        purpose:
+                          description: 'Purpose: what it is for, as its holder says
+                            — one line.'
+                          maxLength: 200
+                          type: string
+                        start:
+                          format: date-time
+                          type: string
+                        user:
+                          minLength: 1
+                          type: string
+                      required:
+                      - end
+                      - node
+                      - start
+                      - user
+                      type: object
+                    resourceType:
+                      type: string
+                    status:
+                      description: NodeReservationStatus is the console's record of
+                        a reservation's end.
+                      properties:
+                        cleared:
+                          description: 'Cleared: other users'' DevPods hibernated
+                            to give it its share.'
+                          items:
+                            type: string
+                          type: array
+                        ended:
+                          description: 'Ended: its end was carried out.'
+                          type: boolean
+                        hibernatedAtEnd:
+                          description: 'HibernatedAtEnd: the holder''s DevPods hibernated
+                            then.'
+                          items:
+                            type: string
+                          type: array
+                      type: object
+                    userUID:
+                      type: string
+                  required:
+                  - bookingId
+                  - channel
+                  - id
+                  - paidUnits
+                  - requestHash
+                  - reservation
+                  - resourceType
+                  type: object
+                type: array
+              entries:
+                items:
+                  properties:
+                    at:
+                      format: date-time
+                      type: string
+                    bookingId:
+                      type: string
+                    cluster:
+                      type: string
+                    deltaUnits:
+                      format: int64
+                      type: integer
+                    node:
+                      type: string
+                    reason:
+                      type: string
+                  required:
+                  - at
+                  - bookingId
+                  - cluster
+                  - deltaUnits
+                  - node
+                  - reason
+                  type: object
+                type: array
+              grants:
+                items:
+                  description: CreditGrant is a weekly grant, 512 units per credit.
+                  properties:
+                    expiresAt:
+                      format: date-time
+                      type: string
+                    issuedAt:
+                      format: date-time
+                      type: string
+                    issuedUnits:
+                      format: int64
+                      type: integer
+                    remainingUnits:
+                      format: int64
+                      type: integer
+                  required:
+                  - expiresAt
+                  - issuedAt
+                  - remainingUnits
+                  type: object
+                type: array
+              history:
+                description: |-
+                  History marks the committed prefix of the latest shard. Pending
+                  records stay in this account until the append is verified.
+                properties:
+                  count:
+                    format: int32
+                    type: integer
+                  name:
+                    type: string
+                required:
+                - count
+                - name
+                type: object
+              pending:
+                properties:
+                  digest:
+                    type: string
+                  ids:
+                    items:
+                      type: string
+                    type: array
+                  orphans:
+                    format: int32
+                    type: integer
+                  target:
+                    properties:
+                      count:
+                        format: int32
+                        type: integer
+                      name:
+                        type: string
+                    required:
+                    - count
+                    - name
+                    type: object
+                required:
+                - digest
+                - target
+                type: object
+              recent:
+                description: Bounded projection for balance reads. Original entries
+                  live in history.
+                items:
+                  properties:
+                    at:
+                      format: date-time
+                      type: string
+                    bookingId:
+                      type: string
+                    cluster:
+                      type: string
+                    deltaUnits:
+                      format: int64
+                      type: integer
+                    node:
+                      type: string
+                    reason:
+                      type: string
+                  required:
+                  - at
+                  - bookingId
+                  - cluster
+                  - deltaUnits
+                  - node
+                  - reason
+                  type: object
+                type: array
+              replays:
+                items:
+                  properties:
+                    bookingId:
+                      type: string
+                    location:
+                      properties:
+                        count:
+                          format: int32
+                          type: integer
+                        name:
+                          type: string
+                      required:
+                      - count
+                      - name
+                      type: object
+                    until:
+                      format: int64
+                      type: integer
+                  required:
+                  - bookingId
+                  - location
+                  - until
+                  type: object
+                type: array
+              totalUsedUnits:
+                description: |-
+                  TotalUsedUnits tracks booking charges minus actual refunds across
+                  all credit clusters. One Credit is 512 units.
+                format: int64
+                minimum: 0
+                type: integer
+            type: object
+        required:
+        - spec
+        type: object
+    served: true
+    storage: true

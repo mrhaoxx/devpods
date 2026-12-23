@@ -3,8 +3,10 @@ import { logout, type Me } from "../data/api";
 import { sessionChanged } from "./socket";
 import { useTheme, type ThemePref } from "./theme";
 import { ClusterFilter } from "../features/clusters/ClusterFilter";
+import { allModes } from "../features/reservemodes";
 
 const titles: [RegExp, string][] = [
+  ...allModes().flatMap((m) => m.titles), // a reservation mode's pages, before what they lie under
   [/^\/$/, "我的 DevPod"],
   [/^\/devpods\/new/, "新建 DevPod"],
   [/^\/devpods\//, "DevPod"],

@@ -7,7 +7,9 @@ package webui
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"log/slog"
+	"maps"
 	"slices"
 	"strings"
 	"time"
@@ -16,7 +18,6 @@ import (
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
-	"k8s.io/client-go/util/retry"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	devpodv1alpha1 "github.com/mrhaoxx/devpod/api/v1alpha1"
@@ -46,6 +47,7 @@ func (s *Server) RunReservations(ctx context.Context, leads func() bool) {
 	if s.Reservations == nil {
 		return
 	}
+	s.modeLeads.Store(&leads)
 	t := time.NewTicker(reservationTick)
 	defer t.Stop()
 	for {
@@ -86,40 +88,68 @@ func (s *Server) clientsOf(cluster string) *clusters.ClusterClients {
 // the end of every reservation that ended is carried out.
 func (s *Server) EnforceReservations(ctx context.Context) {
 	all, err := s.nodeReservations(ctx)
-	if err != nil {
+	var unknown *rowsUnknown
+	switch {
+	case errors.As(err, &unknown):
+		// a mode whose rows are not known now: its clusters wait for a round
+		// that knows them; the others go on
+		slog.Warn("reservations", "err", err, "clusters", slices.Sorted(maps.Keys(unknown.clusters)))
+	case err != nil:
 		slog.Warn("reservations", "err", err)
 		return
 	}
-	now := s.Reservations.now()
+	known := func(cluster string) bool { return unknown == nil || !unknown.clusters[cluster] }
+	now := s.Reservations.Clock()
 	// machines closed first: what relied on them goes now. Their
 	// reservations, cancelled meanwhile, are still in force in all: they
 	// clear nobody below (clearIn clears only on a machine still labelled
 	// reservable), and their ends are carried out next round.
 	for _, cluster := range s.knownClusters(ctx) {
-		s.sweepClosed(ctx, cluster, all, now)
+		if known(cluster) {
+			s.sweepClosed(ctx, cluster, all, now)
+		}
 	}
-	ended := map[string][]*devpodv1alpha1.NodeReservation{} // by cluster
+	ended := map[modeKey][]string{}                          // by mode and cluster: rows whose end is due
+	expired := map[string][]devpodv1alpha1.NodeReservation{} // by mode: rows over for keptFor
 	for i := range all {
 		nr := &all[i]
 		over := overAt(nr)
-		if now.Before(over) {
+		m := s.rowMode(nr)
+		if m == nil || now.Before(over) {
 			continue
 		}
-		if now.Sub(over) > keptFor {
-			if err := s.deleteReservation(ctx, nr.Name); err != nil {
-				slog.Warn("reservation_prune", "reservation", nr.Name, "err", err)
-			}
-			continue
-		}
-		if !nr.Status.Ended {
-			ended[nr.Spec.Cluster] = append(ended[nr.Spec.Cluster], nr)
+		// a row long over is its mode's to tidy (Round; no end of it is
+		// carried out late); others end inside its mode's EndRound
+		switch {
+		case now.Sub(over) > keptFor:
+			expired[m.Name()] = append(expired[m.Name()], *nr)
+		case !nr.Status.Ended:
+			k := modeKey{nr.Spec.Cluster, m.Name()}
+			ended[k] = append(ended[k], nr.Name)
 		}
 	}
-	for cluster, rs := range ended {
-		s.endIn(ctx, cluster, rs, all, now)
-	}
-	for cluster := range s.clearingClusters(all, now) {
+	s.endModeRows(ctx, ended, all)
+	for cluster := range s.clearingClusters(all, now, known) {
 		s.clearIn(ctx, cluster, all, now)
+	}
+	s.settleSweep(unknown != nil)
+	// each mode's upkeep last, a round's time at most: one that is stuck
+	// (its cache not syncing) holds back no other mode's ends or clearing
+	for _, m := range s.modes().all.Modes() {
+		rctx, cancel := context.WithTimeout(ctx, reservationTick)
+		m.Round(rctx, expired[m.Name()])
+		cancel()
+	}
+}
+
+// settleSweep: after a round that did (unknown: did not) know every
+// cluster's rows.
+func (s *Server) settleSweep(unknown bool) {
+	switch {
+	case unknown:
+		s.sweepOwed.Store(true) // the clusters it skipped are swept once all are known
+	case s.sweepOwed.Swap(false):
+		s.clearSwept.Store(false) // the next round sweeps every cluster, once
 	}
 }
 
@@ -127,7 +157,7 @@ func (s *Server) EnforceReservations(ctx context.Context) {
 // in force or starting within the notice, those this replica has marked
 // DevPods in, and (once, after it starts) every cluster with reservations,
 // whose marks another replica may have left.
-func (s *Server) clearingClusters(all []devpodv1alpha1.NodeReservation, now time.Time) map[string]bool {
+func (s *Server) clearingClusters(all []devpodv1alpha1.NodeReservation, now time.Time, known func(string) bool) map[string]bool {
 	out := map[string]bool{}
 	sweep := !s.clearSwept.Swap(true)
 	soon := now.Add(s.Reservations.ClearNotice)
@@ -141,6 +171,11 @@ func (s *Server) clearingClusters(all []devpodv1alpha1.NodeReservation, now time
 		out[k.(string)] = true
 		return true
 	})
+	for cluster := range out {
+		if !known(cluster) {
+			delete(out, cluster) // its rows are not known now: nothing is cleared, or let go, there
+		}
+	}
 	return out
 }
 
@@ -168,6 +203,14 @@ func clearedFor(rs []*devpodv1alpha1.NodeReservation, t time.Time) string {
 // sooner than ClearNotice after it is first marked — and hibernated when
 // that time comes; one no longer in the way loses its mark.
 func (s *Server) clearIn(ctx context.Context, cluster string, all []devpodv1alpha1.NodeReservation, now time.Time) {
+	s.clearInWith(ctx, cluster, all, now, false)
+}
+
+// clearInWith is clearIn; fresh: all was read for it, not at the round's
+// start. Before it stops anything (a DevPod whose time is up, a job in the
+// way) on rows read at the start, it reads them afresh and judges again: a
+// reservation cancelled meanwhile clears no one.
+func (s *Server) clearInWith(ctx context.Context, cluster string, all []devpodv1alpha1.NodeReservation, now time.Time, fresh bool) {
 	cc := s.clientsOf(cluster)
 	if cc == nil {
 		return // away: done when it is back
@@ -250,9 +293,25 @@ func (s *Server) clearIn(ctx context.Context, cluster string, all []devpodv1alph
 			}
 			continue
 		}
+		lim := s.limiting(rs) // rs, but in a console with modes
 		for _, t := range moments {
-			id := clearedFor(rs, t)
-			for _, p := range toClear(c, rs, left, others[node], t) {
+			id := clearedFor(lim, t)
+			victims := toClear(c, rs, left, others[node], t)
+			if len(lim) != len(rs) {
+				// queue jobs yield to every reservation; interactive DevPods
+				// only to those that cap them
+				for _, p := range victims {
+					if p.Job != nil {
+						requeue[p.Job.ID] = true
+						left = slices.DeleteFunc(left, func(q placed) bool { return q.Job != nil && q.Job.ID == p.Job.ID })
+					}
+				}
+				victims = nil
+				if id != "" {
+					victims = toClear(c, lim, left, others[node], t)
+				}
+			}
+			for _, p := range victims {
 				if p.Job != nil {
 					// a preemptible job's rank: its job stops at once and waits again
 					requeue[p.Job.ID] = true
@@ -262,13 +321,23 @@ func (s *Server) clearIn(ctx context.Context, cluster string, all []devpodv1alph
 				// cleared for the reservation it was marked for, while that
 				// one is in force then
 				forID := id
-				if was := p.DP.Annotations[devpodv1alpha1.ClearForAnnotation]; was != "" && slices.ContainsFunc(rs, func(nr *devpodv1alpha1.NodeReservation) bool { return nr.Name == was && inForce(nr, t) }) {
+				if was := p.DP.Annotations[devpodv1alpha1.ClearForAnnotation]; was != "" && slices.ContainsFunc(lim, func(nr *devpodv1alpha1.NodeReservation) bool { return nr.Name == was && inForce(nr, t) }) {
 					forID = was
 				}
 				want[p.DP.Name] = mark{at: later(t, now.Add(notice)), forID: forID}
 				left = slices.DeleteFunc(left, func(q placed) bool { return q.DP.Name == p.DP.Name })
 			}
 		}
+	}
+	if !fresh && (len(requeue) > 0 || dueToClear(on, want, hold, now)) {
+		rows, err := s.nodeReservations(readReservationsAfresh(ctx))
+		if knownIn(err, cluster) != nil {
+			slog.Warn("reservation_clear", "cluster", cluster, "err", err)
+			s.clearMarked.Store(cluster, true) // not known now: nothing stopped, looked at again next round
+			return
+		}
+		s.clearInWith(ctx, cluster, rows, now, true)
+		return
 	}
 	for id := range requeue {
 		if j := jobs[id]; j != nil {
@@ -323,10 +392,34 @@ func (s *Server) clearIn(ctx context.Context, cluster string, all []devpodv1alph
 		s.clearMarked.Delete(cluster)
 	}
 	for id, names := range cleared {
-		s.setReservationStatus(ctx, id, names, false, "cleared", func(st *devpodv1alpha1.NodeReservationStatus) {
-			st.Cleared = append(st.Cleared, names...)
-		})
+		i := slices.IndexFunc(all, func(nr devpodv1alpha1.NodeReservation) bool { return nr.Name == id })
+		if i < 0 {
+			continue
+		}
+		if m := s.rowMode(&all[i]); m != nil {
+			if err := m.Cleared(ctx, &all[i], names); err != nil {
+				slog.Warn("reservation_cleared", "mode", m.Name(), "reservation", id, "err", err)
+			}
+		}
 	}
+}
+
+// dueToClear: some DevPod of on is to be hibernated now — wanted cleared,
+// told, its time up.
+func dueToClear[M any](on map[string][]placed, want map[string]M, hold map[string]bool, now time.Time) bool {
+	for _, ps := range on {
+		for _, p := range ps {
+			dp := p.DP
+			if _, listed := want[dp.Name]; !listed || hold[dp.Name] || (p.Job != nil) {
+				continue
+			}
+			at, err := time.Parse(time.RFC3339, dp.Annotations[devpodv1alpha1.ClearAtAnnotation])
+			if err == nil && !now.Before(at) {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // readyOrUnknown: n says it is Ready, or says nothing either way.
@@ -373,11 +466,12 @@ func covered(all []devpodv1alpha1.NodeReservation, cluster, node, user string, t
 	return false
 }
 
-// endIn carries out the end of cluster's reservations rs (all: every
-// reservation, for the others that still cover their holder). An end not
-// carried out in full — the machine, the rules or a hibernation could not
-// be had — is not marked done: the next round tries it again.
-func (s *Server) endIn(ctx context.Context, cluster string, rs []*devpodv1alpha1.NodeReservation, all []devpodv1alpha1.NodeReservation, now time.Time) {
+// endInWith carries out the end of cluster's reservations rs (all: the
+// others, that may still cover their holder), recording each end through
+// record (the mode's End). An end not carried out in full — the machine,
+// the rules or a hibernation could not be had — is not marked done: the
+// next round tries it again.
+func (s *Server) endInWith(ctx context.Context, cluster string, rs []*devpodv1alpha1.NodeReservation, all []devpodv1alpha1.NodeReservation, now time.Time, record func(nr *devpodv1alpha1.NodeReservation, names []string, done bool)) {
 	cc := s.clientsOf(cluster)
 	if cc == nil {
 		return // away: done when it is back
@@ -417,10 +511,7 @@ func (s *Server) endIn(ctx context.Context, cluster string, rs []*devpodv1alpha1
 				}
 			}
 		}
-		s.setReservationStatus(ctx, nr.Name, names, done, "hibernated", func(st *devpodv1alpha1.NodeReservationStatus) {
-			st.Ended = done
-			st.HibernatedAtEnd = append(st.HibernatedAtEnd, names...)
-		})
+		record(nr, names, done)
 	}
 }
 
@@ -516,37 +607,6 @@ func (s *Server) hibernateWith(ctx context.Context, cc *clusters.ClusterClients,
 	return true
 }
 
-// setReservationStatus changes a reservation's status and records its end
-// (and the DevPods hibernated, as event) in its history.
-func (s *Server) setReservationStatus(ctx context.Context, name string, names []string, ended bool, event string, fn func(*devpodv1alpha1.NodeReservationStatus)) {
-	if !ended && len(names) == 0 {
-		return // nothing to record yet
-	}
-	var done *devpodv1alpha1.NodeReservation
-	err := retry.RetryOnConflict(retry.DefaultRetry, func() error {
-		var nr devpodv1alpha1.NodeReservation
-		if err := s.Reader.Get(ctx, types.NamespacedName{Name: name}, &nr); err != nil {
-			return err
-		}
-		fn(&nr.Status)
-		if err := s.Client.Status().Update(ctx, &nr); err != nil {
-			return err
-		}
-		done = &nr
-		return nil
-	})
-	if err != nil {
-		slog.Warn("reservation_status", "reservation", name, "err", err)
-		return
-	}
-	if ended {
-		s.reservationHistory(ctx, done, "ended")
-	}
-	if len(names) > 0 {
-		s.reservationHistory(ctx, done, event, names...)
-	}
-}
-
 // knownClusters: the console's clusters ("" alone, in a console of one).
 func (s *Server) knownClusters(ctx context.Context) []string {
 	if s.Clusters == nil {
@@ -618,7 +678,7 @@ func (s *Server) closeMachine(ctx context.Context, cc *clusters.ClusterClients, 
 		if nr.Spec.Cluster != cluster || nr.Spec.Node != n.Name || !now.Before(overAt(nr)) {
 			continue
 		}
-		if err := s.cancelReservation(ctx, nr, "machine-closed", now); err != nil {
+		if err := s.releaseRow(ctx, nr, "machine-closed"); err != nil {
 			slog.Warn("machine_closed_reservation", "node", n.Name, "reservation", nr.Name, "err", err)
 			done = false
 			continue

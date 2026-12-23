@@ -113,13 +113,22 @@ var wsTopics = map[string]wsTopic{
 		return "/api/cluster", topicParams(raw, &p)
 	}},
 	"reservations.mine": {every: time.Second, path: func(raw json.RawMessage) (string, error) {
-		var p struct{}
-		return "/api/reservations/next", topicParams(raw, &p)
+		var p struct {
+			Mode string `json:"mode,omitempty"` // a reservation mode's (none: the console's own)
+		}
+		if err := topicParams(raw, &p); err != nil {
+			return "", err
+		}
+		if p.Mode != "" {
+			return "/api/reservations/next?" + url.Values{"mode": {p.Mode}}.Encode(), nil
+		}
+		return "/api/reservations/next", nil
 	}},
 	"reservations": {every: time.Second, path: func(raw json.RawMessage) (string, error) {
 		var p struct {
 			From string `json:"from"`
 			To   string `json:"to"`
+			Mode string `json:"mode,omitempty"` // a reservation mode's (none: the console's own)
 		}
 		if err := topicParams(raw, &p); err != nil {
 			return "", err
@@ -129,7 +138,11 @@ var wsTopics = map[string]wsTopic{
 				return "", errors.New("from, to: RFC 3339 times")
 			}
 		}
-		return "/api/reservations?" + url.Values{"from": {p.From}, "to": {p.To}}.Encode(), nil
+		q := url.Values{"from": {p.From}, "to": {p.To}}
+		if p.Mode != "" {
+			q.Set("mode", p.Mode)
+		}
+		return "/api/reservations?" + q.Encode(), nil
 	}},
 }
 

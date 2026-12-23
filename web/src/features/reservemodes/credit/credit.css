@@ -1,0 +1,20 @@
+/* Keep the time slider visible on systems that hide scrollbars. Its
+   thumb represents the hours on screen, with a minimum touch target. */
+.credit-time-slider {
+  background: linear-gradient(var(--color-sunk), var(--color-sunk)) center / 100% 10px no-repeat;
+}
+.credit-time-slider::-webkit-slider-thumb {
+  appearance: none;
+  width: max(36px, var(--thumb-width));
+  height: 12px;
+  border-radius: 6px;
+  background: currentColor;
+}
+.credit-time-slider::-moz-range-thumb {
+  width: max(36px, var(--thumb-width));
+  height: 12px;
+  border: none;
+  border-radius: 6px;
+  background: currentColor;
+}
+

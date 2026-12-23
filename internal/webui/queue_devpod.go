@@ -475,7 +475,7 @@ func (s *Server) placeNow(ctx context.Context, dp *devpodv1alpha1.DevPod, beside
 	kc := s.kc(ctx)
 	now := time.Now()
 	if s.Reservations != nil {
-		now = s.Reservations.now()
+		now = s.Reservations.Clock()
 	}
 	e := devPodEntry(dp, now, 0, s.homeNode(ctx, kc, dp), avoiding(dp, now))
 	v, _, err := s.queueViewFor(ctx, kc, nil, []qEntry{e}, now)
@@ -672,7 +672,7 @@ func (s *Server) fitsWhereItIs(ctx context.Context, before, after *devpodv1alpha
 	}
 	now := time.Now()
 	if s.Reservations != nil {
-		now = s.Reservations.now()
+		now = s.Reservations.Clock()
 	}
 	e := devPodEntry(after, now, 0, node, "")
 	v, _, err := s.queueViewFor(ctx, s.kc(ctx), nil, []qEntry{e}, now)
@@ -683,7 +683,7 @@ func (s *Server) fitsWhereItIs(ctx context.Context, before, after *devpodv1alpha
 		if m.Name != node || (m.Cap.GPU == 0 && m.Cap.CPU == 0) {
 			continue
 		}
-		free := freeFor(m, v.Running, now, time.Millisecond).add(askOfPod(&before.Spec.Pod.Spec))
+		free := freeFor(m.forDevPod(), v.Running, now, time.Millisecond).add(askOfPod(&before.Spec.Pod.Spec))
 		if !askOfPod(&after.Spec.Pod.Spec).fits(free) {
 			return &serverErr{http.StatusConflict, "NO_ROOM_HERE",
 				fmt.Sprintf("it does not fit on %s as it is now: stop it and start it again to wait for room", node), map[string]any{"node": node}}
@@ -744,7 +744,7 @@ func (s *Server) startInOwnReservation(ctx context.Context, cc *clusters.Cluster
 		return false
 	}
 	ctx = boundCtx(ctx, dp)
-	j, err := s.judgeFor(ctx, dp.Spec.Owner)
+	j, err := s.sightJudge(ctx, dp.Spec.Owner) // a round: no account read per waiting DevPod
 	if err != nil || !j.reserved[node] {
 		return false
 	}

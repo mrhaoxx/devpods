@@ -45,6 +45,11 @@ type clusterView struct {
 	Gateway string `json:"gateway,omitempty"`
 	// Env: the cluster's environment, given to what runs there
 	Env []devpodv1alpha1.ClusterEnvVar `json:"env,omitempty"`
+	// ReservationMode: the reservation mode it names ("": the console's
+	// default); ReservationModePaused: one this console has not enabled,
+	// so its reservations are paused
+	ReservationMode       string `json:"reservationMode,omitempty"`
+	ReservationModePaused bool   `json:"reservationModePaused,omitempty"`
 }
 
 // adminClusterView adds what an admin manages.
@@ -70,6 +75,11 @@ func (s *Server) clusterView(c *devpodv1alpha1.Cluster) clusterView {
 	v := clusterView{
 		Name: c.Name, DisplayName: c.Spec.DisplayName, Paused: c.Spec.Paused, Gateway: c.Spec.Gateway, Env: c.Spec.Env,
 		Connected: c.Status.Connected && !c.Spec.Paused, Capabilities: c.Status.Capabilities,
+		ReservationMode: c.Spec.ReservationMode,
+	}
+	if c.Spec.ReservationMode != "" {
+		_, enabled := s.modes().all.Get(c.Spec.ReservationMode)
+		v.ReservationModePaused = !enabled
 	}
 	if c.Status.LastSeen != nil {
 		t := c.Status.LastSeen.Time
@@ -266,6 +276,9 @@ func (s *Server) handlePatchCluster(w http.ResponseWriter, r *http.Request) {
 		Gateway             *string     `json:"gateway,omitempty"`
 		PartialReservations *bool       `json:"partialReservations,omitempty"`
 		Partitions          *[]string   `json:"partitions,omitempty"`
+		// ReservationMode: "" (the console's default) or a reservation
+		// mode it has
+		ReservationMode *string `json:"reservationMode,omitempty"`
 		// Env: the cluster's environment, whole (given, it replaces it)
 		Env *[]devpodv1alpha1.ClusterEnvVar `json:"env,omitempty"`
 	}
@@ -298,6 +311,12 @@ func (s *Server) handlePatchCluster(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
+	if m := req.ReservationMode; m != nil && *m != "" {
+		if _, ok := s.modes().all.Get(*m); !ok {
+			s.writeServerErr(w, badRequest("no reservation mode %q here: \"\" or one of %v", *m, s.modes().all.Names()))
+			return
+		}
+	}
 	if req.Gateway != nil && *req.Gateway != "" {
 		var g devpodv1alpha1.Gateway
 		if err := s.Reader.Get(r.Context(), types.NamespacedName{Name: *req.Gateway}, &g); err != nil {
@@ -305,7 +324,10 @@ func (s *Server) handlePatchCluster(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	c, ok := s.editCluster(w, r, func(c *devpodv1alpha1.Cluster) {
+	edit := func(c *devpodv1alpha1.Cluster) {
+		if req.ReservationMode != nil {
+			c.Spec.ReservationMode = *req.ReservationMode
+		}
 		if req.Gateway != nil {
 			c.Spec.Gateway = *req.Gateway
 		}
@@ -327,8 +349,9 @@ func (s *Server) handlePatchCluster(w http.ResponseWriter, r *http.Request) {
 		if req.DefaultQuota != nil {
 			c.Spec.DefaultQuota = quota.DeepCopy() // empty = none of its own
 		}
-	})
-	if !ok {
+	}
+	c, ok, done := s.switchMode(w, r, req.ReservationMode, edit)
+	if !done || !ok {
 		return
 	}
 	if c.Spec.Paused {

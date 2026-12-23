@@ -38,7 +38,7 @@ import { runBulk } from "../../lib/bulk";
 import { BulkDialog, type BulkKind } from "./BulkDialog";
 import { useNow } from "../../lib/useNow";
 import { TableCtx, devpodColumns, sharedWithMe, toRow, type Pending, type Row } from "./columns";
-import { useReservationsNow } from "../reservations/useReservationsNow";
+import { useReservationsNow } from "../../lib/useReservationsNow";
 import { groupRows } from "./groups";
 import { groupUsage, usage, usageKeys, type UsageKey } from "./usage";
 import { queueOf, queuePriorityOf } from "./status";

@@ -20,6 +20,7 @@ import (
 	"github.com/mrhaoxx/devpod/internal/audit/store"
 	"github.com/mrhaoxx/devpod/internal/render"
 	"github.com/mrhaoxx/devpod/internal/schedsim"
+	_ "github.com/mrhaoxx/devpod/internal/webui/reservemode/basic" // the built-in reservation mode
 	"github.com/mrhaoxx/devpod/internal/webui/ws"
 )
 
@@ -109,12 +110,37 @@ func (s *Server) HandleGetHTTPForTest() http.HandlerFunc    { return s.handleGet
 func (s *Server) HandlePutHTTPForTest() http.HandlerFunc    { return s.handlePutHTTP }
 func (s *Server) HandleHTTPTicketForTest() http.HandlerFunc { return s.handleHTTPTicket }
 
-func (s *Server) HandleCreateReservationForTest() http.HandlerFunc { return s.handleCreateReservation }
-func (s *Server) HandlePatchReservationForTest() http.HandlerFunc  { return s.handlePatchReservation }
-func (s *Server) HandleDeleteReservationForTest() http.HandlerFunc { return s.handleDeleteReservation }
-func (s *Server) HandleListReservationsForTest() http.HandlerFunc  { return s.handleListReservations }
-func (s *Server) HandleNodesForTest() http.HandlerFunc             { return s.handleNodes }
-func (s *Server) HandleSetReservableForTest() http.HandlerFunc     { return s.handleSetReservable }
+// The console's own reservations are the built-in mode's (reservemode/basic).
+func (s *Server) HandleCreateReservationForTest() http.HandlerFunc {
+	return s.builtinRoute("POST /api/reservations")
+}
+func (s *Server) HandlePatchReservationForTest() http.HandlerFunc {
+	return s.builtinRoute("PATCH /api/reservations/{id}")
+}
+func (s *Server) HandleDeleteReservationForTest() http.HandlerFunc {
+	return s.builtinRoute("DELETE /api/reservations/{id}")
+}
+
+// builtinRoute: the built-in mode's handler of pattern.
+func (s *Server) builtinRoute(pattern string) http.HandlerFunc {
+	var h http.HandlerFunc
+	s.modes().builtin.Routes(routeOf{pattern, &h})
+	return h
+}
+
+type routeOf struct {
+	pattern string
+	h       *http.HandlerFunc
+}
+
+func (f routeOf) HandleFunc(pattern string, h func(http.ResponseWriter, *http.Request)) {
+	if pattern == f.pattern {
+		*f.h = h
+	}
+}
+func (s *Server) HandleListReservationsForTest() http.HandlerFunc { return s.handleListReservations }
+func (s *Server) HandleNodesForTest() http.HandlerFunc            { return s.handleNodes }
+func (s *Server) HandleSetReservableForTest() http.HandlerFunc    { return s.handleSetReservable }
 
 // FoldSnapshotLogForTest folds Job output lines into a progress event for sn.
 func FoldSnapshotLogForTest(sn *devpodv1alpha1.DevPodSnapshot, lines []string, now time.Time) SnapshotProgress {

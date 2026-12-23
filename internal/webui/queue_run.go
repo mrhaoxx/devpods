@@ -631,7 +631,7 @@ func (s *Server) queueViewFor(ctx context.Context, cc *clusters.ClusterClients, 
 		return queueView{}, nil, err
 	}
 	all, err := s.nodeReservations(ctx)
-	if err != nil {
+	if err := knownIn(err, cc.Name); err != nil {
 		return queueView{}, nil, err
 	}
 	on, _, err := s.devPodsOn(ctx, cc)
@@ -681,8 +681,15 @@ func (s *Server) queueViewFor(ctx context.Context, cc *clusters.ClusterClients, 
 		// other pods' cards are no one's; their cores are not counted
 		// against a job, whose ranks are made to fit beside them (a
 		// DevPod's room counts them: planQueue)
-		machines = append(machines, qMachine{Name: n.Name, Cap: c, Interactive: loadAt(c, rs, interactive, now, "").with(amount{GPU: others[n.Name].GPU}).outside(), Rs: rs, Reservable: reservable,
-			Models: gpures.Models(n), OthersCPU: others[n.Name].CPU, DevPods: devpods})
+		outside := func(rs []*devpodv1alpha1.NodeReservation) amount {
+			return loadAt(c, rs, interactive, now, "").with(amount{GPU: others[n.Name].GPU}).outside()
+		}
+		var load *devPodLoad // a mode's bookings that do not cap DevPods
+		if lim := s.limiting(rs); len(lim) != len(rs) {
+			load = &devPodLoad{reservations: lim, interactive: outside(lim)}
+		}
+		machines = append(machines, qMachine{Name: n.Name, Cap: c, Interactive: outside(rs), Rs: rs, Reservable: reservable,
+			Models: gpures.Models(n), OthersCPU: others[n.Name].CPU, DevPods: devpods, DevPodLoad: load})
 		left := c.CPU - others[n.Name].CPU
 		for _, p := range on[n.Name] {
 			left -= p.Ask.CPU

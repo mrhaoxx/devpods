@@ -19,14 +19,13 @@ import { AccessLogPage, AlertsPage, PolicyPage } from "../features/audit/AdminPa
 import { NodesPage } from "../features/nodes/NodesPage";
 import { ManagedNodesPage } from "../features/nodes/ManagedNodesPage";
 import { HttpAuthPage } from "../features/devpods/HttpAuthPage";
-import { ReservationsPage } from "../features/reservations/ReservationsPage";
 import { QueuePage } from "../features/queue/QueuePage";
 import { ClusterPage } from "../features/cluster/ClusterPage";
 import { JobPage } from "../features/queue/JobPage";
 import { AdminQueuePage } from "../features/queue/AdminQueuePage";
 import { AccessPage } from "../features/access/AccessPage";
 import { GroupsPage } from "../features/access/GroupsPage";
-import { AdminReservationsPage } from "../features/reservations/AdminReservationsPage";
+import { allModes } from "../features/reservemodes";
 import { ImagesPage } from "../features/images/ImagesPage";
 import { ShellPage } from "../features/shell/ShellPage";
 import { ConfigsPage } from "../features/configs/ConfigsPage";
@@ -49,7 +48,7 @@ export function AppRoutes() {
         <Route path="devpods/new" element={<Navigate to="/?new=1" replace />} />
         <Route path="devpods/:cluster/:name" element={<DetailPage />} />
         <Route path="http-auth" element={<HttpAuthPage />} />
-        <Route path="reservations" element={<ReservationsPage />} />
+        {allModes().flatMap((m) => m.pages.filter((p) => !p.admin)).map((p) => <Route key={p.path} path={p.path} element={p.element} />)}
         <Route path="queue" element={<QueuePage />} />
         <Route path="queue/:cluster/:id" element={<JobPage />} />
         <Route path="cluster" element={<ClusterPage />} />
@@ -89,7 +88,7 @@ export function AppRoutes() {
           <Route path="admin/clusters" element={<ClustersPage />} />
           <Route path="admin/images" element={<ImagesPage everyone />} />
           <Route path="admin/configs" element={<ConfigsPage everyone />} />
-          <Route path="admin/reservations" element={<AdminReservationsPage />} />
+          {allModes().flatMap((m) => m.pages.filter((p) => p.admin)).map((p) => <Route key={p.path} path={p.path} element={p.element} />)}
           <Route path="admin/queue" element={<AdminQueuePage />} />
           <Route path="admin/access" element={<AccessPage />} />
           <Route path="admin/groups" element={<GroupsPage />} />

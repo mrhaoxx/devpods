@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { fireEvent, screen, within } from "@testing-library/react";
-import { renderWithProviders, stubFetch } from "../../test/render";
+import { renderWithProviders, stubFetch } from "../../../test/render";
 import { AdminReservationsPage } from "./AdminReservationsPage";
 
 const now = Date.now();

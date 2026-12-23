@@ -5,6 +5,8 @@ import { useQuery } from "@tanstack/react-query";
 import { listAlerts, listDevPods, listNodes, listAdminUsers, meIn, type Me } from "../data/api";
 import { useClusterFilter } from "../data/clusterFilter";
 import { qk } from "../data/queries";
+import { modesEnabled, modesInUse } from "../features/reservemodes";
+
 
 type Item = { to: string; label: string; icon: string; count?: string; countTone?: "fail"; end?: boolean; hint?: string };
 
@@ -71,7 +73,7 @@ export function Sidebar({ me, onNavigate }: { me: Me; onNavigate?: () => void })
     { to: "/", label: "我的 DevPod", icon: "▦", count: mine.data ? String(mine.data.items.length) : undefined, end: true },
     ...(me.features.snapshots ? [{ to: "/images", label: "我的镜像", icon: "◫" }] : []),
     { to: "/configs", label: "配置", icon: "▧" },
-    ...(me.features.reservations ? [{ to: "/reservations", label: "节点预约", icon: "▥" }] : []),
+    ...modesInUse(me).flatMap((m) => m.sidebar),
     ...(me.features.queue ? [{ to: "/queue", label: "我的任务", icon: "☰" }] : []),
     ...(me.features.queue ? [{ to: "/cluster", label: "集群状态", icon: "▣" }] : []),
     ...(audit ? [{ to: "/sessions", label: "我的会话", icon: "◷" }] : []),
@@ -86,7 +88,7 @@ export function Sidebar({ me, onNavigate }: { me: Me; onNavigate?: () => void })
     // every user's snapshots (saving, failed, done) and configs, private ones too
     ...(me.features.snapshots ? [{ to: "/admin/images", label: "全部镜像", icon: "◫" }] : []),
     { to: "/admin/configs", label: "全部配置", icon: "▧" },
-    ...(me.features.reservations ? [{ to: "/admin/reservations", label: "预约管理", icon: "◷" }] : []),
+    ...modesEnabled(me).flatMap((m) => m.admin),
     ...(me.features.queue ? [{ to: "/admin/queue", label: "全部任务", icon: "☰" }] : []),
     { to: "/admin/access", label: "访问控制", icon: "⚿" },
     { to: "/admin/groups", label: "用户组", icon: "☷" },

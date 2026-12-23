@@ -176,6 +176,7 @@ func init() {
 		{name: "nodes", args: "[--cluster C]", short: "list nodes", admin: true, run: runNodes},
 	}
 	commands = append(commands, reserveCommands()...)
+	commands = append(commands, creditCommands()...)
 	commands = append(commands, jobCommands()...)
 	commands = append(commands, slurmCommands()...)
 	commands = append(commands, snapshotCommands()...)

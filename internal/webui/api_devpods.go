@@ -38,6 +38,7 @@ import (
 	"github.com/mrhaoxx/devpod/internal/gpures"
 	"github.com/mrhaoxx/devpod/internal/render"
 	"github.com/mrhaoxx/devpod/internal/webui/clusters"
+	"github.com/mrhaoxx/devpod/internal/webui/reservemode"
 	"github.com/mrhaoxx/devpod/internal/webui/ws"
 )
 
@@ -136,6 +137,16 @@ type Server struct {
 	cliHostErr     error
 	// Reservations: node reservation rules; nil = off.
 	Reservations *ReservationRules
+	// Modes: the reservation modes enabled besides the built-in one (nil:
+	// none); DefaultMode: the mode of a cluster that names none ("": the
+	// built-in one). See modes.go.
+	Modes       *reservemode.Registry
+	DefaultMode string
+	// LeaseNamespace: where modes keep their Leases ("": NS).
+	LeaseNamespace string
+	modeMu         sync.Mutex
+	modeSet        atomic.Pointer[modeSet] // the console's modes, started
+	modeLeads      atomic.Pointer[func() bool]
 	// Queue: the job queue's rules; nil turns the queue off.
 	Queue *QueueRules
 	// PodLogs reads a Pod's log in a cluster ("" the console's own): job
@@ -148,6 +159,7 @@ type Server struct {
 	// reservations has been visited once since it started
 	clearMarked sync.Map
 	clearSwept  atomic.Bool
+	sweepOwed   atomic.Bool // a round not knowing every cluster's rows owes the full sweep (settleSweep)
 	// queueCleaning: ended jobs whose output is being kept and ranks
 	// deleted, in the background (by id)
 	queueCleaning sync.Map

@@ -127,11 +127,7 @@ var apiRoutes = []apiRoute{
 	{"DELETE /api/snapshots/{id}", "snapshots:write", "Cancel a running snapshot, or forget a finished one (the image stays in the registry)"},
 
 	{"GET /api/reservations", "reservations:read", "Node reservation timeline (?from=&to=&node=)"},
-	{"GET /api/reservations/rules", scopeAny, "Reservation rules: granularity, limits, timezone"},
 	{"GET /api/reservations/next", "reservations:read", "Your own: the reservation you are in now (atEnd: your DevPods its end hibernates) and your next (clears: what its start will clear, and when)"},
-	{"POST /api/reservations", "reservations:write", "Reserve a reservable node you may use: {node, start, end, user? (admins)}"},
-	{"PATCH /api/reservations/{id}", "reservations:write", "Move a reservation that has not started, or move the end of one that has: {start?, end?}"},
-	{"DELETE /api/reservations/{id}", "reservations:write", "Delete one that has not started, or end one now"},
 	{"POST /api/jobs", "jobs:write", "Submit a job: {from: {devpod|config, vars}, command|script, args, nodes, gpus, cpus?, timeLimitSeconds?, priority?, preemptible?, privileges?, env?, workdir?, title?, dryRun?}"},
 	{"GET /api/jobs", "jobs:read", "The queues (?mine=1, ?ended=1)"},
 	{"GET /api/jobs/limits", "jobs:read", "Your priority cap and the time limits here"},
@@ -361,6 +357,9 @@ func (s *Server) bearerSession(w http.ResponseWriter, r *http.Request, bearer st
 		return Session{}, false
 	}
 	need, listed := routeScope[r.Pattern]
+	if !listed {
+		need, listed = s.modes().scopes[r.Pattern] // a reservation mode's route
+	}
 	switch {
 	case !listed || need == scopeNone:
 		s.writeErr(w, http.StatusForbidden, "SCOPE", "this endpoint is not available to access tokens", nil)
@@ -599,7 +598,13 @@ func (s *Server) handleDeleteToken(w http.ResponseWriter, r *http.Request) {
 // summary and the scope a token needs (x-scope), generated from apiRoutes.
 func (s *Server) handleOpenAPI(w http.ResponseWriter, _ *http.Request) {
 	paths := map[string]map[string]any{}
-	for _, rt := range apiRoutes {
+	routes := slices.Clone(apiRoutes)
+	for _, m := range s.modes().all.Modes() {
+		for _, rt := range m.APIRoutes() {
+			routes = append(routes, apiRoute{rt.Pattern, rt.Scope, rt.Summary})
+		}
+	}
+	for _, rt := range routes {
 		method, path, _ := strings.Cut(rt.Pattern, " ")
 		op := map[string]any{"summary": rt.Summary, "responses": map[string]any{"200": map[string]any{"description": "OK"}, "default": map[string]any{"description": "Error: {code, message, detail}"}}}
 		switch rt.Scope {

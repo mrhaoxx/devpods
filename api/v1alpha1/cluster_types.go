@@ -55,6 +55,17 @@ type ClusterSpec struct {
 	// +optional
 	PartialReservations bool `json:"partialReservations,omitempty"`
 
+	// ReservationMode: how this cluster's reservable machines are
+	// allocated — "basic" (the console's own reservations) or the name of
+	// another reservation mode the console has enabled ("credit"); "" is
+	// the console's default. A cluster naming a mode the console has not
+	// enabled has its reservations paused.
+	//
+	// +optional
+	// +kubebuilder:validation:MaxLength=63
+	// +kubebuilder:validation:Pattern=`^([a-z]([a-z0-9-]*[a-z0-9])?)?$`
+	ReservationMode string `json:"reservationMode,omitempty"`
+
 	// Partitions: the partitions this cluster is in. A partition is the
 	// clusters that name it; a job submitted to one starts in whichever of
 	// them has room first.

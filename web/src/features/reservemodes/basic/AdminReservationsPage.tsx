@@ -3,28 +3,28 @@
 // or pick several (by box or by a drag) and cancel them together.
 // (Which nodes may be reserved is set on 节点; the rules are the
 // console's settings and are shown here as they are.)
-import { fmtTime } from "../../lib/reservations";
+import { fmtTime } from "../../../lib/reservations";
 import { useMemo, useRef, useState } from "react";
 import { Link } from "react-router-dom";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import type { ColumnDef, SortingState } from "@tanstack/react-table";
-import { ApiFailure, deleteReservation, getReservationRules, listReservations, patchReservation, type Reservation } from "../../data/api";
-import { useClusterFilter } from "../../data/clusterFilter";
-import { ActionMenu } from "../../design/ActionMenu";
-import { Badge } from "../../design/Badge";
-import { useBulkRun } from "../../design/BulkToast";
-import { Button } from "../../design/Button";
-import { Chip } from "../../design/Chip";
-import { ConfirmDialog } from "../../design/ConfirmDialog";
-import { copyText } from "../../design/Copy";
-import { DataTable, type RowAction } from "../../design/DataTable";
-import { EmptyState } from "../../design/EmptyState";
-import { Field, Input, Notice } from "../../design/Form";
-import { RefreshControl } from "../../design/RefreshControl";
-import { useAutoRefresh } from "../../lib/autoRefresh";
-import { fmtDuration } from "../../lib/format";
-import { fmtAmount } from "../../lib/reservations";
-import { useUrlState, type Schema } from "../../lib/urlState";
+import { ApiFailure, deleteReservation, getReservationRules, listReservations, patchReservation, type Reservation } from "../../../data/api";
+import { useClusterFilter } from "../../../data/clusterFilter";
+import { ActionMenu } from "../../../design/ActionMenu";
+import { Badge } from "../../../design/Badge";
+import { useBulkRun } from "../../../design/BulkToast";
+import { Button } from "../../../design/Button";
+import { Chip } from "../../../design/Chip";
+import { ConfirmDialog } from "../../../design/ConfirmDialog";
+import { copyText } from "../../../design/Copy";
+import { DataTable, type RowAction } from "../../../design/DataTable";
+import { EmptyState } from "../../../design/EmptyState";
+import { Field, Input, Notice } from "../../../design/Form";
+import { RefreshControl } from "../../../design/RefreshControl";
+import { useAutoRefresh } from "../../../lib/autoRefresh";
+import { fmtDuration } from "../../../lib/format";
+import { fmtAmount } from "../../../lib/reservations";
+import { useUrlState, type Schema } from "../../../lib/urlState";
 
 const DAY = 86400e3;
 const RANGES: [string, string, number][] = [

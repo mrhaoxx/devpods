@@ -421,7 +421,7 @@ func (s *Server) handleAccessCheck(w http.ResponseWriter, r *http.Request) {
 				key := dp.Spec.Owner + "\x00" + boundOf(dp) // what a token made: inside its rules
 				j := judges[key]
 				if j == nil {
-					if j, err = s.judgeFor(boundCtx(ctx, dp), dp.Spec.Owner); err != nil {
+					if j, err = s.sightJudge(boundCtx(ctx, dp), dp.Spec.Owner); err != nil {
 						s.writeErr(w, http.StatusInternalServerError, "INTERNAL", err.Error(), nil)
 						return
 					}

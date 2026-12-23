@@ -6,6 +6,7 @@ import { RefreshControl } from "../../design/RefreshControl";
 import { useState } from "react";
 import * as Dialog from "@radix-ui/react-dialog";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { useMe } from "../../data/queries";
 import { Badge } from "../../design/Badge";
 import { Button } from "../../design/Button";
 import { ConfirmDialog } from "../../design/ConfirmDialog";
@@ -119,6 +120,14 @@ export function ClustersPage() {
     onError: (e) => setError(errText(e)),
     onSettled: refresh,
   });
+  // its reservation mode (reservemode): "" the console's default, basic, or an enabled mode
+  const me = useMe();
+  const enabledModes = me.data?.features.reservationModesEnabled ?? [];
+  const reservationMode = useMutation({
+    mutationFn: (v: { cluster: string; mode: string }) => patchCluster(v.cluster, { reservationMode: v.mode }),
+    onError: (e) => setError(errText(e)),
+    onSettled: refresh,
+  });
   // the partitions it is in
   const partitions = useMutation({
     mutationFn: (v: { cluster: string; names: string[] }) => patchCluster(v.cluster, { partitions: v.names }),
@@ -134,6 +143,8 @@ export function ClustersPage() {
   });
   if (q.isError) return <EmptyState tone="error" title="无法加载集群" hint={errText(q.error)} />;
   const items = q.data?.items ?? [];
+  // the column shows where there is a choice, or a cluster names a mode
+  const showModes = enabledModes.length > 0 || items.some((c) => !!c.reservationMode && c.reservationMode !== "basic");
   return (
     <div className="space-y-3 p-3">
       <header className="flex flex-wrap items-center gap-2">
@@ -159,7 +170,7 @@ export function ClustersPage() {
           <table className="w-full text-left text-xs">
             <thead className="border-b border-line text-muted">
               <tr>
-                {["名称", "显示名", "状态", "连接", "延迟", "流量（收 / 发）", "版本", "能力", "网关", "按卡/核预约", "分区", "环境变量", ""].map((h) => (
+                {["名称", "显示名", "状态", "连接", "延迟", "流量（收 / 发）", "版本", "能力", "网关", "按卡/核预约", ...(showModes ? ["预约方式"] : []), "分区", "环境变量", ""].map((h) => (
                   <th key={h} className="px-3 py-2 font-medium">
                     {h}
                   </th>
@@ -221,6 +232,36 @@ export function ClustersPage() {
                       onChange={(e) => partial.mutate({ cluster: c.name, on: e.target.checked })}
                     />
                   </td>
+                  {showModes && (
+                    <td className="px-3 py-2">
+                      <div className="flex items-center gap-2">
+                        <Select
+                          aria-label={`${c.name} 的预约方式`}
+                          value={c.reservationMode ?? ""}
+                          onChange={(e) => reservationMode.mutate({ cluster: c.name, mode: e.target.value })}
+                          className="!w-auto"
+                        >
+                          <option value="">默认</option>
+                          <option value="basic">普通预约</option>
+                          {enabledModes.map((m) => (
+                            <option key={m} value={m}>
+                              {m}
+                            </option>
+                          ))}
+                          {c.reservationModePaused && c.reservationMode && (
+                            <option value={c.reservationMode} disabled>
+                              {c.reservationMode}
+                            </option>
+                          )}
+                        </Select>
+                        {c.reservationModePaused && (
+                          <Badge tone="warm" title="控制台没有启用这个预约方式：这个集群的预约暂停（不认任何预约，不执行到期），DevPod 照常运行">
+                            未启用的方式：{c.reservationMode}
+                          </Badge>
+                        )}
+                      </div>
+                    </td>
+                  )}
                   <td className="px-3 py-2">
                     <PartitionsInput c={c} onSave={(names) => partitions.mutate({ cluster: c.name, names })} />
                   </td>

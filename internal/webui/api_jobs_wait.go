@@ -207,7 +207,7 @@ func (s *Server) judgedBy(ctx context.Context, sess Session, ok func(access.Deci
 	// goroutines of several informers at once
 	judgeOf := memoLocked(func(cluster string) *judge {
 		if cctx := s.inCluster(ctx, cluster); cctx != nil && shown(cluster) {
-			jd, _ := s.judgeFor(cctx, sess.User)
+			jd, _ := s.sightJudge(cctx, sess.User)
 			return jd
 		}
 		return nil

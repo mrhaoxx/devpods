@@ -639,7 +639,7 @@ func (g *groupRound) start(plan queuePlan, mv queueView, active []*devpodv1alpha
 		// at the reservations afresh: one made since the plan was read
 		// (whose own look did not see this job yet) is given way to
 		if !j.Spec.Preemptible && s.Reservations != nil {
-			if fresh, err := s.nodeReservations(readReservationsAfresh(ctx)); err == nil {
+			if fresh, err := s.nodeReservations(readReservationsAfresh(ctx)); knownIn(err, viewed...) == nil {
 				kept := true
 				for _, c := range viewed {
 					local := st

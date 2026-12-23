@@ -51,15 +51,31 @@ func (s *Server) handleNextReservations(w http.ResponseWriter, r *http.Request) 
 	if !ok {
 		return
 	}
-	ctx, now := r.Context(), ru.now()
+	mode, ok := s.asked(w, r)
+	if !ok {
+		return
+	}
+	ctx, now := r.Context(), ru.Clock()
 	all, err := s.nodeReservations(ctx)
-	if err != nil {
+	if err := knownOf(err, mode.Name()); err != nil {
 		s.writeErr(w, http.StatusInternalServerError, "INTERNAL", err.Error(), nil)
 		return
 	}
+	// the caller's own of the mode asked for (?mode=): of a mode whose Live
+	// is a cache, read from that mode itself, as just booked
+	mine := all
+	if cached(mode) {
+		if mine, err = s.mineOf(ctx, mode, sess.User); err != nil {
+			s.writeErr(w, http.StatusInternalServerError, "INTERNAL", err.Error(), nil)
+			return
+		}
+	}
 	var current, next *devpodv1alpha1.NodeReservation
-	for i := range all {
-		nr := &all[i]
+	for i := range mine {
+		nr := &mine[i]
+		if s.rowMode(nr) != mode {
+			continue // another mode's (or, asked for a mode, the console's own)
+		}
 		if nr.Spec.User != sess.User || !nr.Spec.Start.Time.Before(overAt(nr)) || !overAt(nr).After(now) {
 			continue // another's, cancelled before it began, or over
 		}
@@ -77,7 +93,8 @@ func (s *Server) handleNextReservations(w http.ResponseWriter, r *http.Request) 
 	out := map[string]any{}
 	view := func(nr *devpodv1alpha1.NodeReservation) nextReservation {
 		v := viewOfReservation(nr, sess.User, now)
-		v.CanManage = true // one's own
+		v.Extra = mode.Decorate(ctx, nr, modeSession(sess)) // a mode's own fields (credit's: its cluster)
+		v.CanManage = true                                  // one's own
 		return nextReservation{reservationView: v}
 	}
 	if current != nil {
@@ -131,7 +148,7 @@ func (s *Server) hibernatedAtEnd(ctx context.Context, nr *devpodv1alpha1.NodeRes
 // shares). A preemptible job's ranks in its way are stopped with their
 // job, not listed here.
 func (s *Server) clearedAtStart(ctx context.Context, sess Session, nr *devpodv1alpha1.NodeReservation, all []devpodv1alpha1.NodeReservation, now time.Time, notice time.Duration) []nextCleared {
-	if nr.Annotations[devpodv1alpha1.ClearsAnnotation] != "true" {
+	if nr.Annotations[devpodv1alpha1.ClearsAnnotation] != "true" || !s.limits(nr) {
 		return nil
 	}
 	cc := s.clientsOf(nr.Spec.Cluster)
@@ -149,7 +166,7 @@ func (s *Server) clearedAtStart(ctx context.Context, sess Session, nr *devpodv1a
 	}
 	var rs []*devpodv1alpha1.NodeReservation
 	for i := range all {
-		if o := &all[i]; o.Spec.Cluster == nr.Spec.Cluster && o.Spec.Node == nr.Spec.Node && o.Annotations[devpodv1alpha1.ClearsAnnotation] == "true" {
+		if o := &all[i]; o.Spec.Cluster == nr.Spec.Cluster && o.Spec.Node == nr.Spec.Node && o.Annotations[devpodv1alpha1.ClearsAnnotation] == "true" && s.limits(o) {
 			rs = append(rs, o)
 		}
 	}

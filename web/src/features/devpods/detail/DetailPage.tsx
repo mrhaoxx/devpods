@@ -7,7 +7,7 @@ import { preloadYamlEditor } from "../../../design/yaml/YamlEditor";
 import { Notice } from "../../../design/Form";
 import { phaseSummary, pinnedNode, queueOf, queuePriorityOf, reservationNotes } from "../status";
 import { PriorityDialog } from "../../queue/PriorityDialog";
-import { useReservationsNow } from "../../reservations/useReservationsNow";
+import { useReservationsNow } from "../../../lib/useReservationsNow";
 import { useCallback, useEffect, useMemo, useState, type ReactNode } from "react";
 import { Link, useNavigate, useParams } from "react-router-dom";
 import { useQueryClient } from "@tanstack/react-query";

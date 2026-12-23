@@ -35,7 +35,22 @@ type judge struct {
 	reserved map[string]bool // machines the owner holds a reservation of now
 }
 
+// judgeFor: owner's judge for a start on a request — in a cluster of a
+// mode whose rows are a cache, the owner's own rows read from the mode
+// (ownPermits): a booking just made is a permit at once.
 func (s *Server) judgeFor(ctx context.Context, owner string) (*judge, error) {
+	return s.judgeWith(ctx, owner, true)
+}
+
+// sightJudge is judgeFor by the rows as read (no ownPermits): for what is
+// only shown (others' reservations, a job's wait, the admins' access
+// check) and for the queue's rounds, which see a booking at the next round
+// once the cache has it.
+func (s *Server) sightJudge(ctx context.Context, owner string) (*judge, error) {
+	return s.judgeWith(ctx, owner, false)
+}
+
+func (s *Server) judgeWith(ctx context.Context, owner string, own bool) (*judge, error) {
 	j := &judge{owner: owner, cluster: s.resCluster(ctx)}
 	// an admin's rules are none, but their reservations are theirs too
 	if j.admin = s.ownerIsAdmin(ctx, owner); !j.admin {
@@ -46,15 +61,22 @@ func (s *Server) judgeFor(ctx context.Context, owner string) (*judge, error) {
 	}
 	j.reserved = map[string]bool{}
 	if s.Reservations != nil {
-		now := s.Reservations.now()
+		now := s.Reservations.Clock()
 		all, err := s.nodeReservations(ctx)
-		if err != nil {
+		if err := knownIn(err, j.cluster); err != nil {
 			return nil, err
 		}
 		for i := range all {
 			nr := &all[i]
 			if nr.Spec.Cluster == j.cluster && nr.Spec.User == owner && !now.Before(nr.Spec.Start.Time) && now.Before(overAt(nr)) {
 				j.reserved[nr.Spec.Node] = true
+			}
+		}
+		// in a cluster of a reservation mode, the owner's own bookings as
+		// the mode has them: one just made is a permit at once
+		if own {
+			if err := s.ownPermits(ctx, j, now); err != nil {
+				return nil, err
 			}
 		}
 	}

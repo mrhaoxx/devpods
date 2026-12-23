@@ -384,10 +384,36 @@ docHas reservation Deployment devpod-controller "- --reservation-retention=720h"
 docHas reservation ClusterRole devpod-controller 'resources: ["reservations"]'
 docHas reservation ClusterRole devpod-controller 'resources: ["reservations/status"]'
 docHas reservation Deployment devpod-webui "- --reservations=true"
+# reservation modes (reservemode): credit only where it is enabled
+lacks reservation "--credit-"
+lacks reservation "--reservation-default-mode"
+lacks reservation '"usercredits"'
+lacks reservation '"usercredithistories"'
+render credit "${WEBUI[@]}" --set reservation.enabled=true --set reservation.modes.credit.enabled=true --set reservation.defaultMode=credit --set reservation.modes.credit.weeklyGrant=50
+docHas credit Deployment devpod-webui "- --credit-enabled=true"
+docHas credit Deployment devpod-webui "- --credit-weekly-grant=50"
+docHas credit Deployment devpod-webui "- --credit-working-start=10:00"
+docHas credit Deployment devpod-webui "- --credit-gpu=0.75"
+docHas credit Deployment devpod-webui "- --credit-partial-refund-ratio=0.75"
+docHas credit Deployment devpod-webui "- --reservation-default-mode=credit"
+docHas credit ClusterRole devpod-webui 'resources: ["usercredits"]'
+docHas credit ClusterRole devpod-webui 'resources: ["usercredithistories"]'
+docHas credit ClusterRole devpod-webui 'verbs: ["get", "create", "patch"]'
+lacks defaults "--credit-"
+# a default mode that is not enabled is refused when the chart renders
+render basicmode "${WEBUI[@]}" --set reservation.enabled=true --set reservation.defaultMode=basic
+docHas basicmode Deployment devpod-webui "- --reservation-default-mode=basic"
+lacks basicmode "--credit-enabled"
+if helm template devpod "$CHART" "${WEBUI[@]}" --set reservation.enabled=true --set reservation.defaultMode=credit >"$OUT/badmode.out" 2>&1; then
+  echo "FAIL [badmode]: rendered with a default reservation mode that is not enabled"; fail=1
+elif ! grep -q "not enabled" "$OUT/badmode.out"; then
+  echo "FAIL [badmode]: refused without saying why: $(tail -1 "$OUT/badmode.out")"; fail=1
+fi
 docHas reservation Deployment devpod-webui "- --reservation-granularity=10m"
 docHas reservation Deployment devpod-webui "- --reservation-max-duration=0"
 docHas reservation Deployment devpod-webui "- --reservation-max-advance=336h"
 docHas reservation ClusterRole devpod-webui 'resources: ["reservations"]'
+lacks defaults '"usercredithistories"'
 docHas reservation ClusterRole devpod-webui 'verbs: ["patch"]'
 lacks defaults "--reservation"
 

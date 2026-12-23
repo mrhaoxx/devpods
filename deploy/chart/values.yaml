@@ -314,6 +314,37 @@ reservation:
   clearNotice: 30m         # other DevPods on the node are warned this long before the start
   endingNotice: "30m,5m"   # the holder's DevPods are warned at these moments before the end
   retention: 720h          # ended / cancelled reservations are kept this long
+  # Reservation modes besides the console's own (basic, which every
+  # console has): a cluster chooses one by spec.reservationMode (the 集群
+  # page); one naming none uses defaultMode — "" or "basic" (the console's
+  # own reservations), or an enabled mode.
+  # A cluster naming a mode not enabled has its reservations paused.
+  defaultMode: ""
+  modes:
+    # Credit: whole hours of all of a node's GPUs, all its CPUs or the
+    # whole machine, paid from weekly credits shared by every credit
+    # cluster. Apply the usercredits and usercredithistories CRDs (and the
+    # clusters CRD's reservationMode) before enabling it.
+    credit:
+      enabled: false
+      # Granted once per user every Monday across all participating clusters.
+      weeklyGrant: 25
+      validityDays: 28
+      # Credit reservations use whole hours in Asia/Shanghai.
+      workingHours:
+        start: "10:00"
+        end: "21:00"
+      priorityAdvance: 24h
+      openAdvance: 2h
+      dailyOpenTime: "18:00"
+      pricing:
+        whole: 1
+        gpu: 0.75
+        cpu: 0.25
+        offPeakMultiplier: 0.25
+      cancellation:
+        fullRefundAdvance: 2h
+        partialRefundRatio: 0.75
 
 # Live telemetry (phase 2 of the audit spec): every DevPod's supervisor
 # samples cgroup / process / GPU / RDMA metrics and posts them to the

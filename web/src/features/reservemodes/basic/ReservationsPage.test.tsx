@@ -2,7 +2,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { Route, Routes } from "react-router-dom";
 import { ReservationsPage } from "./ReservationsPage";
-import { renderWithProviders, stubFetch, stubMe } from "../../test/render";
+import { renderWithProviders, stubFetch, stubMe } from "../../../test/render";
 
 const now = "2026-11-12T02:10:00Z"; // 10:10:00 in Shanghai
 const rules = { granularitySeconds: 600, maxDurationSeconds: 0, maxAdvanceSeconds: 1209600, clearNoticeSeconds: 1800, timezone: "Asia/Shanghai", now };

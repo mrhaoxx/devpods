@@ -62,7 +62,9 @@ export interface Me {
   usage: { devpods: number; running: number; compute: Record<string, string>; storage: string };
   /** the kinds of GPU here, the default first */
   gpuTypes?: { resource: string; label: string }[];
-  features: { pubkeySelfService: boolean; kore: boolean; passwordAuth: boolean; oidcAuth?: boolean; audit?: boolean; telemetry?: boolean; reservations?: boolean; clusters?: boolean; webshell?: boolean; httpProxy?: boolean; snapshots?: boolean; snapshotDefaultRegistry?: boolean; queue?: boolean };
+  features: { pubkeySelfService: boolean; kore: boolean; passwordAuth: boolean; oidcAuth?: boolean; audit?: boolean; telemetry?: boolean; reservations?: boolean; clusters?: boolean; webshell?: boolean; httpProxy?: boolean; snapshots?: boolean; snapshotDefaultRegistry?: boolean; queue?: boolean;
+    /** the reservation modes besides the console's own that clusters this user sees use, and those enabled */
+    reservationModes?: string[]; reservationModesEnabled?: string[] };
   hasPassword: boolean;
   ssh: { host: string; port: number; loginSuffix?: string };
   /** the DevPod CLI's SSH login name (ssh <user>+<cli>@gateway), while it is on */
@@ -644,6 +646,8 @@ export type NodeChoice = {
   reservable: boolean;
   /** I may run others' reservations here (an admin, or a 管理预约 grant) */
   manageReservations?: boolean;
+  /** its cluster's reservation mode, when another than the console's own (basic), or paused */
+  reservationMode?: string;
   /** the access rules let me use it only under a reservation */
   reservationRequired?: boolean;
   /** what it is to me: usable, needs a reservation I do not hold now, or barred */
