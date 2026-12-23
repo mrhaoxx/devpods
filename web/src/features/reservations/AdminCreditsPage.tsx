@@ -137,7 +137,7 @@ function AccountDetails({ account, weekly, cluster }: { account: AdminCredit; we
         <div className="space-y-3 text-xs">
           <p className="text-muted">当前每周发放 {credits(weekly)} Credit。以下为有效批次，时间均为北京时间。</p>
           {!account.grants?.length ? <EmptyState title="暂无有效额度" /> : (
-            <div className="overflow-auto rounded-lg border border-line">
+            <div className="relative overflow-auto rounded-lg border border-line">
               <table className="w-full text-left whitespace-nowrap [&_td]:p-3 [&_th]:p-3 [&_th]:font-medium">
                 <thead className="bg-paper text-muted">
                   <tr><th>发放时间</th><th>到期时间</th><th className="text-right">发放 Credit</th><th className="text-right">剩余 Credit</th></tr>
