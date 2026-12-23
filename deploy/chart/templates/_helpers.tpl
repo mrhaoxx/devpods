@@ -31,9 +31,3 @@ true
 {{- dig "name" "" .Values.gateway | default "devpod-gateway" -}}
 {{- end -}}
 
-{{- /* Background services that elect a WebUI leader. */ -}}
-{{- define "devpod.webui.election" -}}
-{{- if or (include "devpod.telemetry.on" $) (dig "enabled" false ($.Values.reservation | default dict)) (dig "enabled" false ($.Values.queue | default dict)) -}}
-true
-{{- end -}}
-{{- end -}}

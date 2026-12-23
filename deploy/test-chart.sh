@@ -52,13 +52,6 @@ docHas oidc Deployment devpod-webui "secretName: sso-oidc"
 lacks oidc "--oidc-name"
 lacks oidc "--password-auth"
 lacks oidc "kind: Lease"
-docHas oidc Role devpod-webui-leader 'resources: ["leases"]'
-docHas oidc Role devpod-webui-leader 'verbs: ["get", "create", "update"]'
-docHas oidc RoleBinding devpod-webui-leader "name: devpod-webui"
-docHas oidc Deployment devpod-webui "--leader-election-namespace=devpod-system"
-render oidc-reservations "${OIDC[@]}" --set reservation.enabled=true --set namespaces.system=console
-docHas oidc-reservations Role devpod-webui-leader "namespace: console"
-docHas oidc-reservations Deployment devpod-webui "--leader-election-namespace=console"
 render oidc-link "${OIDC[@]}" --set webui.oidc.name=GitLab --set 'webui.oidc.scopes={profile,email}' --set webui.passwordAuth=true
 docHas oidc-link Deployment devpod-webui "--oidc-name=GitLab"
 docHas oidc-link Deployment devpod-webui "--oidc-scopes=profile,email"

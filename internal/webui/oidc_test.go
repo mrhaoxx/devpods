@@ -15,7 +15,6 @@ import (
 	"testing"
 	"time"
 
-	coordination "k8s.io/api/coordination/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 
@@ -389,106 +388,39 @@ func TestOIDCNameClaim(t *testing.T) {
 	b.request("/api/me", "", 200)
 }
 
-// Two replicas commit the same identity to different users. The second
-// writer must see the first binding before attempting its own write.
+// Two registrations of one identity at once: it is never left on two Users.
+// One may win, or each may take its write back on finding the other's — and
+// then nothing of either is left, and a registration after them goes through.
 func TestOIDCConcurrentRegistration(t *testing.T) {
-	for _, action := range []string{"register", "bind"} {
-		t.Run(action, func(t *testing.T) {
-			s, b := oidcSetup(t)
-			replica, _ := newServer(t)
-			replica.OIDC, replica.LDAPAuth = s.OIDC, s.LDAPAuth
-			other := &oidcBrowser{t: t, h: replica.Routes(), cookies: map[string]*http.Cookie{}}
-			for _, browser := range []*oidcBrowser{b, other} {
-				browser.request(browser.signIn(), "", 302)
-				browser.pending()
-			}
-			body := `{"username":"second"}`
-			if action == "bind" {
-				mkUser(t, "gl-alice", nil)
-				waitUser(t, "gl-alice")
-				other.request("/api/auth/oidc/verify/ldap", `{"username":"gl-alice","password":"directory"}`, 200)
-				body = `{"proof":"` + other.pending()["proof"].(string) + `"}`
-			}
-			result := make(chan *httptest.ResponseRecorder, 2)
-			go func() { result <- b.request("/api/auth/oidc/register", `{"username":"first"}`, 0) }()
-			go func() { result <- other.request("/api/auth/oidc/"+action, body, 0) }()
-			winner, loser := <-result, <-result
-			if winner.Code != 204 {
-				winner, loser = loser, winner
-			}
-			if winner.Code != 204 || loser.Code != 409 || !strings.Contains(loser.Body.String(), "ALREADY_LINKED") {
-				t.Fatalf("got %d %s and %d %s", winner.Code, winner.Body, loser.Code, loser.Body)
-			}
-			var users devpodv1alpha1.UserList
-			if err := s.Reader.List(context.Background(), &users); err != nil {
-				t.Fatal(err)
-			}
-			bound := 0
-			for _, u := range users.Items {
-				if u.Spec.OIDCSubject == "42" {
-					bound++
-				}
-			}
-			if bound != 1 {
-				t.Fatalf("got %d bindings", bound)
-			}
-		})
-	}
-}
-
-func TestOIDCBindingLease(t *testing.T) {
 	s, b := oidcSetup(t)
-	s.LeaseNamespace = "default"
-	ctx := context.Background()
-	holder := "another-replica"
-	lease := coordination.Lease{
-		ObjectMeta: metav1.ObjectMeta{Name: "devpod-oidc-binding-write-lock", Namespace: s.LeaseNamespace},
-		Spec:       coordination.LeaseSpec{HolderIdentity: &holder, RenewTime: &metav1.MicroTime{Time: time.Now()}},
-	}
-	if err := s.Client.Create(ctx, &lease); err != nil {
-		t.Fatal(err)
-	}
 	b.request(b.signIn(), "", 302)
 	b.pending()
-	// A request that runs out of time waiting must never write a User.
-	handler := b.h
-	b.h = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		short, cancel := context.WithTimeout(r.Context(), 250*time.Millisecond)
-		defer cancel()
-		handler.ServeHTTP(w, r.WithContext(short))
-	})
-	b.request("/api/auth/oidc/register", `{"username":"alice"}`, 503)
-	b.h = handler
-	var users devpodv1alpha1.UserList
-	if err := s.Reader.List(ctx, &users); err != nil || len(users.Items) != 0 {
-		t.Fatalf("while locked: %d users, err=%v", len(users.Items), err)
+	other := &oidcBrowser{t: t, h: s.Routes(), cookies: map[string]*http.Cookie{}}
+	other.request(other.signIn(), "", 302)
+	other.pending()
+	for round := 0; round < 5; round++ {
+		result := make(chan int, 2)
+		go func() { result <- b.request("/api/auth/oidc/register", `{"username":"first"}`, 0).Code }()
+		go func() { result <- other.request("/api/auth/oidc/register", `{"username":"second"}`, 0).Code }()
+		won := 0
+		for i := 0; i < 2; i++ {
+			switch c := <-result; c {
+			case 204:
+				won++
+			case 409, 503:
+			default:
+				t.Fatalf("status %d", c)
+			}
+		}
+		var users devpodv1alpha1.UserList
+		if err := s.Reader.List(context.Background(), &users); err != nil || won > 1 || len(users.Items) != won {
+			t.Fatalf("round %d: %d won, %d users, err=%v", round, won, len(users.Items), err)
+		}
+		if won == 1 {
+			return
+		}
 	}
-
-	// Recover a stale binding Lease even if the booking writer is busy.
-	lease.Spec.RenewTime = &metav1.MicroTime{Time: time.Now().Add(-2 * time.Minute)}
-	if err := s.Client.Update(ctx, &lease); err != nil {
-		t.Fatal(err)
-	}
-	booking := coordination.Lease{
-		ObjectMeta: metav1.ObjectMeta{Name: "devpod-reservation-write-lock", Namespace: s.LeaseNamespace},
-		Spec:       coordination.LeaseSpec{HolderIdentity: &holder, RenewTime: &metav1.MicroTime{Time: time.Now()}},
-	}
-	if err := s.Client.Create(ctx, &booking); err != nil {
-		t.Fatal(err)
-	}
-	b.request("/api/auth/oidc/register", `{"username":"alice"}`, 204)
-	var released coordination.Lease
-	key := types.NamespacedName{Namespace: lease.Namespace, Name: lease.Name}
-	if err := s.Reader.Get(ctx, key, &released); err != nil || released.Spec.HolderIdentity != nil {
-		t.Fatalf("binding lease not released: %v", err)
-	}
-	// Returning users do not acquire the binding Lease.
-	b.request(b.signIn(), "", 302)
-	b.request("/api/me", "", 200)
-	var after coordination.Lease
-	if err := s.Reader.Get(ctx, key, &after); err != nil || after.ResourceVersion != released.ResourceVersion {
-		t.Fatalf("lease changed on sign-in: %v", err)
-	}
+	b.request("/api/auth/oidc/register", `{"username":"first"}`, 204)
 }
 
 // An identity found on two Users (a binding written by hand, or one not

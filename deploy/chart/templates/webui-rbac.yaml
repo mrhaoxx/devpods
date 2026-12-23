@@ -144,10 +144,11 @@ metadata:
 roleRef: {apiGroup: rbac.authorization.k8s.io, kind: ClusterRole, name: devpod-webui}
 subjects:
 - {kind: ServiceAccount, name: devpod-webui, namespace: {{ .Values.namespaces.system }}}
-{{- $election := include "devpod.webui.election" $ }}
-{{- if or $election (dig "oidc" "enabled" false .Values.webui) }}
+{{- if or (include "devpod.telemetry.on" $) (dig "enabled" false ($.Values.reservation | default dict)) (dig "enabled" false ($.Values.queue | default dict)) }}
 ---
-# WebUI leader election and write locks. OIDC can run on its own.
+# Leader election (telemetry's, and the replica that carries the
+# reservations out and schedules the queue), and the ingest EndpointSlice
+# the leader points at itself.
 apiVersion: rbac.authorization.k8s.io/v1
 kind: Role
 metadata:
@@ -157,14 +158,10 @@ metadata:
 rules:
 - apiGroups: ["coordination.k8s.io"]
   resources: ["leases"]
-{{- if $election }}
   verbs: ["get", "list", "watch", "create", "update", "patch"]
 - apiGroups: ["discovery.k8s.io"]
   resources: ["endpointslices"]
   verbs: ["get", "list", "watch", "create", "update"]
-{{- else }}
-  verbs: ["get", "create", "update"]
-{{- end }}
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: RoleBinding

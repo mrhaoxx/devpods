@@ -115,9 +115,11 @@ func (s *Server) bindOIDC(w http.ResponseWriter, r *http.Request, p oidcPending)
 	s.commitOIDC(w, r, p, p.Username, false)
 }
 
-// Serialize registration and linking across replicas. Keep the post-write
-// check and rollback during rolling upgrades where older replicas can still
-// write without taking the Lease.
+// User names are unique in Kubernetes; OIDC subjects are not. Nothing holds
+// two commits of one identity apart, so each looks again after its write,
+// and one that then finds the identity on more than its own User takes its
+// write back. Of two at once at least one sees both (the later reader comes
+// after both writes), so the identity is never left on two.
 func (s *Server) commitOIDC(w http.ResponseWriter, r *http.Request, p oidcPending, name string, create bool) {
 	ctx, cancel := context.WithTimeout(r.Context(), 10*time.Second)
 	defer cancel()
@@ -127,14 +129,6 @@ func (s *Server) commitOIDC(w http.ResponseWriter, r *http.Request, p oidcPendin
 	linked := func() {
 		s.writeErr(w, http.StatusConflict, "ALREADY_LINKED", "该身份已绑定账号，请重新登录", nil)
 	}
-	unlock, err := s.lockWrites(ctx, "devpod-oidc-binding-write-lock")
-	if err != nil {
-		slog.Warn("acquire oidc binding lock", "err", err)
-		retry()
-		return
-	}
-	defer unlock()
-
 	existing, err := s.oidcUser(ctx, p.Subject)
 	if err != nil {
 		retry()

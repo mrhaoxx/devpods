@@ -139,6 +139,10 @@ spec:
         - --queue=true
         - --job-max-time-limit={{ .Values.queue.maxTimeLimit }}
         - --job-max-per-user={{ .Values.queue.maxJobsPerUser | default 20 }}
+        {{- if not (or (include "devpod.telemetry.on" $) (dig "enabled" false (.Values.reservation | default dict))) }}
+        # the replica that schedules holds a Lease there
+        - --leader-election-namespace={{ .Values.namespaces.system }}
+        {{- end }}
         {{- end }}
         {{- if dig "enabled" false (.Values.reservation | default dict) }}
         - --reservations=true
@@ -162,13 +166,15 @@ spec:
         - --reservation-max-duration={{ .Values.reservation.maxDuration }}
         - --reservation-max-advance={{ .Values.reservation.maxAdvance }}
         - --reservation-clear-notice={{ .Values.reservation.clearNotice }}
-        {{- end }}
-        {{- if or $oidc.enabled (include "devpod.webui.election" $) }}
+        {{- if not (include "devpod.telemetry.on" $) }}
+        # the replica that carries them out holds a Lease there
         - --leader-election-namespace={{ .Values.namespaces.system }}
+        {{- end }}
         {{- end }}
         {{- if include "devpod.telemetry.on" $ }}
         - --ingest-listen=:8081
         - --ingest-key-file=/etc/devpod/ingest/key
+        - --leader-election-namespace={{ .Values.namespaces.system }}
         - --ingest-service=devpod-webui-ingest
         - --idle-cpu-pct={{ .Values.telemetry.idle.cpuPct }}
         - --idle-gpu-pct={{ .Values.telemetry.idle.gpuPct }}
