@@ -40,6 +40,9 @@ type Session struct {
 	User  string
 	Admin bool
 	Via   string
+	// CalendarDetails includes the holder's display name and booking channel
+	// on visible calendar rows for a personal access token.
+	CalendarDetails bool
 	// Ref is the console's own record of the caller (a token's limits
 	// among it): a mode hands the Session back to Host untouched, and Host
 	// judges by Ref.

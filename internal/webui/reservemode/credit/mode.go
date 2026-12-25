@@ -119,8 +119,8 @@ func (s *Mode) Mine(ctx context.Context, user string) ([]api.NodeReservation, er
 
 // Decorate: what a credit booking adds to the console's view of it —
 // its resource type; to its holder its order, channel and what was paid;
-// to others in the console (not a token) its channel; and the holder's
-// display name.
+// and the channel and holder's display name for browser sessions and
+// calendar requests with personal access tokens.
 func (s *Mode) Decorate(ctx context.Context, row *api.NodeReservation, sess reservemode.Session) map[string]any {
 	out := map[string]any{}
 	if row.Spec.Cluster != "" {
@@ -130,15 +130,16 @@ func (s *Mode) Decorate(ctx context.Context, row *api.NodeReservation, sess rese
 	if kind != "" {
 		out["resourceType"] = kind
 	}
+	showDetails := sess.Via == "" || sess.CalendarDetails
 	switch {
 	case kind != "" && row.Spec.User == sess.User:
 		out["bookingId"] = row.Annotations[creditIDKey]
 		out["channel"] = row.Annotations[creditChannelKey]
 		out["paidUnits"] = paidOf(row)
-	case kind != "" && sess.Via == "":
+	case kind != "" && showDetails:
 		out["channel"] = row.Annotations[creditChannelKey]
 	}
-	if sess.Via == "" {
+	if showDetails {
 		if name := s.displayName(ctx, row.Spec.User); name != "" {
 			out["displayName"] = name
 		}

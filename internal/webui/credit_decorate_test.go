@@ -5,11 +5,60 @@
 package webui_test
 
 import (
+	"context"
 	"fmt"
 	"net/http"
+	"net/http/httptest"
 	"testing"
 	"time"
+
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+
+	api "github.com/mrhaoxx/devpod/api/v1alpha1"
 )
+
+func TestCreditCalendarTokenShowsDisplayNameAndChannel(t *testing.T) {
+	s, sm, now, node := rsvRig(t, "credit-token-calendar")
+	creditOn(t, s)
+	const holder, viewer = "calendar-holder", "calendar-viewer"
+	const holderName, viewerName = "预约用户", "查看用户"
+	for name, displayName := range map[string]string{holder: holderName, viewer: viewerName} {
+		user := &api.User{ObjectMeta: metav1.ObjectMeta{Name: name}, Spec: api.UserSpec{DisplayName: displayName}}
+		if err := k8sClient.Create(context.Background(), user); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	srv := httptest.NewServer(s.Routes())
+	defer srv.Close()
+	token := apiCall(t, srv, "POST", "/api/me/tokens", forge(sm, viewer, false),
+		`{"name":"calendar","scopes":["reservations:read"]}`, http.StatusCreated)["token"].(string)
+	start := now.Truncate(time.Hour).Add(time.Hour)
+	if code, out := creditBook(t, s, forge(sm, holder, false), node, start, start.Add(time.Hour),
+		map[string]any{"purpose": "calendar test", "resourceType": "gpu", "requestId": "calendar-test"}); code != http.StatusCreated {
+		t.Fatalf("book: %d %+v", code, out)
+	}
+
+	var items []any
+	waitFor(t, func() bool {
+		out := apiCall(t, srv, "GET", "/api/reservations?mode=credit", token, "", http.StatusOK)
+		items = out["items"].([]any)
+		return len(items) == 1
+	})
+	row := items[0].(map[string]any)
+	if row["user"] != holder || row["displayName"] != holderName || row["channel"] != "priority" {
+		t.Fatalf("token calendar entry: %v", row)
+	}
+	for _, field := range []string{"bookingId", "paidUnits"} {
+		if _, ok := row[field]; ok {
+			t.Fatalf("another user's calendar entry exposes %s", field)
+		}
+	}
+	me := apiCall(t, srv, "GET", "/api/me", token, "", http.StatusOK)
+	if _, ok := me["displayName"]; ok {
+		t.Fatal("/api/me exposes the token owner's display name")
+	}
+}
 
 // TestCreditDecorateReadsEachHolderOnce: a timeline of a holder's several
 // bookings reads their User (for the display name) once, not per row.
