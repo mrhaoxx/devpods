@@ -342,6 +342,18 @@ describe("shared reservation credit", () => {
     expect(screen.getByRole("button", { name: "确认预约 · 2 台" })).toBeTruthy();
   });
 
+  it("labels the hourly headers by working time without a price, including evenings and weekends", async () => {
+    stubFetch(stubs);
+    renderWithProviders(<CreditReservationsPage />);
+    const slider = await screen.findByRole("slider", { name: "浏览预约时段" });
+    expect(screen.getByRole("button", { name: /^11\/12\s*10:00\s*白天$/, pressed: true })).toBeTruthy();
+    fireEvent.input(slider, { target: { value: "10" } });
+    expect(screen.getByRole("button", { name: /^11\/12\s*20:00\s*白天$/ })).toBeTruthy();
+    expect(screen.getByRole("button", { name: /^11\/12\s*21:00\s*夜间及周末$/ })).toBeTruthy();
+    fireEvent.input(slider, { target: { value: "48" } });
+    expect(screen.getByRole("button", { name: /^11\/14\s*10:00\s*夜间及周末$/ })).toBeTruthy();
+  });
+
   it("browses the calendar by hour and returns to the selected nodes without changing the booking", async () => {
     const calls = stubFetch(stubs);
     renderWithProviders(<CreditReservationsPage />);
@@ -354,6 +366,10 @@ describe("shared reservation credit", () => {
     fireEvent.click(slot("beta", 11));
     fireEvent.click(screen.getByRole("button", { name: "2 小时" }));
     fillPurpose();
+
+    fireEvent.input(slider, { target: { value: "13" } });
+    expect(screen.getByRole("button", { name: /^11\/12\s*23:00/ })).toBeTruthy();
+    expect(screen.getByRole("button", { name: /^11\/13\s*00:00/ })).toBeTruthy();
 
     fireEvent.input(slider, { target: { value: "24" } });
     const row = within(screen.getByRole("group", { name: "alpha/n1 的预约" }));
