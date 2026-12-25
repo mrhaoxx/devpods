@@ -72,13 +72,13 @@ func (s *Mode) Routes(r reservemode.Router) {
 
 func (s *Mode) APIRoutes() []reservemode.APIRoute {
 	return []reservemode.APIRoute{
-		{Pattern: "GET /api/reservations/credit/account", Scope: "reservations:read", Summary: "Your shared credit balance and recent debits and refunds (512 units per credit)"},
+		{Pattern: "GET /api/reservations/credit/account", Scope: "reservations:read", Summary: "Your credit balance, grants and transactions (512 units per credit, ?entries=live skips archived transactions)"},
 		{Pattern: "GET /api/reservations/credit/rules", Scope: "", Summary: "Credit rules: grants, booking windows, the next days' hourly prices, refunds, the credit clusters you reach"},
 		{Pattern: "POST /api/reservations/credit/quote", Scope: "reservations:write", Summary: "Quote a credit booking or edit without reserving"},
 		{Pattern: "POST /api/reservations/credit/book", Scope: "reservations:write", Summary: "Book all targets atomically: {targets:[{cluster,node}], start, end, resourceType, purpose, requestId, quoteId?}"},
 		{Pattern: "PATCH /api/reservations/credit/bookings/{id}", Scope: "reservations:write", Summary: "Change a credit booking: {start?, end?, resourceType?, purpose?, quoteId?}"},
 		{Pattern: "DELETE /api/reservations/credit/bookings/{id}", Scope: "reservations:write", Summary: "Cancel (not begun) or release (under way) a credit booking, refunding what the rules return"},
-		{Pattern: "GET /api/reservations/credit/history", Scope: "reservations:read", Summary: "Your credit bookings, newest first, paged (?limit=&cursor=)"},
+		{Pattern: "GET /api/reservations/credit/history", Scope: "reservations:read", Summary: "Your credit bookings with per-node transactions, newest first, paged (?limit=&cursor=)"},
 		{Pattern: "GET /api/admin/reservations/credit/accounts", Scope: "admin:read", Summary: "Credit balances, cumulative usage and current grants by user"},
 		{Pattern: "GET /api/admin/reservations/credit/users/{name}/history", Scope: "admin:read", Summary: "Credit reservation history and transactions for one user"},
 	}

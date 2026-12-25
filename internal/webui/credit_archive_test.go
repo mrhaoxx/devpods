@@ -182,7 +182,35 @@ func TestCreditArchiveRecovery(t *testing.T) {
 			return slices.ContainsFunc(a.Spec.Bookings, func(b api.CreditBooking) bool { return b.ID == id && b.Status.Ended })
 		})
 	}
+	checkDetails := func() {
+		t.Helper()
+		rows := call(user, "GET", mine, "", 200)["items"].([]any)
+		if len(rows) != 2 {
+			t.Fatal(rows)
+		}
+		for _, item := range rows {
+			v := item.(map[string]any)
+			entries := v["entries"].([]any)
+			if len(entries) == 0 || entries[0].(map[string]any)["deltaUnits"] != float64(-768) {
+				t.Fatal(v)
+			}
+			for _, raw := range entries {
+				e := raw.(map[string]any)
+				if e["bookingId"] != v["bookingId"] || e["node"] != v["node"] || e["cluster"] != v["cluster"] {
+					t.Fatal("mixed transactions", v)
+				}
+			}
+			if v["phase"] == "Cancelled" {
+				if len(entries) != 2 || entries[1].(map[string]any)["deltaUnits"] != float64(768) {
+					t.Fatal(v)
+				}
+			} else if len(entries) != 1 {
+				t.Fatal(v)
+			}
+		}
+	}
 	endedBy(first)
+	checkDetails()
 	fail("create")
 	a := get()
 	if a.Spec.Pending == nil || len(a.Spec.Bookings) != 2 || len(a.Spec.Entries) != 3 {
@@ -202,10 +230,12 @@ func TestCreditArchiveRecovery(t *testing.T) {
 	if row.ID != first || row.UserUID != string(u.UID) || row.DisplayName != u.Spec.DisplayName || len(row.Events) != 4 || row.Events[0].ChargedUnits != 768 || len(row.Events[0].Payments) != 2 || row.Events[1].Reservation.Purpose != "changed" || row.Events[2].RefundedUnits != 768 || row.Events[2].ActorUID != string(u.UID) {
 		t.Fatalf("incomplete audit: %+v", row)
 	}
-	if rows := call(user, "GET", mine, "", 200)["items"].([]any); len(rows) != 2 {
-		t.Fatalf("uncommitted read %v", rows)
+	checkDetails()
+	if n := len(call(user, "GET", base+"/account", "", 200)["entries"].([]any)); n != 3 {
+		t.Fatalf("unpublished transactions counted twice: %d", n)
 	}
 	concurrent()
+	checkDetails()
 	a = get()
 	if a.Spec.History == nil || a.Spec.History.Count != 1 || a.Spec.Pending != nil || len(a.Spec.Bookings) != 1 || len(a.Spec.Entries) != 1 || a.Spec.TotalUsedUnits != 768 {
 		t.Fatalf("publish: %+v", a.Spec)
@@ -256,6 +286,10 @@ func TestCreditArchiveRecovery(t *testing.T) {
 	}
 	if got := book(); len(got) != 2 || len(get().Spec.Bookings) != 0 {
 		t.Fatal("recreated an archived order")
+	}
+	checkDetails()
+	if entries := call(user, "GET", base+"/account?entries=live", "", 200)["entries"].([]any); len(entries) != 0 {
+		t.Fatal(entries)
 	}
 	credits := call(user, "GET", base+"/account", "", 200)
 	if credits["usedThisWeekUnits"] != float64(0) || len(credits["entries"].([]any)) != 4 || credits["balanceUnits"] != float64(25*512) {
@@ -437,10 +471,10 @@ func TestCreditArchiveVerification(t *testing.T) {
 	probe := &creditReadProbe{Reader: reader}
 	s.Reader = probe
 	const base, credit = "/api/reservations", "/api/reservations/credit"
-	for _, path := range []string{base + "?mode=credit", credit + "/history?active=1", credit + "/account", base + "/next?mode=credit"} {
+	for _, path := range []string{base + "?mode=credit", credit + "/history?active=1", credit + "/account?entries=live", base + "/next?mode=credit"} {
 		if code, out, _ := w.call(user, "GET", path, ""); code != 200 {
 			t.Fatal(code, out)
-		} else if path == credit+"/account" && out["usedThisWeekUnits"] != float64(a.Spec.TotalUsedUnits) {
+		} else if path == credit+"/account?entries=live" && out["usedThisWeekUnits"] != float64(a.Spec.TotalUsedUnits) {
 			t.Fatal(out)
 		}
 	}

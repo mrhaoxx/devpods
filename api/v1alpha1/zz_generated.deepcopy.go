@@ -2258,13 +2258,6 @@ func (in *UserCreditSpec) DeepCopyInto(out *UserCreditSpec) {
 		*out = make([]CreditReplay, len(*in))
 		copy(*out, *in)
 	}
-	if in.Recent != nil {
-		in, out := &in.Recent, &out.Recent
-		*out = make([]CreditEntry, len(*in))
-		for i := range *in {
-			(*in)[i].DeepCopyInto(&(*out)[i])
-		}
-	}
 	if in.Grants != nil {
 		in, out := &in.Grants, &out.Grants
 		*out = make([]CreditGrant, len(*in))

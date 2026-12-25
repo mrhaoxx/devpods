@@ -139,7 +139,7 @@ describe("shared reservation credit", () => {
     expect(summary.queryByText("本周已使用")).toBeNull();
     expect(summary.queryByText("0.5")).toBeNull();
     expect(await summary.findByText(/alpha、beta 共享/)).toBeTruthy();
-    expect(screen.queryByRole("button", { name: "额度明细" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "发放批次" })).toBeNull();
   });
 
   it("navigates between booking and personal history and loads inline credit details only on the latter", async () => {
@@ -159,7 +159,7 @@ describe("shared reservation credit", () => {
     const mine = await screen.findByRole("link", { name: "我的预约与额度" });
     expect(mine.getAttribute("href")).toBe("/reservations/credit/mine");
     expect(screen.queryByRole("region", { name: "我的预约" })).toBeNull();
-    expect(screen.queryByRole("region", { name: "额度明细" })).toBeNull();
+    expect(screen.queryByRole("region", { name: "发放批次" })).toBeNull();
     const historyCalls = () => calls.filter((c) => c.url.pathname === "/api/reservations/credit/history");
     expect(historyCalls()).toHaveLength(0);
     fireEvent.click(mine);
@@ -173,17 +173,17 @@ describe("shared reservation credit", () => {
     expect(screen.queryByRole("dialog")).toBeNull();
     const summary = within(await screen.findByRole("region", { name: "机时额度" }));
     expect(summary.getByText("25.001953125")).toBeTruthy();
-    const details = within(await screen.findByRole("region", { name: "额度明细" }));
+    const details = within(await screen.findByRole("region", { name: "发放批次" }));
     expect(details.getByText("0.001953125")).toBeTruthy();
-    expect(details.getByText(/alpha \/ n1/)).toBeTruthy();
-    expect(details.getByText("-0.5 Credit")).toBeTruthy();
-    expect(details.getByText("book-1")).toBeTruthy();
+    expect(screen.queryByText("近期收支")).toBeNull();
+    expect(screen.queryByText("-0.5 Credit")).toBeNull();
+    expect(calls.find((c) => c.url.pathname.endsWith("/account"))?.url.searchParams.get("entries")).toBe("live");
     const back = screen.getByRole("link", { name: "去预约" });
     expect(back.getAttribute("href")).toBe("/reservations/credit");
     fireEvent.click(back);
     expect(await screen.findByRole("form", { name: "本次预约" })).toBeTruthy();
     expect(screen.queryByRole("region", { name: "我的预约" })).toBeNull();
-    expect(screen.queryByRole("region", { name: "额度明细" })).toBeNull();
+    expect(screen.queryByRole("region", { name: "发放批次" })).toBeNull();
   });
 
   it("paginates personal Credit reservations ten at a time without stacking rows or selections", async () => {
@@ -551,6 +551,23 @@ describe("shared reservation credit", () => {
     const details = within(await screen.findByRole("dialog"));
     expect(details.getByText("小博（bob）")).toBeTruthy();
     expect(details.getByText("CPU only")).toBeTruthy();
+    expect(details.queryByRole("region", { name: "收支明细" })).toBeNull();
+  });
+
+  it("shows only my selected node’s transactions when opening a multi-node order from the calendar", async () => {
+    const charge = account.entries[0];
+    const entries = [{ ...charge, node: "n2" }, { ...charge, cluster: "beta" }, { ...charge, bookingId: "other" }, charge];
+    stubFetch({
+      ...stubs,
+      "/api/reservations": { items: [r], credit },
+      "/api/reservations/credit/account": { ...account, entries },
+    });
+    renderWithProviders(<CreditReservationsPage />);
+    await screen.findByRole("group", { name: "alpha/n1 的预约" });
+    fireEvent.click(slot("alpha", 12));
+    const ledger = within(await screen.findByRole("region", { name: "收支明细" }));
+    expect(await ledger.findByText("-0.5 Credit")).toBeTruthy();
+    expect(ledger.getAllByRole("listitem")).toHaveLength(1);
   });
 
   it("merges a whole-machine selection without hiding other machines' simultaneous GPU and CPU bookings", async () => {
@@ -673,12 +690,13 @@ describe("shared reservation credit", () => {
 
   it("refreshes history, balance and ledger after releasing a running reservation on the personal page", async () => {
     const active = { ...r, phase: "Active", start: "2026-11-12T02:00:00Z" };
-    const refund = { ...account.entries[0], reason: "refund", deltaUnits: 512 };
+    const charge = { ...account.entries[0], deltaUnits: -768 };
+    const refund = { ...charge, reason: "refund", deltaUnits: 512 };
     let released = false;
     const calls = stubCredit({
       ...stubs,
-      "/api/reservations": () => ({ items: released ? [{ ...active, phase: "Cancelled" }] : [active], credit }),
-      "/api/reservations/credit/account": () => released ? { ...account, balanceUnits: 13313, entries: [refund] } : account,
+      "/api/reservations": () => ({ items: released ? [{ ...active, phase: "Cancelled", paidUnits: 256, entries: [charge, refund] }] : [active], credit }),
+      "/api/reservations/credit/account": () => released ? { ...account, balanceUnits: 13313, entries: [] } : account,
       "POST /api/reservations/credit/quote": { refundUnits: refund.deltaUnits },
       "DELETE /api/clusters/alpha/reservations/credit/bookings/r1": () => {
         released = true;
@@ -695,7 +713,12 @@ describe("shared reservation credit", () => {
     expect(await history.findByText("已取消")).toBeTruthy();
     expect(calls.find((c) => c.method === "DELETE")?.url.searchParams.get("expectedPhase")).toBe("Active");
     expect(await within(screen.getByRole("region", { name: "机时额度" })).findByText("26.001953125")).toBeTruthy();
-    expect(await within(screen.getByRole("region", { name: "额度明细" })).findByText("+1 Credit")).toBeTruthy();
+    fireEvent.click(history.getByRole("button", { name: "详情" }));
+    const ledger = within(await screen.findByRole("region", { name: "收支明细" }));
+    expect(ledger.getAllByRole("listitem").map((item) => item.textContent)).toEqual([
+      "11-12 10:10:00扣费-1.5 Credit", "11-12 10:10:00退款+1 Credit",
+    ]);
+    expect(within(screen.getByRole("dialog")).getByText("0.5 Credit")).toBeTruthy();
   });
 
   it("disables cancellation when the live schedule changes under the dialog", async () => {

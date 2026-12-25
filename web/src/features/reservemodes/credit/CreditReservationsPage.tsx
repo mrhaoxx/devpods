@@ -22,7 +22,7 @@ import { useBulkRun } from "../../../design/BulkToast";
 import { LiveMark } from "../../../design/LiveMark";
 import { dayStart, fmtTime, slotStart } from "./lib";
 import { useNow } from "../../../lib/useNow";
-import { credits, CreditLedger, CreditSummary, useCreditQuote } from "./Credits";
+import { BookingLedger, credits, CreditGrants, CreditSummary, useCreditQuote } from "./Credits";
 import { CreditGuide } from "./CreditGuide";
 import { CreditSchedule } from "./CreditSchedule";
 import { CreditHistory } from "./CreditHistory";
@@ -269,7 +269,7 @@ export function CreditReservationsPage({ view = "schedule" }: { view?: "schedule
       {mine ? (
         <>
           <CreditHistory key={"history-" + filter} cluster={filter} visible={visible} inspect={inspect} edit={edit} release={release} />
-          {clusters.length > 0 && account.data && <CreditLedger account={account.data} />}
+          {clusters.length > 0 && account.data && <CreditGrants account={account.data} />}
         </>
       ) : !nodes.length ? (
         <EmptyState
@@ -303,7 +303,9 @@ export function CreditReservationsPage({ view = "schedule" }: { view?: "schedule
             release([details]);
             inspect(undefined);
           }}
-        />
+        >
+          <BookingLedger booking={details} account={account.data} />
+        </ReservationDetails>
       )}
       {editing && visible(editing) && (
         <ReserveDialog

@@ -64,16 +64,26 @@ func (s *Mode) handleCredits(w http.ResponseWriter, r *http.Request) {
 	if a.Spec.ArchivedWeek == week.Unix() {
 		used = a.Spec.ArchivedUsage
 	}
-	for _, e := range a.Spec.Recent {
-		if s.h.Reaches(r.Context(), sess, e.Cluster) && now.Sub(e.At.Time) <= keptFor {
-			entries = append(entries, e)
+	// Older clients display a combined ledger. The new calendar only
+	// needs unarchived entries; historical details come with their page.
+	liveOnly := r.URL.Query().Get("entries") == "live"
+	if !liveOnly {
+		archived, err := s.recentArchived(r.Context(), a, now)
+		if err != nil {
+			s.writeServerErr(w, creditUnavailable(err))
+			return
+		}
+		for _, e := range archived {
+			if s.h.Reaches(r.Context(), sess, e.Cluster) {
+				entries = append(entries, e)
+			}
 		}
 	}
 	for _, e := range a.Spec.Entries {
 		if !e.At.Time.Before(week) {
 			used -= e.DeltaUnits
 		}
-		if s.h.Reaches(r.Context(), sess, e.Cluster) && now.Sub(e.At.Time) <= keptFor {
+		if s.h.Reaches(r.Context(), sess, e.Cluster) && (liveOnly || now.Sub(e.At.Time) <= keptFor) {
 			entries = append(entries, e)
 		}
 	}
@@ -87,6 +97,46 @@ func (s *Mode) handleCredits(w http.ResponseWriter, r *http.Request) {
 		"totalUsedUnits":    a.Spec.TotalUsedUnits,
 		"entries":           entries,
 	})
+}
+
+// Reconstruct the old account response from published records only.
+// A shard is sealed before its successor is created, so a predecessor
+// cannot contain newer transactions than the successor's creation time.
+func (s *Mode) recentArchived(ctx context.Context, a *api.UserCredit, now time.Time) ([]api.CreditEntry, error) {
+	const limit = 50
+	cutoff := now.Add(-keptFor)
+	var entries []api.CreditEntry
+	seen := make(map[string]bool)
+	for ref := a.Spec.History; ref != nil; {
+		if seen[ref.Name] {
+			return nil, fmt.Errorf("repeated credit history shard %q", ref.Name)
+		}
+		seen[ref.Name] = true
+		h, err := s.historyShard(ctx, a, *ref)
+		if err != nil {
+			return nil, err
+		}
+		// Keep the newest appends first on ties, as in the old cache.
+		for i := int(ref.Count) - 1; i >= 0; i-- {
+			ledger := h.Spec.Records[i].Entries
+			for j := len(ledger) - 1; j >= 0; j-- {
+				if !ledger[j].At.Time.Before(cutoff) {
+					entries = append(entries, ledger[j])
+				}
+			}
+		}
+		sort.SliceStable(entries, func(i, j int) bool { return entries[i].At.Time.After(entries[j].At.Time) })
+		if len(entries) >= limit {
+			entries = entries[:limit]
+			cutoff = entries[limit-1].At.Time
+		}
+		if !h.CreationTimestamp.IsZero() && h.CreationTimestamp.Time.Before(cutoff) {
+			break
+		}
+		ref = h.Spec.Previous
+	}
+	slices.Reverse(entries)
+	return entries, nil
 }
 
 func creditUnavailable(err error) *serverErr {

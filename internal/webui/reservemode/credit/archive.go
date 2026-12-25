@@ -11,7 +11,6 @@ import (
 	"fmt"
 	"log/slog"
 	"slices"
-	"sort"
 	"time"
 
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -373,13 +372,8 @@ func finishArchive(a *api.UserCredit, p *api.CreditArchivePlan, rows []api.Credi
 		if e.At.Unix() >= week {
 			spec.ArchivedUsage -= e.DeltaUnits
 		}
-		spec.Recent = append(spec.Recent, e)
 		return true
 	})
-	sort.SliceStable(spec.Recent, func(i, j int) bool { return spec.Recent[i].At.Time.Before(spec.Recent[j].At.Time) })
-	if n := len(spec.Recent); n > 50 {
-		spec.Recent = spec.Recent[n-50:]
-	}
 	spec.Pending = nil
 	spec.History = &head
 }

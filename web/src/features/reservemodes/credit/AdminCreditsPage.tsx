@@ -203,9 +203,9 @@ function AuditHistory({ user, view, cluster }: { user: string; view: CreditAudit
       {history.data && !rows.length && <EmptyState title={next ? "本页没有匹配记录，请继续翻页" : `暂无匹配的${tabs[view]}`} />}
       {rows.length > 0 && (
         <ul className="divide-y divide-line overflow-hidden rounded-lg border border-line">
-          {rows.map((row, i) => "entries" in row
-            ? <Transactions key={i} group={row} />
-            : <Booking key={row.id} row={row} />)}
+          {rows.map((row, i) => "id" in row
+            ? <Booking key={row.id} row={row} />
+            : <Transactions key={i} group={row} />)}
         </ul>
       )}
       <Pager page={cursors.length} hasNext={!!next} previous={() => setCursors(cursors.slice(0, -1))}
