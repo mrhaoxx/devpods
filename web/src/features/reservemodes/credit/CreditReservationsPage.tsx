@@ -268,7 +268,15 @@ export function CreditReservationsPage({ view = "schedule" }: { view?: "schedule
       )}
       {mine ? (
         <>
-          <CreditHistory key={"history-" + filter} cluster={filter} visible={visible} inspect={inspect} edit={edit} release={release} />
+          <CreditHistory
+            key={"history-" + filter}
+            user={me.user}
+            clusters={clusters}
+            cluster={filter}
+            inspect={inspect}
+            edit={edit}
+            release={release}
+          />
           {clusters.length > 0 && account.data && <CreditGrants account={account.data} />}
         </>
       ) : !nodes.length ? (
