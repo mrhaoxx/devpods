@@ -54,7 +54,7 @@ export function CopyBlock({ value }: { value: string }) {
       <button
         type="button"
         onClick={() => copy(value)}
-        className="absolute right-2 top-2 rounded border border-line bg-surface px-1.5 py-0.5 text-[11px] text-muted hover:text-accent"
+        className="absolute right-2 top-2 z-10 rounded border border-line bg-surface px-1.5 py-0.5 text-[11px] text-muted hover:text-accent"
       >
         {done ? "已复制" : "复制"}
       </button>

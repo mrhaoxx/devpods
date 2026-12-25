@@ -22,8 +22,9 @@ import { useBulkRun } from "../../../design/BulkToast";
 import { LiveMark } from "../../../design/LiveMark";
 import { dayStart, fmtTime, slotStart } from "./lib";
 import { useNow } from "../../../lib/useNow";
-import { credits, CreditLedger, CreditSummary, useCreditQuote } from "./Credits";
+import { BookingLedger, credits, CreditGrants, CreditSummary, useCreditQuote } from "./Credits";
 import { CreditGuide } from "./CreditGuide";
+import { CreditSkill } from "./CreditSkill";
 import { CreditSchedule } from "./CreditSchedule";
 import { CreditHistory } from "./CreditHistory";
 import { CreditOrderPanel } from "./CreditOrderPanel";
@@ -250,7 +251,10 @@ export function CreditReservationsPage({ view = "schedule" }: { view?: "schedule
               去预约
             </Link>
           ) : (
-            <CreditGuide rules={rules.data} />
+            <>
+              <CreditGuide rules={rules.data} />
+              <CreditSkill me={me} />
+            </>
           )}
         </div>
       </header>
@@ -268,8 +272,16 @@ export function CreditReservationsPage({ view = "schedule" }: { view?: "schedule
       )}
       {mine ? (
         <>
-          <CreditHistory key={"history-" + filter} cluster={filter} visible={visible} inspect={inspect} edit={edit} release={release} />
-          {clusters.length > 0 && account.data && <CreditLedger account={account.data} />}
+          <CreditHistory
+            key={"history-" + filter}
+            user={me.user}
+            clusters={clusters}
+            cluster={filter}
+            inspect={inspect}
+            edit={edit}
+            release={release}
+          />
+          {clusters.length > 0 && account.data && <CreditGrants account={account.data} />}
         </>
       ) : !nodes.length ? (
         <EmptyState
@@ -303,7 +315,9 @@ export function CreditReservationsPage({ view = "schedule" }: { view?: "schedule
             release([details]);
             inspect(undefined);
           }}
-        />
+        >
+          <BookingLedger booking={details} account={account.data} />
+        </ReservationDetails>
       )}
       {editing && visible(editing) && (
         <ReserveDialog

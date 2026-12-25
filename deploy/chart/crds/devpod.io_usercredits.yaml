@@ -401,34 +401,6 @@ spec:
                 - digest
                 - target
                 type: object
-              recent:
-                description: Bounded projection for balance reads. Original entries
-                  live in history.
-                items:
-                  properties:
-                    at:
-                      format: date-time
-                      type: string
-                    bookingId:
-                      type: string
-                    cluster:
-                      type: string
-                    deltaUnits:
-                      format: int64
-                      type: integer
-                    node:
-                      type: string
-                    reason:
-                      type: string
-                  required:
-                  - at
-                  - bookingId
-                  - cluster
-                  - deltaUnits
-                  - node
-                  - reason
-                  type: object
-                type: array
               replays:
                 items:
                   properties:

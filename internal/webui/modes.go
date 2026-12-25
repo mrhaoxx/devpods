@@ -487,6 +487,27 @@ func (h modeHost) RequireAdmin(w http.ResponseWriter, r *http.Request) (reservem
 	sess, ok := h.s.requireAdmin(w, r)
 	return modeSession(sess), ok
 }
+
+func (h modeHost) RequireReservationOwner(ctx context.Context, w http.ResponseWriter, user string) bool {
+	o := h.s.OIDC
+	if o == nil {
+		return true
+	}
+	// Check the current binding once per order, even for CLI and token callers.
+	var u devpodv1alpha1.User
+	err := h.s.Reader.Get(ctx, types.NamespacedName{Name: user}, &u)
+	if err != nil && !apierrors.IsNotFound(err) {
+		slog.Warn("checking reservation owner's OIDC binding", "user", user, "err", err)
+		h.WriteError(w, http.StatusServiceUnavailable, "OIDC_BINDING_UNAVAILABLE", "暂时无法验证预约账号的绑定状态，请稍后重试", nil)
+		return false
+	}
+	if err != nil || !o.hasBinding(&u) {
+		h.WriteError(w, http.StatusForbidden, "OIDC_BINDING_REQUIRED", "预约所属账号尚未绑定"+o.name+"，请先通过网页登录并完成绑定", nil)
+		return false
+	}
+	return true
+}
+
 func (h modeHost) WriteJSON(w http.ResponseWriter, status int, v any) { h.s.writeJSON(w, status, v) }
 func (h modeHost) WriteError(w http.ResponseWriter, status int, code, message string, detail any) {
 	h.s.writeErr(w, status, code, message, detail)

@@ -55,11 +55,16 @@ The login name `devpod` is configurable (`--cli-user`, chart value `gateway.cli.
 | `config share <name> [user…]` / `config public <name> on\|off` | Who may use it besides you (no user: nobody) / open it to everyone signed in. |
 | `config delete <name>` | Delete a config. |
 | `config launch <name> [--set VAR=value]… [--node N]… [--count N] [--dry-run]` | Create DevPods from a config, one per `--node` or `--count` of them. |
-| `credit [account]` | Where the console has the credit reservation mode: your shared credit balance and when each grant expires. |
-| `credit list [--days N]` | Credit bookings from now on (default 14 days ahead). |
-| `credit add <node> --start T (--end T \| --for D) --resource gpu\|cpu\|whole --purpose P [--request-id ID]` | Book all of a credit cluster's node's GPUs, all its CPUs, or the whole machine, for whole hours; prints what was paid. `--request-id` makes a retry the same booking. `<cluster>/<node>` for another cluster. |
-| `credit change <id> [--start T] [--end T] [--resource …] [--purpose P]` | Change a credit booking (the price is quoted again). |
-| `credit cancel <id>…` | Cancel a booking not begun, or release one under way; what the rules refund goes back to your grants. |
+| `credit [account] [--live]` | Your balance and grant expiries. JSON includes usage counters and transactions. `--live` skips archived transactions. |
+| `credit rules` | Credit clusters, server time and opening, pricing and refund rules as JSON. |
+| `credit nodes [--cluster C] [--gpu-model M] [--min-gpus N]` | Reservable Credit machines you may book, with their capacities. |
+| `credit available [--hours H] [--start T] [--end T] [--count N] [--resource R] [--cluster C] [--gpu-model M] [--min-gpus G]` | Find consecutive hours on N nodes (default one, GPU only). Supply both times for an exact interval, or a duration to search from the next whole hour within the available rules. Each match lists candidate nodes, channel and estimated total price for N. Quote selected nodes before booking. |
+| `credit list [--days N] [--node N] [--mine]` | Visible Credit calendar, by default 14 days ahead. Use `--start T` and `--end T` instead of days for a specific interval. |
+| `credit history [--active] [--node N] [--start T] [--end T] [--limit N] [--cursor C]` | Your own bookings, 10 per page at most. JSON includes transactions and the next cursor. |
+| `credit quote <node>… --start T (--end T \| --for D) --resource R [--purpose P]` | Preview a complete order as JSON. For an edit use one node, `--id ID` and the changes. For a refund use one node, `--id ID --release`. |
+| `credit add <node>… --start T (--end T \| --for D) --resource gpu\|cpu\|whole --purpose P [--request-id ID] [--quote-id Q]` | Book all targets together for whole hours. Give nodes as `<cluster>/<node>` across clusters. Reuse the request ID and arguments on a retry. Pass the quote ID to detect changes since the preview. |
+| `credit change <id> [--start T] [--end T] [--resource R] [--purpose P] [--quote-id Q]` | Edit one reservation by its per-node ID. |
+| `credit cancel <id>…` | Cancel a future reservation or release one under way. For one ID, supply all of `--expected-phase`, `--expected-start`, `--expected-end` and `--expected-resource` from the original row to reject a stale cancellation. |
 
 `<name>` is the DevPod's full name as `list` shows it (`alice-a`), except in `create`, where it is the part after your user name.
 

@@ -63,6 +63,14 @@ func TestCreditSharedAcrossClusters(t *testing.T) {
 	creditOn(t, w.s)
 	creditOff(w.s) // the clusters say credit themselves
 	w.h = w.s.Routes()
+	// Basic checks the cached cluster, which can lag a successful mode change.
+	waitForMode := func(cluster, mode string) {
+		w.until(cluster+" in "+mode+" mode in the console cache", func() bool {
+			var c api.Cluster
+			err := w.s.Client.Get(t.Context(), types.NamespacedName{Name: cluster}, &c)
+			return err == nil && c.Spec.ReservationMode == mode
+		})
+	}
 	for name, k := range map[string]client.Client{"a": w.a, "b": w.b} {
 		creditTestNode(t, k, "gpu-01", 8)
 		var c api.Cluster
@@ -74,6 +82,7 @@ func TestCreditSharedAcrossClusters(t *testing.T) {
 		if err := w.a.Update(ctx, &c); err != nil {
 			t.Fatal(err)
 		}
+		waitForMode(name, "credit")
 	}
 	creditTestNode(t, w.a, "cpu-01", 0)
 	w.until("credit nodes", func() bool {
@@ -194,10 +203,12 @@ func TestCreditSharedAcrossClusters(t *testing.T) {
 	check(19 * 512)
 	// Switching stores leaves inactive orders untouched, without reserving the node.
 	call("root", "PATCH", "/api/admin/clusters/a", `{"reservationMode":"basic"}`, 200)
+	waitForMode("a", "basic")
 	const basicRow = `{"node":"gpu-01","start":"2026-12-22T05:00:00Z","end":"2026-12-22T09:00:00Z"}`
 	call("alice", "POST", "/api/clusters/a/reservations", basicRow, 201)
 	old := call("alice", "POST", "/api/clusters/a/reservations", strings.Replace(basicRow, "gpu-01", "cpu-01", 1), 201)
 	call("root", "PATCH", "/api/admin/clusters/a", `{"reservationMode":"credit"}`, 200)
+	waitForMode("a", "credit")
 	call("alice", "PATCH", "/api/clusters/a/reservations/"+old["id"].(string), `{"end":"2026-12-22T10:00:00Z"}`, 409)
 	cpu := strings.ReplaceAll(strings.Replace(firstOnly, "gpu-01", "cpu-01", 1), `"gpu"`, `"cpu"`)
 	cpu = strings.Replace(cpu, "first", "credit-after-switch", 1)
