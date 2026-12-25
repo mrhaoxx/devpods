@@ -41,7 +41,7 @@ export function CreditSkill() {
             <Dialog.Title className="text-base font-semibold">预约 Skill</Dialog.Title>
             <Dialog.Close className="rounded-md border border-line-strong px-2.5 py-1 text-xs hover:bg-sunk">关闭</Dialog.Close>
           </header>
-          <div className="space-y-5 overflow-y-auto overscroll-contain p-4 text-sm leading-relaxed sm:p-5">
+          <div className="relative space-y-5 overflow-y-auto overscroll-contain p-4 text-sm leading-relaxed sm:p-5">
             <Dialog.Description className="text-muted">
               让 AI 助手查找空闲节点、查询 Credit 余额，或帮你预约 GPU、CPU 和整机。也可以改期、取消预约或提前释放资源。
             </Dialog.Description>
