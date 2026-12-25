@@ -24,6 +24,7 @@ import { dayStart, fmtTime, slotStart } from "./lib";
 import { useNow } from "../../../lib/useNow";
 import { BookingLedger, credits, CreditGrants, CreditSummary, useCreditQuote } from "./Credits";
 import { CreditGuide } from "./CreditGuide";
+import { CreditSkill } from "./CreditSkill";
 import { CreditSchedule } from "./CreditSchedule";
 import { CreditHistory } from "./CreditHistory";
 import { CreditOrderPanel } from "./CreditOrderPanel";
@@ -250,7 +251,10 @@ export function CreditReservationsPage({ view = "schedule" }: { view?: "schedule
               去预约
             </Link>
           ) : (
-            <CreditGuide rules={rules.data} />
+            <>
+              <CreditGuide rules={rules.data} />
+              <CreditSkill />
+            </>
           )}
         </div>
       </header>

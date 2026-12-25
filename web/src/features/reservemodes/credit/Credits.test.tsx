@@ -106,6 +106,23 @@ describe("shared reservation credit", () => {
     expect(screen.queryByRole("button", { name: "计费与退款规则" })).toBeNull();
   });
 
+  it("offers the booking skill for this console and links to token settings", async () => {
+    stubFetch(stubs);
+    renderWithProviders(<CreditReservationsPage />);
+    fireEvent.click(await screen.findByRole("button", { name: "预约 Skill" }));
+    const dialog = within(screen.getByRole("dialog", { name: "预约 Skill" }));
+    const download = dialog.getByRole("link", { name: /下载 devpods-credit-booking.zip/ });
+    expect(download.getAttribute("href")).toBe("/skills/download/devpods-credit-booking.zip");
+    expect(download.hasAttribute("download")).toBe(true);
+    expect(dialog.getByRole("link", { name: /账号与凭证/ }).getAttribute("href")).toBe("/settings");
+    expect(dialog.getByText(window.location.origin)).toBeTruthy();
+    for (const scope of ["devpods:read", "reservations:read", "reservations:write"]) {
+      expect(dialog.getByText(scope)).toBeTruthy();
+    }
+    fireEvent.click(dialog.getByRole("button", { name: "关闭" }));
+    expect(screen.queryByRole("dialog", { name: "预约 Skill" })).toBeNull();
+  });
+
   it("uses the server's custom credit policy in the guide", async () => {
     const creditPolicy = {
       ...rules.creditPolicy, weeklyUnits: 37 * 512, validityDays: 14, dailyOpen: 17, workingStart: 9, workingEnd: 20,

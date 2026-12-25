@@ -1,0 +1,4 @@
+interface:
+  display_name: "DevPods Credit Booking"
+  short_description: "Find and reserve DevPods Credit nodes"
+  default_prompt: "Use $devpods-credit-booking to find available Credit nodes for my workload."
