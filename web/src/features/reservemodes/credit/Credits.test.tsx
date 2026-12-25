@@ -139,7 +139,7 @@ describe("shared reservation credit", () => {
     expect(summary.queryByText("本周已使用")).toBeNull();
     expect(summary.queryByText("0.5")).toBeNull();
     expect(await summary.findByText(/alpha、beta 共享/)).toBeTruthy();
-    expect(screen.queryByRole("button", { name: "发放批次" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Credit 详情" })).toBeNull();
   });
 
   it("navigates between booking and personal history and loads inline credit details only on the latter", async () => {
@@ -159,7 +159,7 @@ describe("shared reservation credit", () => {
     const mine = await screen.findByRole("link", { name: "我的预约与额度" });
     expect(mine.getAttribute("href")).toBe("/reservations/credit/mine");
     expect(screen.queryByRole("region", { name: "我的预约" })).toBeNull();
-    expect(screen.queryByRole("region", { name: "发放批次" })).toBeNull();
+    expect(screen.queryByRole("region", { name: "Credit 详情" })).toBeNull();
     const historyCalls = () => calls.filter((c) => c.url.pathname === "/api/reservations/credit/history");
     expect(historyCalls()).toHaveLength(0);
     fireEvent.click(mine);
@@ -173,8 +173,9 @@ describe("shared reservation credit", () => {
     expect(screen.queryByRole("dialog")).toBeNull();
     const summary = within(await screen.findByRole("region", { name: "机时额度" }));
     expect(summary.getByText("25.001953125")).toBeTruthy();
-    const details = within(await screen.findByRole("region", { name: "发放批次" }));
+    const details = within(await screen.findByRole("region", { name: "Credit 详情" }));
     expect(details.getByText("0.001953125")).toBeTruthy();
+    expect(details.queryByRole("navigation")).toBeNull();
     expect(screen.queryByText("近期收支")).toBeNull();
     expect(screen.queryByText("-0.5 Credit")).toBeNull();
     expect(calls.find((c) => c.url.pathname.endsWith("/account"))?.url.searchParams.get("entries")).toBe("live");
@@ -183,7 +184,38 @@ describe("shared reservation credit", () => {
     fireEvent.click(back);
     expect(await screen.findByRole("form", { name: "本次预约" })).toBeTruthy();
     expect(screen.queryByRole("region", { name: "我的预约" })).toBeNull();
-    expect(screen.queryByRole("region", { name: "发放批次" })).toBeNull();
+    expect(screen.queryByRole("region", { name: "Credit 详情" })).toBeNull();
+  });
+
+  it("pages grants by expiry independently of personal reservations", async () => {
+    const grants = Array.from({ length: 43 }, (_, i) => ({
+      issuedAt: new Date(midnight - i * HOUR).toISOString(),
+      expiresAt: new Date(midnight + (48 - i) * HOUR).toISOString(),
+      remainingUnits: (43 - i) * 512,
+    }));
+    const calls = stubCredit({
+      ...stubs,
+      "/api/reservations/credit/account": { ...account, grants },
+      "/api/reservations/credit/history": { items: [r], next: "page/2" },
+    });
+    renderMine();
+    const batches = within(await screen.findByRole("region", { name: "Credit 详情" }));
+    const history = within(await screen.findByRole("navigation", { name: "预约翻页" }));
+    const previous = batches.getByRole("button", { name: "上一页" }) as HTMLButtonElement;
+    const next = batches.getByRole("button", { name: "下一页" }) as HTMLButtonElement;
+    const amounts = () => batches.getAllByRole("row").slice(1).map((row) => Number(row.lastElementChild?.textContent));
+    expect(previous.disabled).toBe(true);
+    for (let page = 1; page <= 4; page++) {
+      expect(batches.getByText(`第 ${page} 页`)).toBeTruthy();
+      expect(amounts()).toEqual(Array.from({ length: 10 }, (_, i) => (page - 1) * 10 + i + 1));
+      fireEvent.click(next);
+    }
+    expect(amounts()).toEqual([41, 42, 43]);
+    expect(next.disabled).toBe(true);
+    fireEvent.click(previous);
+    expect(batches.getByText("第 4 页")).toBeTruthy();
+    expect(history.getByText("第 1 页")).toBeTruthy();
+    expect(calls.filter((c) => c.url.pathname.endsWith("/account"))).toHaveLength(1);
   });
 
   it("paginates personal Credit reservations ten at a time without stacking rows or selections", async () => {

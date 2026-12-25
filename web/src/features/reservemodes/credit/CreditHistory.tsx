@@ -6,7 +6,7 @@ import { Button } from "../../../design/Button";
 import { EmptyState } from "../../../design/EmptyState";
 import { Notice } from "../../../design/Form";
 import { fmtAmount, fmtTime } from "./lib";
-import { credits } from "./Credits";
+import { creditPageSize, credits, Pager } from "./Credits";
 import { live, nodeKey } from "./creditSlots";
 import { phaseLabel } from "../basic/ReservationDetails";
 
@@ -28,7 +28,7 @@ export function CreditHistory({
   const cursor = cursors.at(-1);
   const history = useQuery({
     queryKey: ["reservations", "mine", "credit", cluster, cursor],
-    queryFn: () => listMyReservations(cursor, 10, "credit", cluster),
+    queryFn: () => listMyReservations(cursor, creditPageSize, "credit", cluster),
     refetchInterval: 30_000,
     retry: false,
   });
@@ -58,9 +58,9 @@ export function CreditHistory({
       {!rows.length ? (
         <EmptyState title={history.isLoading ? "加载中…" : "暂无配额预约"} />
       ) : (
-        <div className="relative max-h-[45dvh] overflow-auto">
+        <div className="relative overflow-x-auto">
           <table aria-label="我的预约" className="w-full text-left text-xs whitespace-nowrap max-md:block">
-            <thead className="sticky top-0 z-10 border-y border-line bg-paper text-muted max-md:sr-only">
+            <thead className="border-y border-line bg-paper text-muted max-md:sr-only">
               <tr>
                 {["节点", "资源", "预约时间（北京时间）", "预约方式", "实付 / Credit", "状态", "操作"].map((label) => (
                   <th key={label} className="px-4 py-2 font-medium">
@@ -133,17 +133,13 @@ export function CreditHistory({
           </table>
         </div>
       )}
-      {(cursors.length > 1 || next) && (
-        <nav aria-label="预约翻页" className="flex items-center justify-center gap-3 border-t border-line p-2">
-          <Button disabled={cursors.length === 1} onClick={() => changePage(cursors.slice(0, -1))}>
-            上一页
-          </Button>
-          <span className="text-xs text-muted" aria-live="polite">第 {cursors.length} 页</span>
-          <Button disabled={!next} onClick={() => next && changePage([...cursors, next])}>
-            下一页
-          </Button>
-        </nav>
-      )}
+      <Pager
+        label="预约翻页"
+        page={cursors.length}
+        hasNext={!!next}
+        previous={() => changePage(cursors.slice(0, -1))}
+        next={() => next && changePage([...cursors, next])}
+      />
     </section>
   );
 }
