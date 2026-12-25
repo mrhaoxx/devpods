@@ -233,11 +233,13 @@ describe("shared reservation credit", () => {
     const next = await history.findByRole("button", { name: "下一页" });
     expect(history.getAllByRole("checkbox")).toHaveLength(5);
     fireEvent.click(history.getAllByRole("checkbox")[0]);
-    expect(history.getByRole("button", { name: "取消所选（1）" })).toBeTruthy();
+    expect(history.getByRole("button", { name: "取消或提前释放所选（1）" })).toBeTruthy();
+    fireEvent.click(history.getAllByRole("checkbox")[1]);
+    expect(history.getByRole("button", { name: "取消或提前释放所选（2）" })).toBeTruthy();
     fireEvent.click(next);
     expect(history.getByText("alpha/n6")).toBeTruthy();
     expect(history.getAllByRole("checkbox")).toHaveLength(5);
-    expect(history.queryByRole("button", { name: /取消所选/ })).toBeNull();
+    expect(history.queryByRole("button", { name: /取消或提前释放所选/ })).toBeNull();
     fireEvent.click(next);
     expect(history.getByText("alpha/n11")).toBeTruthy();
     expect(history.getAllByRole("checkbox")).toHaveLength(1);
@@ -247,7 +249,7 @@ describe("shared reservation credit", () => {
     fireEvent.click(history.getByRole("button", { name: "上一页" }));
     expect(history.getByText("alpha/n1")).toBeTruthy();
     expect(history.getAllByRole("checkbox")).toHaveLength(5);
-    expect(history.queryByRole("button", { name: /取消所选/ })).toBeNull();
+    expect(history.queryByRole("button", { name: /取消或提前释放所选/ })).toBeNull();
     const pages = calls.filter((c) => c.url.pathname === "/api/reservations/credit/history");
     expect(pages.length).toBeGreaterThanOrEqual(2);
     expect(pages.every((c) => c.url.searchParams.get("limit") === "10")).toBe(true);
@@ -278,9 +280,9 @@ describe("shared reservation credit", () => {
     expect(beta.getByText("0.5")).toBeTruthy();
     expect(beta.getByRole("button", { name: "修改" })).toBeTruthy();
     fireEvent.click(beta.getByRole("checkbox"));
-    expect(history.getByRole("button", { name: "取消所选（1）" })).toBeTruthy();
+    expect(history.getByRole("button", { name: "取消或提前释放所选（1）" })).toBeTruthy();
     fireEvent.click(history.getByRole("button", { name: "收起" }));
-    expect(history.queryByRole("button", { name: /取消所选/ })).toBeNull();
+    expect(history.queryByRole("button", { name: /取消或提前释放所选/ })).toBeNull();
     fireEvent.click(history.getByRole("button", { name: "下一页" }));
     expect(history.getAllByRole("row")).toHaveLength(6);
     expect(history.getByText("alpha/single-4")).toBeTruthy();

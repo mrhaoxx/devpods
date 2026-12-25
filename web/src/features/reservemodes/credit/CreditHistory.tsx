@@ -142,7 +142,7 @@ export function CreditHistory({
         <h2 className="text-sm font-semibold">我的预约</h2>
         {!!selected.length && (
           <Button variant="danger" onClick={() => release(selected)}>
-            取消所选（{selected.length}）
+            取消或提前释放所选（{selected.length}）
           </Button>
         )}
       </div>
