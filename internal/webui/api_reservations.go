@@ -202,7 +202,7 @@ func (s *Server) handleListReservations(w http.ResponseWriter, r *http.Request) 
 	var listed []reservemode.ListCluster // the clusters of the mode the caller is shown
 	shown := s.clusterGate(r.Context(), sess)
 	calendarSession := modeSession(sess)
-	calendarSession.CalendarDetails = sess.Token != nil
+	calendarSession.CalendarDetails = sess.Token != nil || sess.Via == "cli"
 	var gs *access.GrantSet
 	var groups map[string]bool
 	if !sess.Admin {

@@ -6,15 +6,18 @@ package webui_test
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"testing"
 	"time"
 
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 	api "github.com/mrhaoxx/devpod/api/v1alpha1"
+	"github.com/mrhaoxx/devpod/internal/gatewaycli"
 )
 
 func TestCreditCalendarTokenShowsDisplayNameAndChannel(t *testing.T) {
@@ -29,6 +32,7 @@ func TestCreditCalendarTokenShowsDisplayNameAndChannel(t *testing.T) {
 		}
 	}
 
+	s.CLIKey = []byte("test-calendar-gateway")
 	srv := httptest.NewServer(s.Routes())
 	defer srv.Close()
 	token := apiCall(t, srv, "POST", "/api/me/tokens", forge(sm, viewer, false),
@@ -53,6 +57,17 @@ func TestCreditCalendarTokenShowsDisplayNameAndChannel(t *testing.T) {
 		if _, ok := row[field]; ok {
 			t.Fatalf("another user's calendar entry exposes %s", field)
 		}
+	}
+	cli := gatewaycli.NewAPI(srv.URL, string(s.CLIKey))
+	raw, err := cli.Do(t.Context(), viewer, "GET", "/api/reservations?mode=credit", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var calendar struct {
+		Items []any `json:"items"`
+	}
+	if err := json.Unmarshal(raw, &calendar); err != nil || !reflect.DeepEqual(items, calendar.Items) {
+		t.Fatalf("SSH and token calendar differ: %s vs %v (%v)", raw, items, err)
 	}
 	me := apiCall(t, srv, "GET", "/api/me", token, "", http.StatusOK)
 	if _, ok := me["displayName"]; ok {

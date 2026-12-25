@@ -120,7 +120,7 @@ func (s *Mode) Mine(ctx context.Context, user string) ([]api.NodeReservation, er
 // Decorate: what a credit booking adds to the console's view of it —
 // its resource type; to its holder its order, channel and what was paid;
 // and the channel and holder's display name for browser sessions and
-// calendar requests with personal access tokens.
+// calendar requests with personal access tokens or the SSH CLI.
 func (s *Mode) Decorate(ctx context.Context, row *api.NodeReservation, sess reservemode.Session) map[string]any {
 	out := map[string]any{}
 	if row.Spec.Cluster != "" {

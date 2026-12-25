@@ -253,7 +253,7 @@ export function CreditReservationsPage({ view = "schedule" }: { view?: "schedule
           ) : (
             <>
               <CreditGuide rules={rules.data} />
-              <CreditSkill />
+              <CreditSkill me={me} />
             </>
           )}
         </div>

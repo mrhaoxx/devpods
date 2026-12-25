@@ -84,7 +84,6 @@ func (s *Server) routes() http.Handler {
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, _ *http.Request) {
 		_, _ = w.Write([]byte("ok"))
 	})
-	mux.HandleFunc("GET /skills/download/devpods-credit-booking.zip", s.handleCreditSkillDownload)
 	mux.HandleFunc("GET /dp/download/{os}/{arch}", s.handleDPDownload)
 	mux.HandleFunc("GET /dp/download/", func(w http.ResponseWriter, _ *http.Request) {
 		s.writeErr(w, http.StatusNotFound, "NOT_FOUND", "the dp program is at /dp/download/<os>/<arch>: "+strings.Join(dpSystems, ", "), nil)

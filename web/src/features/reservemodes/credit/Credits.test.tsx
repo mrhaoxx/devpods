@@ -106,21 +106,67 @@ describe("shared reservation credit", () => {
     expect(screen.queryByRole("button", { name: "计费与退款规则" })).toBeNull();
   });
 
-  it("offers the booking skill for this console and links to token settings", async () => {
+  it("personalizes both AI booking options for the signed-in user's CLI login", async () => {
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    vi.stubGlobal("navigator", { ...navigator, clipboard: { writeText } });
+    stubFetch(stubs);
+    const me = stubMe({ cli: "devpod", ssh: { host: "gw.example.com", port: 2222, loginSuffix: "hpc" } });
+    renderWithProviders(<CreditReservationsPage />, { me });
+    fireEvent.click(await screen.findByRole("button", { name: "AI 预约" }));
+    const dialog = within(screen.getByRole("dialog", { name: "AI 预约" }));
+    const base = "ssh -p 2222 alice+devpod+hpc@gw.example.com";
+    expect(dialog.getByRole("radio", { name: /今晚/, checked: true })).toBeTruthy();
+    for (const [name, command] of [
+      [/今晚/, "credit available --resource gpu --gpu-model H20 --hours 1"],
+      [/两台 H20/, "credit available --resource whole --gpu-model H20 --count 2 --hours 8"],
+      [/本周/, "credit history"],
+    ] as const) {
+      fireEvent.click(dialog.getByRole("radio", { name }));
+      const preview = dialog.getByText(/help credit/).textContent!;
+      expect(preview).toMatch(name);
+      expect(preview).toContain(`${base} help credit`);
+      expect(preview).toContain(`${command} --json`);
+      fireEvent.click(dialog.getByRole("button", { name: "复制提示词" }));
+      expect(writeText).toHaveBeenLastCalledWith(preview);
+      await dialog.findByRole("button", { name: "已复制" });
+    }
+    const download = dialog.getByRole("link", { name: "下载 Skill" });
+    expect(download.getAttribute("download")).toBe("SKILL.md");
+    const markdown = decodeURIComponent(download.getAttribute("href")!.split(",")[1]);
+    expect(markdown).toMatch(/^---\nname: devpods-credit-booking/);
+    expect(markdown).toContain(`${base} credit available`);
+    expect(markdown).not.toMatch(/DEVPOD_TOKEN|ssh devpod |devpods_credit.py/);
+    expect(dialog.getByRole("link", { name: /账号与凭证/ }).getAttribute("href")).toBe("/settings");
+    fireEvent.click(dialog.getByRole("button", { name: "关闭" }));
+    expect(screen.queryByRole("dialog", { name: "AI 预约" })).toBeNull();
+  });
+
+  it("updates the skill when switching gateways and omits the cluster suffix", async () => {
+    stubFetch(stubs);
+    const { quota, usage } = stubMe();
+    const me = stubMe({ cli: "dp", ssh: { host: "", port: 22 }, clusters: {
+      alpha: { quota, usage, ssh: { host: "first.example", port: 22, loginSuffix: "alpha" } },
+      beta: { quota, usage, ssh: { host: "second.example", port: 2022 } },
+    } });
+    renderWithProviders(<CreditReservationsPage />, { me });
+    fireEvent.click(await screen.findByRole("button", { name: "AI 预约" }));
+    const dialog = within(screen.getByRole("dialog", { name: "AI 预约" }));
+    const content = () => decodeURIComponent(dialog.getByRole("link", { name: "下载 Skill" }).getAttribute("href")!);
+    expect(content()).toContain("ssh alice+dp@first.example help credit");
+    fireEvent.click(dialog.getByRole("radio", { name: /两台 H20/ }));
+    fireEvent.change(dialog.getByRole("combobox"), { target: { value: "1" } });
+    expect(dialog.getByText(/ssh -p 2022 alice\+dp@second.example/).textContent).toContain("--resource whole");
+    expect(content()).toContain("ssh -p 2022 alice+dp@second.example help credit");
+    expect(content()).not.toContain("first.example");
+  });
+
+  it("does not offer unusable instructions when SSH CLI is disabled", async () => {
     stubFetch(stubs);
     renderWithProviders(<CreditReservationsPage />);
-    fireEvent.click(await screen.findByRole("button", { name: "预约 Skill" }));
-    const dialog = within(screen.getByRole("dialog", { name: "预约 Skill" }));
-    const download = dialog.getByRole("link", { name: /下载 devpods-credit-booking.zip/ });
-    expect(download.getAttribute("href")).toBe("/skills/download/devpods-credit-booking.zip");
-    expect(download.hasAttribute("download")).toBe(true);
-    expect(dialog.getByRole("link", { name: /账号与凭证/ }).getAttribute("href")).toBe("/settings");
-    expect(dialog.getByText(window.location.origin)).toBeTruthy();
-    for (const scope of ["devpods:read", "reservations:read", "reservations:write"]) {
-      expect(dialog.getByText(scope)).toBeTruthy();
-    }
-    fireEvent.click(dialog.getByRole("button", { name: "关闭" }));
-    expect(screen.queryByRole("dialog", { name: "预约 Skill" })).toBeNull();
+    fireEvent.click(await screen.findByRole("button", { name: "AI 预约" }));
+    expect(screen.getByText(/没有可用的 SSH/)).toBeTruthy();
+    expect(screen.queryByText("下载 Skill")).toBeNull();
+    expect(screen.queryByText("复制提示词")).toBeNull();
   });
 
   it("uses the server's custom credit policy in the guide", async () => {

@@ -4,6 +4,7 @@ WORKDIR /src/web
 COPY web/package.json web/package-lock.json ./
 RUN npm ci
 COPY web/ ./
+COPY skills/devpods-credit-booking/SKILL.md /src/skills/devpods-credit-booking/SKILL.md
 RUN npm run build
 
 FROM --platform=$BUILDPLATFORM golang:1.26 AS build

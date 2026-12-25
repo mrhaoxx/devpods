@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"io"
 	"net/url"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -20,16 +21,31 @@ import (
 // hours of a machine's cards, cores or all of it, paid from weekly credits
 // that every credit cluster shares. Its own commands, beside reserve.
 
-const creditLong = `credit [account]           your credit balance and when each grant expires
-credit list [--days N]     credit bookings from now on (default 14 days ahead)
-credit add <node> --start T (--end T | --for D) --resource gpu|cpu|whole --purpose P [--request-id ID]
-                           book a node of a credit cluster: all its GPUs, all
-                           its CPUs, or the whole machine (GPU and CPU
-                           bookings of a node may be of different users)
-credit change <id> [--start T] [--end T] [--resource gpu|cpu|whole] [--purpose P]
+const creditLong = `credit [account] [--live]  your credit balance and when each grant expires
+credit rules               clusters, clock, hourly prices and opening times
+credit nodes [--gpu-model M] [--min-gpus N]    your reservable Credit nodes
+credit available [--start T] [--end T] [--hours N] [--count N] [--resource gpu|cpu|whole]
+                 [--gpu-model M] [--min-gpus N] [--cluster C]
+                           find N consecutive hours within a window, or check
+                           an exact --start and --end without --hours. Defaults:
+                           one GPU-only node, next whole hour through the rules'
+                           horizon. Estimates only; quote selected nodes together.
+credit list [--days N | --start T --end T] [--node N] [--mine]
+                           calendar (default 14 days ahead)
+credit history [--active] [--node N] [--start T] [--end T] [--cursor C] [--limit N]
+                           your bookings and their transactions, up to 10 per page
+credit quote <node>… --start T (--end T | --for D) --resource gpu|cpu|whole [--purpose P]
+credit quote <node> --id ID [--start T] [--end T] [--resource R] [--purpose P] [--release]
+                           preview an order, an edit or a refund without booking
+credit add <node>… --start T (--end T | --for D) --resource gpu|cpu|whole --purpose P [--request-id ID] [--quote-id Q]
+                           book all named nodes together, GPUs, CPUs or the whole machine
+credit change <id> [--start T] [--end T] [--resource gpu|cpu|whole] [--purpose P] [--quote-id Q]
 credit cancel <id>…        cancel one not begun, release one under way
-                           (what the rules refund goes back to your grants)
+                           for a single id guard against changes with all four:
+                           --expected-phase P --expected-start T --expected-end T --expected-resource R
 
+Use --json for the full response. Use the per-node id for edits and releases.
+--quote-id checks the quote for the same arguments, including the purpose.
 Times are whole hours in the console's time zone: 2026-11-14T09:00 or
 09:00 (today), an RFC 3339 time, now, or +2h from now; --for 4h instead of
 --end. --purpose (one line, at most 200 characters) is required on add.
@@ -41,11 +57,13 @@ const creditCredit = 512 // units in a credit
 func creditCommands() []*command {
 	return []*command{
 		{name: "credit", aliases: []string{"credits"}, origin: true,
-			args:  "[account | list [--days N] | add <node> --start T (--end T | --for D) --resource gpu|cpu|whole --purpose P [--request-id ID] | change <id> [--start T] [--end T] [--resource gpu|cpu|whole] [--purpose P] | cancel <id>…] [--cluster C]",
-			brief: "[account|list|add|change|cancel …]",
-			short: "credit reservations: your balance, list, book a node, change or cancel a booking",
+			args:  "[account|rules|nodes|available|list|history|quote|add|change|cancel …] [--cluster C] [--json]",
+			brief: "[available|list|quote|add|…]",
+			short: "Credit reservations: check nodes, balance and history, quote, book, change or cancel",
 			long:  creditLong,
-			vals:  []string{"start", "end", "for", "days", "purpose", "resource", "request-id"}, run: runCredit},
+			bools: []string{"mine", "active", "release", "live"},
+			vals: []string{"gpu-model", "min-gpus", "hours", "count", "start", "end", "for", "days", "purpose", "resource", "request-id", "quote-id", "node", "limit", "cursor", "id",
+				"expected-start", "expected-end", "expected-phase", "expected-resource"}, run: runCredit},
 	}
 }
 
@@ -56,10 +74,19 @@ type creditBooking struct {
 	PaidUnits    *int64 `json:"paidUnits"`
 }
 
-func creditRules(e *Env, cluster string) (*reserveRules, error) {
-	var r reserveRules
-	_, err := call(e, "GET", scoped(e, cluster, "/api/reservations/credit/rules"), nil, &r)
-	return &r, err
+type creditPolicy struct {
+	reserveRules
+	Clusters []string     `json:"clusters"`
+	Hours    []creditHour `json:"creditHours"`
+	Policy   struct {
+		PriorityAdvance int64 `json:"priorityAdvanceSeconds"`
+	} `json:"creditPolicy"`
+}
+
+func creditRules(e *Env, cluster string) (*creditPolicy, []byte, error) {
+	var r creditPolicy
+	raw, err := call(e, "GET", scoped(e, cluster, "/api/reservations/credit/rules"), nil, &r)
+	return &r, raw, err
 }
 
 func credits(units int64) string {
@@ -85,10 +112,49 @@ func runCredit(e *Env, a *parsed) int {
 	if len(a.pos) > 0 {
 		verb, rest = a.pos[0], a.pos[1:]
 	}
-	if _, ok := a.val["request-id"]; ok && verb != "add" {
-		return usage(e, c, "--request-id applies to credit add")
+	// Reject misplaced guards instead of silently issuing a different operation.
+	flags := map[string]string{
+		"account": "live", "balance": "live",
+		"list": "start end days mine node", "ls": "start end days mine node",
+		"history":   "start end node cursor limit active",
+		"nodes":     "gpu-model min-gpus",
+		"available": "start end resource hours count gpu-model min-gpus",
+		"add":       "start end for purpose resource request-id quote-id",
+		"quote":     "start end for purpose resource id release",
+		"change":    "start end purpose resource quote-id",
+		"cancel":    "expected-phase expected-start expected-end expected-resource",
+	}
+	flags["rm"] = flags["cancel"]
+	allowed := strings.Fields(flags[verb])
+	for flag, values := range a.all {
+		if len(values) != 1 || !slices.Contains(allowed, flag) || (flag != "purpose" && strings.TrimSpace(values[0]) == "") {
+			return usage(e, c, "invalid --"+flag+" for credit "+verb)
+		}
+	}
+	for flag := range a.has {
+		if !slices.Contains(allowed, flag) {
+			return usage(e, c, "invalid --"+flag+" for credit "+verb)
+		}
+	}
+	// An in-pod dp command can be invoked by a collaborator of the owner.
+	// Keep the new inventory and private history queries out of that session.
+	if e.Origin != nil && (verb == "nodes" || verb == "available" || verb == "history" || a.has["mine"]) {
+		return fail(e, errors.New("use the SSH CLI for this Credit query"))
+	}
+	if len(rest) > 0 && !slices.Contains([]string{"quote", "add", "change", "cancel", "rm"}, verb) {
+		return usage(e, c, "unexpected arguments to credit "+verb)
 	}
 	switch verb {
+	case "rules", "nodes", "available":
+		rules, raw, err := creditRules(e, "")
+		if err != nil {
+			return fail(e, err)
+		}
+		if verb == "rules" {
+			printJSON(e, raw)
+			return ExitOK
+		}
+		return creditNodes(e, a, rules, verb == "available")
 	case "account", "balance":
 		var account struct {
 			BalanceUnits int64 `json:"balanceUnits"`
@@ -98,7 +164,11 @@ func runCredit(e *Env, a *parsed) int {
 				ExpiresAt      time.Time `json:"expiresAt"`
 			} `json:"grants"`
 		}
-		raw, err := call(e, "GET", "/api/reservations/credit/account", nil, &account)
+		path := "/api/reservations/credit/account"
+		if a.has["live"] {
+			path += "?entries=live"
+		}
+		raw, err := call(e, "GET", path, nil, &account)
 		if err != nil {
 			return fail(e, err)
 		}
@@ -111,131 +181,216 @@ func runCredit(e *Env, a *parsed) int {
 			fmt.Fprintf(e.Out, "%s expires %s\n", credits(g.RemainingUnits), g.ExpiresAt.UTC().Format(time.RFC3339))
 		}
 		return ExitOK
-	case "list", "ls":
-		return creditList(e, a)
-	case "add":
-		if len(rest) != 1 {
-			return usage(e, c, "credit add takes one node")
+	case "list", "ls", "history":
+		return creditList(e, a, verb == "history")
+	case "add", "quote", "change":
+		return creditOrder(e, a, verb, rest)
+	case "cancel", "rm":
+		if len(rest) == 0 {
+			return usage(e, c, "credit cancel takes booking ids")
 		}
-		body := map[string]any{}
-		if err := creditResource(a, body); err != nil {
-			return usage(e, c, err.Error())
-		}
-		if body["resourceType"] == nil {
-			return usage(e, c, "give --resource gpu, cpu or whole")
-		}
-		if strings.TrimSpace(a.val["purpose"]) == "" {
-			return usage(e, c, "--purpose is required for credit reservations")
-		}
-		cluster, node := splitRef(rest[0])
-		if cluster == "" {
-			cluster = e.Cluster
-		}
-		r, err := creditRules(e, cluster)
-		if err != nil {
-			return fail(e, err)
-		}
-		start, end, err := period(e, r, a, true)
-		if err != nil {
-			return usage(e, c, err.Error())
-		}
-		id := a.val["request-id"]
-		if id == "" {
-			id = rand.Text()
-		}
-		target := map[string]string{"node": node}
-		if cluster != "" {
-			target["cluster"] = cluster
-		}
-		body["targets"] = []map[string]string{target}
-		body["start"], body["end"] = start.UTC().Format(time.RFC3339), end.UTC().Format(time.RFC3339)
-		body["purpose"], body["requestId"] = a.val["purpose"], id
-		var out struct {
-			Items []creditBooking `json:"items"`
-		}
-		raw, err := call(e, "POST", "/api/reservations/credit/book", body, &out)
-		if err != nil {
-			return fail(e, err)
-		}
-		if a.json {
-			printJSON(e, raw)
-			return ExitOK
-		}
-		for _, v := range out.Items {
-			fmt.Fprintf(e.Out, "reserved %s (%s) %s – %s (id %s)\n", node, v.ResourceType, v.Start.In(r.loc()).Format("2006-01-02 15:04"), v.End.In(r.loc()).Format("15:04 MST"), joinRef(cluster, v.ID))
-			if v.PaidUnits != nil {
-				fmt.Fprintf(e.Out, "paid: %s credits\n", credits(*v.PaidUnits))
+		q := url.Values{}
+		for field, param := range map[string]string{"expected-phase": "expectedPhase", "expected-start": "expectedStart", "expected-end": "expectedEnd", "expected-resource": "expectedResourceType"} {
+			if v, ok := a.val[field]; ok {
+				q.Set(param, v)
 			}
 		}
-		return ExitOK
-	case "change":
-		if len(rest) != 1 {
-			return usage(e, c, "credit change takes one booking id")
+		suffix := ""
+		if len(q) > 0 {
+			if len(q) != 4 || len(rest) != 1 {
+				return usage(e, c, "guarded cancellation takes one booking id and all four --expected-* flags")
+			}
+			suffix = "?" + q.Encode()
 		}
-		cluster, id := splitRef(rest[0])
-		r, err := creditRules(e, cluster)
-		if err != nil {
-			return fail(e, err)
+		a.pos = rest
+		return each(e, a, c, "cancelled", func(ref string) (string, error) {
+			cluster, id := splitRef(ref)
+			_, err := call(e, "DELETE", scoped(e, cluster, "/api/reservations/credit/bookings/"+url.PathEscape(id))+suffix, nil, nil)
+			return "", err
+		})
+	}
+	return usage(e, c, fmt.Sprintf("unknown credit command %q", verb))
+}
+
+// A quote and its write must describe the same targets, period and purpose.
+func creditOrder(e *Env, a *parsed, verb string, refs []string) int {
+	c := find("credit")
+	id, editing := a.val["id"]
+	if len(refs) == 0 || (editing || verb == "change") && len(refs) != 1 {
+		return usage(e, c, "give one or more nodes, or a single reference for an edit")
+	}
+	if a.has["release"] && !editing {
+		return usage(e, c, "give --id for an edit or release quote")
+	}
+	body := map[string]any{}
+	if err := creditResource(a, body); err != nil {
+		return usage(e, c, err.Error())
+	}
+	if p, ok := a.val["purpose"]; ok {
+		body["purpose"] = p
+	}
+	if verb == "add" && strings.TrimSpace(a.val["purpose"]) == "" {
+		return usage(e, c, "--purpose is required for credit reservations")
+	}
+	cluster, ref := splitRef(refs[0])
+	r, _, err := creditRules(e, cluster)
+	if err != nil {
+		return fail(e, err)
+	}
+	if verb == "change" || editing {
+		if _, ok := a.val["for"]; ok {
+			return usage(e, c, "use --end for edits")
 		}
-		body := map[string]any{}
 		for _, f := range []string{"start", "end"} {
-			if s, ok := a.val[f]; ok {
-				t, err := when(s, r.loc(), e.Now())
+			if v, ok := a.val[f]; ok {
+				t, err := when(v, r.loc(), e.Now())
 				if err != nil {
 					return usage(e, c, err.Error())
 				}
 				body[f] = t.UTC().Format(time.RFC3339)
 			}
 		}
-		if p, ok := a.val["purpose"]; ok {
-			body["purpose"] = p
-		}
-		if err := creditResource(a, body); err != nil {
-			return usage(e, c, err.Error())
-		}
-		if len(body) == 0 {
+		if verb == "change" && len(body) == 0 {
 			return usage(e, c, "give --start, --end, --resource and/or --purpose")
 		}
+		if editing {
+			body["id"] = id
+			if a.has["release"] {
+				body["release"] = true
+			}
+		}
+	} else {
+		if body["resourceType"] == nil {
+			return usage(e, c, "give --resource gpu, cpu or whole")
+		}
+		start, end, err := period(e, &r.reserveRules, a, true)
+		if err != nil {
+			return usage(e, c, err.Error())
+		}
+		body["start"], body["end"] = start.UTC().Format(time.RFC3339), end.UTC().Format(time.RFC3339)
+	}
+	if q := a.val["quote-id"]; q != "" {
+		body["quoteId"] = q
+	}
+	if verb == "change" {
 		var v creditBooking
-		raw, err := call(e, "PATCH", scoped(e, cluster, "/api/reservations/credit/bookings/"+url.PathEscape(id)), body, &v)
+		raw, err := call(e, "PATCH", scoped(e, cluster, "/api/reservations/credit/bookings/"+url.PathEscape(ref)), body, &v)
 		if err != nil {
 			return fail(e, err)
 		}
 		if a.json {
 			printJSON(e, raw)
-			return ExitOK
+		} else {
+			fmt.Fprintf(e.Out, "%s: now %s – %s, %s\n", refs[0], v.Start.In(r.loc()).Format("2006-01-02 15:04"), v.End.In(r.loc()).Format("15:04 MST"), v.ResourceType)
 		}
-		fmt.Fprintf(e.Out, "%s: now %s – %s, %s\n", rest[0], v.Start.In(r.loc()).Format("2006-01-02 15:04"), v.End.In(r.loc()).Format("15:04 MST"), v.ResourceType)
 		return ExitOK
-	case "cancel", "rm":
-		if len(rest) == 0 {
-			return usage(e, c, "credit cancel takes booking ids")
-		}
-		a.pos = rest
-		return each(e, a, c, "cancelled", func(ref string) (string, error) {
-			cluster, id := splitRef(ref)
-			_, err := call(e, "DELETE", scoped(e, cluster, "/api/reservations/credit/bookings/"+url.PathEscape(id)), nil, nil)
-			return "", err
-		})
 	}
-	return usage(e, c, fmt.Sprintf("unknown credit %q: account, list, add, change or cancel", verb))
-}
-
-func creditList(e *Env, a *parsed) int {
-	days := 14
-	if s, ok := a.val["days"]; ok {
-		n, err := strconv.Atoi(s)
-		if err != nil || n < 1 {
-			return usage(e, find("credit"), "--days takes a number of days")
+	targets := make([]map[string]string, 0, len(refs))
+	for _, v := range refs {
+		cl, n := splitRef(v)
+		if cl == "" {
+			cl = e.Cluster
 		}
-		days = n
+		target := map[string]string{"node": n}
+		if cl != "" {
+			target["cluster"] = cl
+		}
+		targets = append(targets, target)
 	}
-	now := e.Now().UTC()
-	q := url.Values{"mode": {"credit"}, "from": {now.Add(-24 * time.Hour).Format(time.RFC3339)}, "to": {now.Add(time.Duration(days) * 24 * time.Hour).Format(time.RFC3339)}}
-	var list struct {
+	body["targets"] = targets
+	if verb == "quote" {
+		raw, err := call(e, "POST", "/api/reservations/credit/quote", body, nil)
+		if err != nil {
+			return fail(e, err)
+		}
+		printJSON(e, raw)
+		return ExitOK
+	}
+	requestID := a.val["request-id"]
+	if requestID == "" {
+		requestID = rand.Text()
+	}
+	body["requestId"] = requestID
+	var out struct {
 		Items []creditBooking `json:"items"`
 	}
-	raw, err := call(e, "GET", scoped(e, "", "/api/reservations")+"?"+q.Encode(), nil, &list)
+	raw, err := call(e, "POST", "/api/reservations/credit/book", body, &out)
+	if err != nil {
+		return fail(e, err)
+	}
+	if a.json {
+		printJSON(e, raw)
+		return ExitOK
+	}
+	for _, v := range out.Items {
+		fmt.Fprintf(e.Out, "reserved %s (%s) %s – %s (id %s)\n", joinRef(v.Cluster, v.Node), v.ResourceType, v.Start.In(r.loc()).Format("2006-01-02 15:04"), v.End.In(r.loc()).Format("15:04 MST"), joinRef(v.Cluster, v.ID))
+		if v.PaidUnits != nil {
+			fmt.Fprintf(e.Out, "paid: %s credits\n", credits(*v.PaidUnits))
+		}
+	}
+	return ExitOK
+}
+
+func creditList(e *Env, a *parsed, history bool) int {
+	now := e.Now().UTC()
+	q := url.Values{}
+	path := "/api/reservations"
+	if history {
+		path += "/credit/history"
+		for _, f := range []string{"limit", "cursor"} {
+			if v := a.val[f]; v != "" {
+				q.Set(f, v)
+			}
+		}
+		if a.has["active"] {
+			q.Set("active", "1")
+		}
+	} else {
+		days := 14
+		if s, ok := a.val["days"]; ok {
+			n, err := strconv.Atoi(s)
+			if err != nil || n < 1 || a.val["start"] != "" || a.val["end"] != "" {
+				return usage(e, find("credit"), "use a positive --days or an explicit time range")
+			}
+			days = n
+		}
+		q.Set("mode", "credit")
+		if a.has["mine"] {
+			q.Set("mine", "1")
+		}
+		q.Set("from", now.Add(-24*time.Hour).Format(time.RFC3339))
+		q.Set("to", now.Add(time.Duration(days)*24*time.Hour).Format(time.RFC3339))
+	}
+	if node := a.val["node"]; node != "" {
+		q.Set("node", node)
+	}
+	loc := time.Local
+	if !a.json || a.val["start"] != "" || a.val["end"] != "" {
+		r, _, err := creditRules(e, "")
+		if err != nil && (a.val["start"] != "" || a.val["end"] != "") {
+			return fail(e, err)
+		}
+		if err == nil {
+			loc = r.loc()
+		}
+		for k, param := range map[string]string{"start": "from", "end": "to"} {
+			if v := a.val[k]; v != "" {
+				t, err := when(v, loc, now)
+				if err != nil {
+					return usage(e, find("credit"), err.Error())
+				}
+				q.Set(param, t.UTC().Format(time.RFC3339))
+			}
+		}
+	}
+	var list struct {
+		Items []creditBooking `json:"items"`
+		Next  string          `json:"next"`
+	}
+	if len(q) > 0 {
+		path += "?" + q.Encode()
+	}
+	raw, err := call(e, "GET", scoped(e, "", path), nil, &list)
 	if err != nil {
 		return fail(e, err)
 	}
@@ -245,20 +400,17 @@ func creditList(e *Env, a *parsed) int {
 	}
 	var items []creditBooking
 	for _, r := range list.Items {
-		if r.End.After(now) && r.Phase != "Cancelled" {
+		if history || r.End.After(now) && r.Phase != "Cancelled" {
 			items = append(items, r)
 		}
 	}
-	if len(items) == 0 {
+	if len(items) == 0 && !history {
 		fmt.Fprintln(e.Out, "no credit bookings ahead; book a node with `credit add <node> --start T --for D --resource gpu --purpose P`")
 		return ExitOK
 	}
-	r, _ := creditRules(e, "")
-	loc := time.Local
-	if r != nil {
-		loc = r.loc()
+	if !history {
+		sort.Slice(items, func(i, j int) bool { return items[i].Start.Before(items[j].Start) })
 	}
-	sort.Slice(items, func(i, j int) bool { return items[i].Start.Before(items[j].Start) })
 	table(e, "ID\tNODE\tUSER\tSTART\tEND\tRESOURCE\tPAID\tPHASE\tPURPOSE", func(w io.Writer) {
 		for _, v := range items {
 			user, paid := v.User, ""
@@ -272,5 +424,8 @@ func creditList(e *Env, a *parsed) int {
 				v.Start.In(loc).Format("01-02 15:04"), v.End.In(loc).Format("01-02 15:04"), v.ResourceType, paid, v.Phase, v.Purpose)
 		}
 	})
+	if list.Next != "" {
+		fmt.Fprintf(e.Out, "next: --cursor %s\n", list.Next)
+	}
 	return ExitOK
 }
