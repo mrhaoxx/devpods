@@ -10,6 +10,7 @@ import { creditPageSize, credits, Pager } from "./Credits";
 import { live, nodeKey } from "./creditSlots";
 import { phaseLabel } from "../basic/ReservationDetails";
 
+const historyBatchSize = 10; // Fetch the API maximum before grouping nodes into orders.
 type HistoryPage = Awaited<ReturnType<typeof listMyReservations>>;
 
 // A single order can span several node pages, even after one node is archived.
@@ -25,7 +26,7 @@ async function loadHistory(cluster: string, signal: AbortSignal, previous: Histo
   let cursor: string | undefined;
   do {
     signal.throwIfAborted();
-    const page = await listMyReservations(cursor, creditPageSize, "credit", cluster);
+    const page = await listMyReservations(cursor, historyBatchSize, "credit", cluster);
     pages.push(page);
     cursor = page.next;
     if (cursor) {

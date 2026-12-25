@@ -207,20 +207,20 @@ describe("shared reservation credit", () => {
     const next = batches.getByRole("button", { name: "下一页" }) as HTMLButtonElement;
     const amounts = () => batches.getAllByRole("row").slice(1).map((row) => Number(row.lastElementChild?.textContent));
     expect(previous.disabled).toBe(true);
-    for (let page = 1; page <= 4; page++) {
+    for (let page = 1; page <= 8; page++) {
       expect(batches.getByText(`第 ${page} 页`)).toBeTruthy();
-      expect(amounts()).toEqual(Array.from({ length: 10 }, (_, i) => (page - 1) * 10 + i + 1));
+      expect(amounts()).toEqual(Array.from({ length: 5 }, (_, i) => (page - 1) * 5 + i + 1));
       fireEvent.click(next);
     }
     expect(amounts()).toEqual([41, 42, 43]);
     expect(next.disabled).toBe(true);
     fireEvent.click(previous);
-    expect(batches.getByText("第 4 页")).toBeTruthy();
+    expect(batches.getByText("第 8 页")).toBeTruthy();
     expect(history.getByText("第 1 页")).toBeTruthy();
     expect(calls.filter((c) => c.url.pathname.endsWith("/account"))).toHaveLength(1);
   });
 
-  it("paginates personal Credit reservations ten at a time without stacking rows or selections", async () => {
+  it("paginates personal Credit reservations five at a time without stacking rows or selections", async () => {
     const items = Array.from({ length: 11 }, (_, i) => ({ ...r, id: `id-${i}`, bookingId: `order-${i}`, node: `n${i + 1}` }));
     const calls = stubCredit({
       ...stubs,
@@ -231,16 +231,22 @@ describe("shared reservation credit", () => {
     renderMine();
     const history = within(await screen.findByRole("region", { name: "我的预约" }));
     const next = await history.findByRole("button", { name: "下一页" });
-    expect(history.getAllByRole("checkbox")).toHaveLength(10);
+    expect(history.getAllByRole("checkbox")).toHaveLength(5);
     fireEvent.click(history.getAllByRole("checkbox")[0]);
     expect(history.getByRole("button", { name: "取消所选（1）" })).toBeTruthy();
     fireEvent.click(next);
-    expect(await history.findByText("alpha/n11")).toBeTruthy();
+    expect(history.getByText("alpha/n6")).toBeTruthy();
+    expect(history.getAllByRole("checkbox")).toHaveLength(5);
+    expect(history.queryByRole("button", { name: /取消所选/ })).toBeNull();
+    fireEvent.click(next);
+    expect(history.getByText("alpha/n11")).toBeTruthy();
     expect(history.getAllByRole("checkbox")).toHaveLength(1);
     expect((history.getByRole("button", { name: "下一页" }) as HTMLButtonElement).disabled).toBe(true);
     fireEvent.click(history.getByRole("button", { name: "上一页" }));
-    expect(await history.findByText("alpha/n1")).toBeTruthy();
-    expect(history.getAllByRole("checkbox")).toHaveLength(10);
+    expect(history.getByText("alpha/n6")).toBeTruthy();
+    fireEvent.click(history.getByRole("button", { name: "上一页" }));
+    expect(history.getByText("alpha/n1")).toBeTruthy();
+    expect(history.getAllByRole("checkbox")).toHaveLength(5);
     expect(history.queryByRole("button", { name: /取消所选/ })).toBeNull();
     const pages = calls.filter((c) => c.url.pathname === "/api/reservations/credit/history");
     expect(pages.length).toBeGreaterThanOrEqual(2);
@@ -263,11 +269,11 @@ describe("shared reservation credit", () => {
     const history = within(await screen.findByRole("region", { name: "我的预约" }));
     const order = await history.findByRole("button", { name: "2 个节点" });
     expect(order.getAttribute("aria-expanded")).toBe("false");
-    expect(history.getAllByRole("row")).toHaveLength(11);
+    expect(history.getAllByRole("row")).toHaveLength(6);
     expect(within(order.closest("tr")!).getByText("2")).toBeTruthy();
     expect(history.queryByText("beta/n1")).toBeNull();
     fireEvent.click(order);
-    expect(history.getAllByRole("row")).toHaveLength(13);
+    expect(history.getAllByRole("row")).toHaveLength(8);
     const beta = within(history.getByText("beta/n1").closest("tr")!);
     expect(beta.getByText("0.5")).toBeTruthy();
     expect(beta.getByRole("button", { name: "修改" })).toBeTruthy();
@@ -276,8 +282,8 @@ describe("shared reservation credit", () => {
     fireEvent.click(history.getByRole("button", { name: "收起" }));
     expect(history.queryByRole("button", { name: /取消所选/ })).toBeNull();
     fireEvent.click(history.getByRole("button", { name: "下一页" }));
-    expect(history.getAllByRole("row")).toHaveLength(2);
-    expect(history.getByText("alpha/single-9")).toBeTruthy();
+    expect(history.getAllByRole("row")).toHaveLength(6);
+    expect(history.getByText("alpha/single-4")).toBeTruthy();
     fireEvent.click(history.getByRole("button", { name: "上一页" }));
     fireEvent.click(history.getByRole("button", { name: "展开" }));
     fireEvent.click(within(history.getByText("beta/n1").closest("tr")!).getByRole("button", { name: "取消预约" }));

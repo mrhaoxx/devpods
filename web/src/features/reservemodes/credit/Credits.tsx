@@ -109,7 +109,7 @@ export function CreditSummary({
   );
 }
 
-export const creditPageSize = 10;
+export const creditPageSize = 5;
 
 export function Pager({
   label = "翻页", page, hasNext, previous, next,
