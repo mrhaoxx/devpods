@@ -320,6 +320,9 @@ func (s *Mode) processCredit(w http.ResponseWriter, r *http.Request, sess Sessio
 			s.writeBookings(r.Context(), w, existing, sess, now, single, false)
 			return
 		}
+		if !s.h.RequireReservationOwner(ctx, w, req.User) {
+			return
+		}
 	}
 	// Request keys expire, but archived order IDs must stay unique.
 	bookingID += "-" + randSuffix(16)

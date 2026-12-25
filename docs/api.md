@@ -218,6 +218,14 @@ Where a cluster mounts each owner's shared home into their DevPods, `spec.home: 
 
 ## Nodes and reservations
 
+When OIDC sign-in is enabled, the owner of a new basic or Credit reservation
+must have an account linked to the configured issuer. This applies to the
+console, SSH CLI and personal access tokens, including bookings made on
+someone else's behalf. An unlinked owner gets `403 OIDC_BINDING_REQUIRED`.
+If the binding cannot be checked, the server returns `503 OIDC_BINDING_UNAVAILABLE`.
+Quotes and changes to existing reservations, including extensions and
+cancellations, keep their existing permission checks.
+
 `GET /api/nodes` (scope `devpods:read`) lists the nodes a DevPod can be pinned
 to: its `labels` (what a DevPod's or a job's `nodeSelector` and node
 affinity are matched against), capacity, whether the node is open for reservation, who holds it now

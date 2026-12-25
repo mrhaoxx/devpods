@@ -166,6 +166,9 @@ type Host interface {
 	// RequireAdmin the same for an admin only.
 	Session(w http.ResponseWriter, r *http.Request) (Session, bool)
 	RequireAdmin(w http.ResponseWriter, r *http.Request) (Session, bool)
+	// RequireReservationOwner checks the holder of a new reservation after
+	// authorization, including when booked on their behalf. Writes on failure.
+	RequireReservationOwner(ctx context.Context, w http.ResponseWriter, user string) bool
 	WriteJSON(w http.ResponseWriter, status int, v any)
 	WriteError(w http.ResponseWriter, status int, code, message string, detail any)
 	// Rejected: why the API server refused to what (an error of a write),
