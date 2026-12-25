@@ -92,7 +92,7 @@ export function CreditSkill({ me }: { me: Me }) {
             </Dialog.Title>
             <Dialog.Close className="cursor-pointer rounded-lg border border-line bg-surface px-3 py-1.5 text-sm text-muted hover:bg-paper hover:text-ink">关闭</Dialog.Close>
           </header>
-          <div className="overflow-y-auto overscroll-contain p-4 text-sm leading-6 sm:p-7">
+          <div className="relative overflow-y-auto overscroll-contain p-4 text-sm leading-6 sm:p-7">
             <ol className="space-y-6">
               <GuideStep>
                 <Dialog.Description>
