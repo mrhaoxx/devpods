@@ -106,7 +106,7 @@ describe("shared reservation credit", () => {
     expect(screen.queryByRole("button", { name: "计费与退款规则" })).toBeNull();
   });
 
-  it("copies CLI help and expands only the selected booking prompt for the signed-in user", async () => {
+  it("describes CLI booking and copies the signed-in user's SSH help command", async () => {
     const writeText = vi.fn().mockResolvedValue(undefined);
     vi.stubGlobal("navigator", { ...navigator, clipboard: { writeText } });
     stubFetch(stubs);
@@ -116,42 +116,19 @@ describe("shared reservation credit", () => {
     const dialog = within(screen.getByRole("dialog", { name: "CLI 预约" }));
     const base = "ssh -p 2222 alice+devpod+hpc@gw.example.com";
     expect(dialog.getByText(`${base} help`)).toBeTruthy();
-    expect(dialog.queryByText(/help credit/)).toBeNull();
-    expect(dialog.getAllByRole("button", { expanded: false })).toHaveLength(3);
+    expect(dialog.getByText(/共同空闲时段.*预约记录和 Credit 消耗/)).toBeTruthy();
+    expect(dialog.queryByText("常用提示词")).toBeNull();
+    expect(dialog.queryByRole("link", { name: "下载 Skill" })).toBeNull();
     fireEvent.click(dialog.getByRole("button", { name: "复制命令" }));
     expect(writeText).toHaveBeenLastCalledWith(`${base} help`);
     await dialog.findByRole("button", { name: "已复制" });
-    for (const [name, command] of [
-      [/今晚/, "credit available --resource gpu --gpu-model H20 --hours 1"],
-      [/两台 H20/, "credit available --resource whole --gpu-model H20 --count 2 --hours 8"],
-      [/本周/, "credit history"],
-    ] as const) {
-      fireEvent.click(dialog.getByRole("button", { name, expanded: false }));
-      expect(dialog.getByRole("button", { name, expanded: true })).toBeTruthy();
-      const preview = dialog.getByText(/help credit/).textContent!;
-      expect(preview).toMatch(name);
-      expect(preview).toContain("仅查询，不要提交或修改预约。");
-      expect(preview).toContain(`${base} help credit`);
-      expect(preview).toContain(`${command} --json`);
-      fireEvent.click(dialog.getByRole("button", { name: "复制提示词" }));
-      expect(writeText).toHaveBeenLastCalledWith(preview);
-      await waitFor(() => expect(dialog.queryByRole("button", { name: "复制提示词" })).toBeNull());
-    }
-    fireEvent.click(dialog.getByRole("button", { name: /本周/, expanded: true }));
-    expect(dialog.queryByText(/help credit/)).toBeNull();
-    const download = dialog.getByRole("link", { name: "下载 Skill" });
-    expect(download.getAttribute("download")).toBe("SKILL.md");
-    const markdown = decodeURIComponent(download.getAttribute("href")!.split(",")[1]);
-    expect(markdown).toMatch(/^---\nname: devpods-credit-booking/);
-    expect(markdown).toContain(`${base} credit available`);
-    expect(markdown).not.toMatch(/DEVPOD_TOKEN|ssh devpod |devpods_credit.py/);
     expect(dialog.getByRole("link", { name: /账号与凭证/ }).getAttribute("href")).toBe("/settings");
     expect(dialog.getByText("请勿发送私钥。")).toBeTruthy();
     fireEvent.click(dialog.getByRole("button", { name: "关闭" }));
     expect(screen.queryByRole("dialog", { name: "CLI 预约" })).toBeNull();
   });
 
-  it("updates the skill when switching gateways and omits the cluster suffix", async () => {
+  it("updates the CLI help command when switching gateways and omits the cluster suffix", async () => {
     stubFetch(stubs);
     const { quota, usage } = stubMe();
     const me = stubMe({ cli: "dp", ssh: { host: "", port: 22 }, clusters: {
@@ -161,14 +138,10 @@ describe("shared reservation credit", () => {
     renderWithProviders(<CreditReservationsPage />, { me });
     fireEvent.click(await screen.findByRole("button", { name: "CLI 预约" }));
     const dialog = within(screen.getByRole("dialog", { name: "CLI 预约" }));
-    const content = () => decodeURIComponent(dialog.getByRole("link", { name: "下载 Skill" }).getAttribute("href")!);
-    expect(content()).toContain("ssh alice+dp@first.example help credit");
-    fireEvent.click(dialog.getByRole("button", { name: /两台 H20/ }));
+    expect(dialog.getByText("ssh alice+dp@first.example help")).toBeTruthy();
     fireEvent.change(dialog.getByRole("combobox"), { target: { value: "1" } });
     expect(dialog.getByText("ssh -p 2022 alice+dp@second.example help")).toBeTruthy();
-    expect(dialog.getByText(/ssh -p 2022 alice\+dp@second.example help credit/).textContent).toContain("--resource whole");
-    expect(content()).toContain("ssh -p 2022 alice+dp@second.example help credit");
-    expect(content()).not.toContain("first.example");
+    expect(dialog.queryByText("ssh alice+dp@first.example help")).toBeNull();
   });
 
   it("does not offer unusable instructions when SSH CLI is disabled", async () => {
@@ -177,8 +150,6 @@ describe("shared reservation credit", () => {
     fireEvent.click(await screen.findByRole("button", { name: "CLI 预约" }));
     expect(screen.getByText(/没有可用的 SSH/)).toBeTruthy();
     expect(screen.queryByText("复制命令")).toBeNull();
-    expect(screen.queryByText("下载 Skill")).toBeNull();
-    expect(screen.queryByText("复制提示词")).toBeNull();
   });
 
   it("uses the server's custom credit policy in the guide", async () => {

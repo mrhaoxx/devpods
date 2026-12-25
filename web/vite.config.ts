@@ -7,7 +7,6 @@ export default defineConfig({
   plugins: [react(), tailwindcss()],
   build: { outDir: "dist" },
   server: {
-    fs: { allow: [".", "../skills/devpods-credit-booking/SKILL.md"] },
     proxy: {
       "/api": "http://localhost:8080",
       "/auth": "http://localhost:8080",
