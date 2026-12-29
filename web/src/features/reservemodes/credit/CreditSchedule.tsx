@@ -3,7 +3,7 @@ import type { NodeChoice, Reservation, ResourceType } from "./api";
 import { keyOf } from "../../../data/cluster";
 import { Button } from "../../../design/Button";
 import { EmptyState } from "../../../design/EmptyState";
-import { dayStart, fmtDay, fmtTime, isWhole, reservationAccount, reservationName, resourceLabels } from "./lib";
+import { dayStart, fmtDay, fmtTime, isWhole, reservationAccount, reservationName } from "./lib";
 import { clock, DAY, HOUR, periodText, permits, price, windowAt, type Hour, type Period, type holdsFor } from "./creditSlots";
 import { credits } from "./Credits";
 
@@ -16,6 +16,9 @@ const styles = {
   selected: "bg-accent text-white",
 };
 const legends = { open: "已开放", priority: "仅优先", closed: "未开放", held: "已占用", mine: "我的预约", selected: "已选" };
+const workingHour = "bg-amber-100 text-amber-900 dark:bg-amber-950 dark:text-amber-200";
+const otherHour = "bg-indigo-100 text-indigo-900 dark:bg-indigo-950 dark:text-indigo-200";
+
 function bookingHint(b: Reservation): string {
   const channel = b.channel === "priority" ? "优先预约" : b.channel === "open" ? "开放预约" : "预约方式未知";
   return `${channel} · ${b.purpose?.trim() || "未填写用途"}`;
@@ -190,24 +193,29 @@ export function CreditSchedule({
         onPointerCancel={() => setDrag(undefined)}
       >
         <div className="grid select-none" style={{ gridTemplateColumns: `${labelWidth}px repeat(${shown.length},minmax(0,1fr))` }}>
-          <div className="sticky top-0 left-0 z-30 flex flex-col justify-center border-r border-b border-line bg-paper px-4 text-[11px] text-muted">
-            <strong className="text-xs text-ink">节点 · {rows.length} 台</strong>
-            <span>{resourceLabels[type]} · Credit / 时</span>
+          <div className="sticky top-0 left-0 z-30 flex flex-col justify-center gap-1 border-r border-b border-line bg-paper px-2 text-[11px] text-muted">
+            <strong className="text-center text-xs text-ink">节点 · {rows.length} 台</strong>
+            <div className="flex gap-1 text-[10px]">
+              <span className={`flex-1 rounded text-center leading-4 ${workingHour}`}>白天</span>
+              <span className={`flex-1 rounded text-center leading-4 ${otherHour}`}>夜间及周末</span>
+            </div>
           </div>
-          {shown.map((h, j) => (
+          {shown.map((h) => (
             <button
               key={h.time}
               type="button"
               disabled={disabled}
+              aria-pressed={inRange(h.time)}
               title={hourLabel(h, now)}
               onPointerEnter={() => setHint(hourLabel(h, now))}
               onFocus={() => setHint(hourLabel(h, now))}
               onBlur={() => setHint("")}
               onClick={() => change({ start: h.time, end: h.time + HOUR })}
-              className={`sticky top-0 z-20 flex h-14 flex-col items-center justify-center gap-0.5 border-b border-line text-[11px] hover:text-accent ${inRange(h.time) ? "bg-accent-soft text-accent" : "bg-paper text-muted"}`}
+              className={`sticky top-0 z-20 flex h-14 flex-col items-center justify-center gap-0.5 border-b-3 border-transparent hover:underline aria-pressed:border-accent ${h.working ? workingHour : otherHour}`}
             >
-              <span className="text-xs font-semibold whitespace-nowrap">{j && clock(h.time) === "00:00" ? "次日 0时" : clock(h.time)}</span>
-              <span className="mono text-[10px]">{credits(price(h, type))}</span>
+              <span className="text-[10px] tabular-nums">{fmtDay(h.time).split(" ")[0]}</span>
+              <span className="text-xs font-semibold whitespace-nowrap">{clock(h.time)}</span>
+              <span className="sr-only">{h.working ? "白天" : "夜间及周末"}</span>
             </button>
           ))}
           {rows.map((n, i) => {

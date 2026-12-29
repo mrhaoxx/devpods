@@ -31,6 +31,7 @@ export function ReservationDetails<R extends Reservation>({
   onEdit,
   onCancel,
   variant,
+  children,
 }: {
   b: R;
   canManage: boolean;
@@ -38,6 +39,7 @@ export function ReservationDetails<R extends Reservation>({
   onEdit: () => void;
   onCancel: () => void;
   variant?: DetailsVariant<R>;
+  children?: ReactNode;
 }) {
   const live = b.phase === "Upcoming" || b.phase === "Active";
   const row = (k: string, v: ReactNode) => (
@@ -50,7 +52,7 @@ export function ReservationDetails<R extends Reservation>({
     <Dialog.Root open onOpenChange={(o) => !o && onClose()}>
       <Dialog.Portal>
         <Dialog.Overlay className="fixed inset-0 z-40 bg-black/30" />
-        <Dialog.Content aria-describedby={undefined} className="fixed left-1/2 top-1/4 z-50 w-[min(92vw,420px)] -translate-x-1/2 space-y-3 rounded-lg border border-line bg-surface p-4 shadow-xl">
+        <Dialog.Content aria-describedby={undefined} className="fixed left-1/2 top-1/2 z-50 max-h-[90dvh] w-[min(92vw,420px)] -translate-x-1/2 -translate-y-1/2 space-y-3 overflow-y-auto rounded-lg border border-line bg-surface p-4 shadow-xl">
           <Dialog.Title className="text-sm font-semibold">
             {b.node} · {b.mine ? "我的预约" : `${variant ? variant.name(b) : b.user} 的预约`}
           </Dialog.Title>
@@ -71,6 +73,7 @@ export function ReservationDetails<R extends Reservation>({
             {row("状态", phaseLabel[b.phase] + (b.phase === "Cancelled" && b.cancelledBy ? `，由 ${b.cancelledBy} 取消` : ""))}
             {row("用途", b.purpose ? b.purpose : <span className="text-faint">—</span>)}
           </dl>
+          {children}
           <div className="flex flex-wrap justify-end gap-2">
             {canManage && live && (
               <>

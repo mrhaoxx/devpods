@@ -11,23 +11,12 @@ import { Drawer } from "../../../design/Drawer";
 import { EmptyState } from "../../../design/EmptyState";
 import { Input, Notice } from "../../../design/Form";
 import { fmtAmount, fmtTime, fromInput, toInput } from "./lib";
-import { credits } from "./Credits";
+import { credits, Pager } from "./Credits";
 import { nodeKey } from "./creditSlots";
 import { phaseLabel } from "../basic/ReservationDetails";
 
 const when = (iso: string) => toInput(Date.parse(iso)).replace("T", " ");
 const tabs = { grants: "额度明细", bookings: "历史预约", entries: "消费流水" };
-
-function Pager({ page, hasNext, previous, next }: { page: number; hasNext: boolean; previous: () => void; next: () => void }) {
-  if (page === 1 && !hasNext) return null;
-  return (
-    <nav aria-label="翻页" className="flex items-center justify-center gap-3 border-t border-line p-3">
-      <Button disabled={page === 1} onClick={previous}>上一页</Button>
-      <span className="text-xs text-muted" aria-live="polite">第 {page} 页</span>
-      <Button disabled={!hasNext} onClick={next}>下一页</Button>
-    </nav>
-  );
-}
 
 export function AdminCreditsPage() {
   const [input, setInput] = useState("");
@@ -203,9 +192,9 @@ function AuditHistory({ user, view, cluster }: { user: string; view: CreditAudit
       {history.data && !rows.length && <EmptyState title={next ? "本页没有匹配记录，请继续翻页" : `暂无匹配的${tabs[view]}`} />}
       {rows.length > 0 && (
         <ul className="divide-y divide-line overflow-hidden rounded-lg border border-line">
-          {rows.map((row, i) => "entries" in row
-            ? <Transactions key={i} group={row} />
-            : <Booking key={row.id} row={row} />)}
+          {rows.map((row, i) => "id" in row
+            ? <Booking key={row.id} row={row} />
+            : <Transactions key={i} group={row} />)}
         </ul>
       )}
       <Pager page={cursors.length} hasNext={!!next} previous={() => setCursors(cursors.slice(0, -1))}

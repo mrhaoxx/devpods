@@ -1,7 +1,8 @@
 import { useEffect, useState, type ReactNode } from "react";
 import { useQuery, type UseQueryResult } from "@tanstack/react-query";
-import { quoteReservation, type CreditAccount, type CreditOrder, type CreditQuote, type ResourceType } from "./api";
+import { quoteReservation, type CreditAccount, type CreditOrder, type Reservation, type CreditQuote, type ResourceType } from "./api";
 import { Badge } from "../../../design/Badge";
+import { Button } from "../../../design/Button";
 import { Field, Notice, Textarea } from "../../../design/Form";
 import { fmtTime, resourceLabels } from "./lib";
 
@@ -108,63 +109,99 @@ export function CreditSummary({
   );
 }
 
-export function CreditLedger({ account }: { account: CreditAccount }) {
-  const grants = grantsByExpiry(account);
-  const entries = [...(account.entries ?? [])].sort((a, b) => Date.parse(b.at) - Date.parse(a.at));
+export const creditPageSize = 5;
+
+export function Pager({
+  label = "翻页", page, hasNext, previous, next,
+}: {
+  label?: string;
+  page: number;
+  hasNext: boolean;
+  previous: () => void;
+  next: () => void;
+}) {
+  if (page === 1 && !hasNext) return null;
   return (
-    <section aria-label="额度明细" className="overflow-hidden rounded-xl border border-line bg-surface text-xs">
-      <h2 className="flex min-h-12 items-center border-b border-line px-4 text-sm font-semibold">额度明细</h2>
-      <div className="grid divide-y divide-line lg:grid-cols-2 lg:divide-x lg:divide-y-0">
-        <div className="min-w-0 p-4">
-          <h3 className="mb-1 font-medium">发放批次</h3>
-          <p className="text-muted">优先使用先到期的额度。取消预约后按原批次返还，已过期的部分不再恢复。</p>
-          {grants.length === 0 ? (
-            <p className="mt-3 text-muted">暂无有效额度</p>
-          ) : (
-            <div className="relative mt-3 max-h-72 overflow-auto">
-              <table className="w-full text-left">
-                <thead className="sticky top-0 bg-paper text-muted">
-                  <tr>
-                    <th className="px-2 py-2 font-medium">发放时间</th>
-                    <th className="px-2 py-2 font-medium">到期时间</th>
-                    <th className="px-2 py-2 text-right font-medium">剩余 Credit</th>
+    <nav aria-label={label} className="flex items-center justify-center gap-3 border-t border-line p-3">
+      <Button disabled={page === 1} onClick={previous}>上一页</Button>
+      <span className="text-xs text-muted" aria-live="polite">第 {page} 页</span>
+      <Button disabled={!hasNext} onClick={next}>下一页</Button>
+    </nav>
+  );
+}
+
+export function CreditGrants({ account }: { account: CreditAccount }) {
+  const [selectedPage, setPage] = useState(1);
+  const grants = grantsByExpiry(account);
+  const page = Math.min(selectedPage, Math.max(1, Math.ceil(grants.length / creditPageSize)));
+  const start = (page - 1) * creditPageSize;
+  const rows = grants.slice(start, start + creditPageSize);
+  return (
+    <section aria-label="Credit 详情" className="overflow-hidden rounded-xl border border-line bg-surface text-xs">
+      <h2 className="flex min-h-12 items-center border-b border-line px-4 text-sm font-semibold">Credit 详情</h2>
+      <div className="p-4">
+        <p className="text-muted">优先使用先到期的额度。取消预约后按原批次返还，已过期的部分不再恢复。</p>
+        {grants.length === 0 ? (
+          <p className="mt-3 text-muted">暂无有效额度</p>
+        ) : (
+          <div className="relative mt-3 overflow-x-auto">
+            <table aria-label="Credit 详情" className="w-full text-left">
+              <thead className="bg-paper text-muted">
+                <tr>
+                  <th className="px-2 py-2 font-medium">发放时间</th>
+                  <th className="px-2 py-2 font-medium">到期时间</th>
+                  <th className="px-2 py-2 text-right font-medium">剩余 Credit</th>
+                </tr>
+              </thead>
+              <tbody>
+                {rows.map((g) => (
+                  <tr key={g.issuedAt} className="border-b border-line last:border-none">
+                    <td className="px-2 py-2">{fmtTime(g.issuedAt)}</td>
+                    <td className="px-2 py-2">{fmtTime(g.expiresAt)}</td>
+                    <td className="mono px-2 py-2 text-right">{credits(g.remainingUnits)}</td>
                   </tr>
-                </thead>
-                <tbody>
-                  {grants.map((g) => (
-                    <tr key={g.issuedAt} className="border-b border-line last:border-none">
-                      <td className="px-2 py-2">{fmtTime(g.issuedAt)}</td>
-                      <td className="px-2 py-2">{fmtTime(g.expiresAt)}</td>
-                      <td className="mono px-2 py-2 text-right">{credits(g.remainingUnits)}</td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
-          )}
-        </div>
-        <div className="min-w-0 p-4">
-          <h3 className="mb-1 font-medium">近期收支</h3>
-          {entries.length === 0 && <p className="text-muted">还没有扣费或返还记录</p>}
-          <div className="relative max-h-72 overflow-y-auto">
-            {entries.map((v, index) => (
-              <div key={index} className="flex items-center justify-between gap-2 border-b border-line py-2 last:border-none">
-                <div className="min-w-0 break-all">
-                  <p>
-                    {fmtTime(v.at)} · {v.reason === "refund" ? "返还" : "预约"} · {v.cluster && v.cluster + " / "}
-                    {v.node}
-                  </p>
-                  <span className="mono text-[11px] text-muted">{v.bookingId}</span>
-                </div>
-                <span className={`mono shrink-0 ${v.deltaUnits > 0 ? "text-run" : ""}`}>
-                  {v.deltaUnits > 0 ? "+" : ""}
-                  {credits(v.deltaUnits)} Credit
-                </span>
-              </div>
-            ))}
+                ))}
+              </tbody>
+            </table>
           </div>
-        </div>
+        )}
       </div>
+      <Pager
+        label="Credit 详情翻页"
+        page={page}
+        hasNext={start + creditPageSize < grants.length}
+        previous={() => setPage(page - 1)}
+        next={() => setPage(page + 1)}
+      />
+    </section>
+  );
+}
+
+export function BookingLedger({ booking, account }: { booking: Reservation; account?: CreditAccount }) {
+  if (!booking.mine || !booking.bookingId) return null;
+  // The calendar carries no private ledger. Account entries are newest first;
+  // reverse them so a charge precedes a refund even within the same second.
+  const entries = booking.entries ?? account?.entries?.filter((e) =>
+    e.bookingId === booking.bookingId && (e.cluster ?? "") === (booking.cluster ?? "") && e.node === booking.node
+  ).reverse();
+  return (
+    <section aria-label="收支明细" className="border-t border-line pt-3 text-xs">
+      <h3 className="mb-1 font-semibold">收支明细</h3>
+      {!entries?.length ? (
+        <p className="text-muted">暂无收支记录</p>
+      ) : (
+        <ol className="divide-y divide-line">
+          {entries.map((e, i) => (
+            <li key={i} className="flex flex-wrap items-center gap-x-3 gap-y-1 py-1.5">
+              <time className="text-muted" dateTime={e.at}>{fmtTime(e.at)}</time>
+              <span>{e.reason === "refund" ? "退款" : "扣费"}</span>
+              <span className={`mono ml-auto font-medium ${e.deltaUnits > 0 ? "text-run" : ""}`}>
+                {e.deltaUnits > 0 ? "+" : ""}{credits(e.deltaUnits)} Credit
+              </span>
+            </li>
+          ))}
+        </ol>
+      )}
     </section>
   );
 }

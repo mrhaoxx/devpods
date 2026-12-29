@@ -28,16 +28,14 @@ type UserCreditList struct {
 type UserCreditSpec struct {
 	// History marks the committed prefix of the latest shard. Pending
 	// records stay in this account until the append is verified.
-	History *CreditHistoryRef  `json:"history,omitempty"`
-	Pending *CreditArchivePlan `json:"pending,omitempty"`
-	Replays []CreditReplay     `json:"replays,omitempty"`
-	// Bounded projection for balance reads. Original entries live in history.
-	Recent        []CreditEntry   `json:"recent,omitempty"`
-	ArchivedWeek  int64           `json:"archivedWeek,omitempty"`
-	ArchivedUsage int64           `json:"archivedUsage,omitempty"`
-	Grants        []CreditGrant   `json:"grants,omitempty"`
-	Bookings      []CreditBooking `json:"bookings,omitempty"`
-	Entries       []CreditEntry   `json:"entries,omitempty"`
+	History       *CreditHistoryRef  `json:"history,omitempty"`
+	Pending       *CreditArchivePlan `json:"pending,omitempty"`
+	Replays       []CreditReplay     `json:"replays,omitempty"`
+	ArchivedWeek  int64              `json:"archivedWeek,omitempty"`
+	ArchivedUsage int64              `json:"archivedUsage,omitempty"`
+	Grants        []CreditGrant      `json:"grants,omitempty"`
+	Bookings      []CreditBooking    `json:"bookings,omitempty"`
+	Entries       []CreditEntry      `json:"entries,omitempty"`
 	// TotalUsedUnits tracks booking charges minus actual refunds across
 	// all credit clusters. One Credit is 512 units.
 	// +optional

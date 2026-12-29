@@ -43,7 +43,7 @@ func (s *Mode) handleCreditAudit(w http.ResponseWriter, r *http.Request) {
 }
 
 // nil modes is the admin audit view, including inactive and removed
-// clusters. Personal history returns only the ordinary reservation view.
+// clusters. Personal history adds just that node's ledger to the reservation.
 func (s *Mode) creditHistoryPage(w http.ResponseWriter, r *http.Request, sess Session, user string, modes map[string]bool) {
 	q := r.URL.Query()
 	projection := ""
@@ -166,6 +166,15 @@ func (s *Mode) creditHistoryPage(w http.ResponseWriter, r *http.Request, sess Se
 		if (modes != nil && b.UserUID != "" && b.UserUID != uid) || (activeOnly && (b.Status.Ended || !now.Before(overAt(&nr)))) {
 			return nil
 		}
+		if modes != nil {
+			entries := []api.CreditEntry{}
+			for _, e := range row.Entries {
+				if entryKey(e) == bookingKey(b) {
+					entries = append(entries, e)
+				}
+			}
+			v["entries"] = entries
+		}
 		v["cluster"] = b.Reservation.Cluster
 		delete(v, "displayName")
 		if b.DisplayName != "" {
@@ -183,11 +192,13 @@ func (s *Mode) creditHistoryPage(w http.ResponseWriter, r *http.Request, sess Se
 			x, y := live[i].Booking, live[j].Booking
 			return x.Reservation.Start.After(y.Reservation.Start.Time)
 		})
-		if modes == nil && projection != "bookings" {
+		if projection != "bookings" {
 			byKey := entriesByBooking(&a)
 			for i := range live {
 				live[i].Entries = byKey[bookingKey(live[i].Booking)]
 			}
+		}
+		if modes == nil && projection != "bookings" {
 			if entries := orphanEntries(&a); len(entries) > 0 {
 				live = append(live, api.CreditHistoryRecord{Entries: entries})
 			}

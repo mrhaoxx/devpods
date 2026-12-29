@@ -39,13 +39,17 @@ func setOIDCName(u *devpodv1alpha1.User, name string) bool {
 	return true
 }
 
+func (o *OIDC) hasBinding(u *devpodv1alpha1.User) bool {
+	return u.DeletionTimestamp == nil && u.Spec.OIDCSubject != "" && u.Annotations[oidcIssuerKey] == o.issuer
+}
+
 // boundUser is the User an OIDC session is of, while the binding it was
 // signed in by stands. The cache answers, on every request; one that does
 // not have the binding (made a moment ago, by this replica or another) is
 // no reason to refuse before the API server is asked.
 func (s *Server) boundUser(ctx context.Context, sess Session) (*devpodv1alpha1.User, bool) {
 	stands := func(u *devpodv1alpha1.User) bool {
-		return u.DeletionTimestamp == nil && u.Spec.OIDCSubject != "" && u.Annotations[oidcIssuerKey] == s.OIDC.issuer && sess.Binding == oidcBinding(u)
+		return s.OIDC.hasBinding(u) && sess.Binding == oidcBinding(u)
 	}
 	key := types.NamespacedName{Name: sess.User}
 	var u devpodv1alpha1.User

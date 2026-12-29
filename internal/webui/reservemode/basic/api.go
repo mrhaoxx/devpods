@@ -204,6 +204,9 @@ func (m *Mode) handleCreate(w http.ResponseWriter, r *http.Request) {
 		m.h.WriteError(w, http.StatusForbidden, "READ_ONLY", fmt.Sprintf("node %s is read-only to %s: they may see it, not reserve it", n.Name, user), nil)
 		return
 	}
+	if !m.h.RequireReservationOwner(ctx, w, user) {
+		return
+	}
 	nr := &v1alpha1.NodeReservation{
 		ObjectMeta: metav1.ObjectMeta{Name: fmt.Sprintf("%s-%s-%s", n.Name, user, reservemode.RandSuffix(6)), Annotations: map[string]string{v1alpha1.ClearsAnnotation: "true"}},
 		Spec:       v1alpha1.NodeReservationSpec{Cluster: cluster, Node: n.Name, User: user, Start: metav1.NewTime(req.Start.UTC()), End: metav1.NewTime(req.End.UTC()), Purpose: purpose},

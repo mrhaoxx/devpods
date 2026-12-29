@@ -218,6 +218,14 @@ Where a cluster mounts each owner's shared home into their DevPods, `spec.home: 
 
 ## Nodes and reservations
 
+When OIDC sign-in is enabled, the owner of a new basic or Credit reservation
+must have an account linked to the configured issuer. This applies to the
+console, SSH CLI and personal access tokens, including bookings made on
+someone else's behalf. An unlinked owner gets `403 OIDC_BINDING_REQUIRED`.
+If the binding cannot be checked, the server returns `503 OIDC_BINDING_UNAVAILABLE`.
+Quotes and changes to existing reservations, including extensions and
+cancellations, keep their existing permission checks.
+
 `GET /api/nodes` (scope `devpods:read`) lists the nodes a DevPod can be pinned
 to: its `labels` (what a DevPod's or a job's `nodeSelector` and node
 affinity are matched against), capacity, whether the node is open for reservation, who holds it now
@@ -293,7 +301,7 @@ Users book whole hours of all of a node's GPUs, all its CPUs or the whole
 machine, paid from weekly credits that every credit cluster shares. Enable
 it with `reservation.modes.credit.enabled: true` (and `reservation.enabled`)
 in the console's chart, then choose `credit` for clusters on the 集群 page
-or as `reservation.defaultMode`. Apply the CRDs before starting the release
+or as `reservation.defaultMode`. For a new installation, apply the CRDs before starting the release
 — the clusters CRD (its `reservationMode`), `usercredits` **and**
 `usercredithistories`; Helm does not upgrade an installed CRD on its own.
 
@@ -303,10 +311,10 @@ kubectl apply -f deploy/chart/crds/devpod.io_usercredits.yaml
 kubectl apply -f deploy/chart/crds/devpod.io_usercredithistories.yaml
 ```
 
-The console lists credit nodes on `/reservations/credit`; users manage
-their bookings and see grants and transactions on
-`/reservations/credit/mine`. Each user shares one credit balance across
-the credit clusters.
+The console lists credit nodes on `/reservations/credit`. Users manage
+their bookings and see grant batches on `/reservations/credit/mine`.
+Each booking's details show the charges and refunds for that node.
+Each user shares one credit balance across the credit clusters.
 
 Each console replica indexes live credit bookings from its informer:
 calendars, permits and what carries reservations out read the index, and
@@ -316,6 +324,20 @@ directly; a booking, change or end re-checks against the live accounts
 under the credit writer lease (`devpod-credit-write-lock`). A new order
 never scans historical shards. A retry of an archived order can read its
 original rows until the original end time.
+
+#### Upgrading from a release with UserCredit.spec.recent
+
+The old writer copied the last 50 archived transactions to an optional
+`recent` cache after verifying the archive. The new writer drops this cache.
+Normal archives need no migration. Manually imported entries stored only
+in the cache will disappear when the account is updated.
+
+Replace the old WebUI writers together. The new
+binary works with the previous schema and ignores the optional cache.
+Once all writers are upgraded, apply the updated `devpod.io_usercredits.yaml`
+as above. The next account write can remove the old field. Rolling back
+the server may leave the old recent-activity display incomplete until its
+cache fills again. The original transactions remain in the archive.
 
 #### Credit history and audit
 
@@ -333,7 +355,9 @@ writes. Viewing it does not create accounts or persist grants.
 
 `GET /api/reservations/credit/history` returns the holder's current
 bookings and pending records first, then committed history in reverse
-archive order. Add `active=1` to read only upcoming and in-progress bookings.
+archive order. Each row includes `entries`, the charges and refunds for its
+booking ID, cluster and node in ledger order, without a time cutoff.
+Add `active=1` to read only upcoming and in-progress bookings.
 The calendar (`GET /api/reservations?mode=credit`) and the console's own
 reservation API do not read the archive.
 
@@ -360,8 +384,7 @@ Both history views support `node`, `cluster`, `from`, `to`, `limit` and an opaqu
 at 10. Admin history defaults to 50 and allows up to 200. Pass `next` unchanged as the
 next cursor with the same filters until it is absent. A filtered page
 can be empty. Restart paging on a 409 if the live account changed.
-The balance endpoint keeps a recent view of up to 50 archived transactions
-plus unarchived ones within 90 days. The audit endpoint has no time cutoff.
+The audit endpoint has no time cutoff.
 
 The leader checks for settled bookings every 15 seconds. Each
 `UserCreditHistory` shard belongs to one UserCredit UID and archive month
@@ -393,8 +416,12 @@ times and the prices in units for GPU, CPU and whole-machine reservations.
 The calendar covers at least four Shanghai calendar days and extends
 through the configured priority window.
 
-Use `GET /api/reservations/credit/account` for the current balance, grants and
-recent transactions. `totalUsedUnits` is the user's cumulative booking
+Use `GET /api/reservations/credit/account?entries=live` for the current
+balance, grants and unarchived transactions without reading history shards.
+For older clients, `GET /api/reservations/credit/account` still returns
+`entries` for the past 90 days, combining unarchived transactions with up to
+50 archived ones read from committed history, newest first.
+`totalUsedUnits` is the user's cumulative booking
 charges across all credit clusters minus actual refunds. It includes
 upcoming bookings already paid for and excludes unused credits that expired.
 The API reads the counter directly from `UserCredit.spec.totalUsedUnits`.

@@ -78,3 +78,41 @@ func TestOwnBookingOfCoveredClusters(t *testing.T) {
 		}
 	}
 }
+
+// Old clients expect at most 50 archived entries, newest appends winning
+// ties. Ignore the unpublished tail even if it has a newer timestamp.
+func TestCreditLegacyEntries(t *testing.T) {
+	now := time.Date(2026, 12, 25, 2, 0, 0, 0, time.UTC)
+	scheme := runtime.NewScheme()
+	if err := api.AddToScheme(scheme); err != nil {
+		t.Fatal(err)
+	}
+	a := &api.UserCredit{ObjectMeta: metav1.ObjectMeta{Name: "alice", UID: "uid"}}
+	a.Spec.History = &api.CreditHistoryRef{Name: "head", Count: 1}
+	shard := func(name string) *api.UserCreditHistory {
+		h := &api.UserCreditHistory{ObjectMeta: metav1.ObjectMeta{Name: name}}
+		h.Spec.User, h.Spec.AccountUID = a.Name, string(a.UID)
+		h.Spec.Records = make([]api.CreditHistoryRecord, 1)
+		return h
+	}
+	older, head := shard("older"), shard("head")
+	head.Spec.Previous = &api.CreditHistoryRef{Name: "older", Count: 1}
+	for i := int64(1); i <= 50; i++ {
+		row := &older.Spec.Records[0]
+		row.Entries = append(row.Entries, api.CreditEntry{At: metav1.NewTime(now), DeltaUnits: i})
+	}
+	head.Spec.Records[0].Entries = []api.CreditEntry{{At: metav1.NewTime(now), DeltaUnits: 51}}
+	head.Spec.Records = append(head.Spec.Records, api.CreditHistoryRecord{
+		Entries: []api.CreditEntry{{At: metav1.NewTime(now.Add(time.Second)), DeltaUnits: 52}},
+	})
+	m := New(CreditRules{})
+	m.h = &ownHost{c: fake.NewClientBuilder().WithScheme(scheme).WithObjects(older, head).Build()}
+	got, err := m.recentArchived(context.Background(), a, now.Add(keptFor))
+	if err != nil || len(got) != 50 || got[0].DeltaUnits != 2 || got[49].DeltaUnits != 51 {
+		t.Fatalf("unexpected legacy ledger: %v, %v", got, err)
+	}
+	got, err = m.recentArchived(context.Background(), a, now.Add(keptFor+time.Second))
+	if err != nil || len(got) != 0 {
+		t.Fatalf("expired or unpublished ledger: %v, %v", got, err)
+	}
+}

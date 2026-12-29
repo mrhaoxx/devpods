@@ -14,7 +14,11 @@ export type ResourceType = "gpu" | "cpu" | "whole";
 export type ReservationMode = "basic" | "credit";
 export type ReservationChannel = "priority" | "open";
 
+export type CreditEntry = { at: string; cluster?: string; node: string; deltaUnits: number; bookingId: string; reason: string };
+
 export type Reservation = base.Reservation & {
+  /** Personal history includes the ledger of this node, even after archiving. */
+  entries?: CreditEntry[];
   displayName?: string;
   resourceType?: ResourceType;
   bookingId?: string;
@@ -67,9 +71,9 @@ export type CreditAccount = {
   usedThisWeekUnits: number;
   totalUsedUnits?: number;
   grants: { issuedAt: string; expiresAt: string; remainingUnits: number }[];
-  entries: { at: string; cluster?: string; node: string; deltaUnits: number; bookingId: string; reason: string }[];
+  entries: CreditEntry[];
 };
-export const getReservationCredits = () => req<CreditAccount>("GET", "/api/reservations/credit/account");
+export const getReservationCredits = () => req<CreditAccount>("GET", "/api/reservations/credit/account?entries=live");
 
 export type CreditOrder = {
   targets: { cluster?: string; node: string }[];
@@ -126,7 +130,7 @@ export const listAdminCredits = (search: string, page: number) =>
   );
 
 export type CreditAuditView = "bookings" | "entries";
-export type CreditEntryGroup = { entries: CreditAccount["entries"] };
+export type CreditEntryGroup = { entries: CreditEntry[] };
 
 export function listCreditAudit(user: string, view: CreditAuditView, filters: Record<string, string>) {
   const params = new URLSearchParams({ view, limit: "10" });
