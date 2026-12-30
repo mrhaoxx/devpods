@@ -28,18 +28,22 @@ const (
 // balances are integer units. Configuration ratios are converted once
 // before multiplication, never applied to balances as floats.
 type CreditRules struct {
-	WeeklyGrant                                     int64
-	ValidityDays                                    int
-	PriorityAdvance, OpenAdvance, FullRefundAdvance time.Duration
-	WorkingStart, WorkingEnd, DailyOpen             int
-	WholeUnits, GPUUnits, CPUUnits                  int64
-	OffPeakMultiplier, PartialRefundRatio           float64
+	WeeklyGrant                                         int64
+	ValidityDays                                        int
+	PriorityAdvance, OpenAdvance, FullRefundAdvance     time.Duration
+	WorkingStart, WorkingEnd, DailyOpen                 int
+	WholeUnits, GPUUnits, CPUUnits                      int64
+	OffPeakMultiplier, PartialRefundRatio, PartialRatio float64
 }
 
 // withDefaults: c, or the default rules where c says none (no grant).
 func (c CreditRules) withDefaults() CreditRules {
 	if c.WeeklyGrant == 0 {
-		c = CreditRules{WeeklyGrant: 25, ValidityDays: 28, PriorityAdvance: 24 * time.Hour, OpenAdvance: 2 * time.Hour, FullRefundAdvance: 2 * time.Hour, WorkingStart: 10, WorkingEnd: 21, DailyOpen: 18, WholeUnits: 512, GPUUnits: 384, CPUUnits: 128, OffPeakMultiplier: 0.25, PartialRefundRatio: 0.75}
+		ratio := c.PartialRatio
+		c = CreditRules{WeeklyGrant: 25, ValidityDays: 28, PriorityAdvance: 24 * time.Hour, OpenAdvance: 2 * time.Hour, FullRefundAdvance: 2 * time.Hour, WorkingStart: 10, WorkingEnd: 21, DailyOpen: 18, WholeUnits: 512, GPUUnits: 384, CPUUnits: 128, OffPeakMultiplier: 0.25, PartialRefundRatio: 0.75, PartialRatio: ratio}
+	}
+	if c.PartialRatio == 0 {
+		c.PartialRatio = 0.8
 	}
 	return c
 }
@@ -174,11 +178,28 @@ func creditCovers(b *api.CreditBooking, h time.Time, kind string) bool {
 	return b != nil && !h.Before(b.Reservation.Start.Time) && h.Before(b.Reservation.End.Time) && (b.ResourceType == "whole" || b.ResourceType == kind)
 }
 
+func partialPrice(kind string, quantity int64) int64 {
+	if kind == partialGPU {
+		return quantity * (creditScale / 8)
+	}
+	return quantity
+}
+
 // Additions alone are charged. A conversion from GPU to whole retains
 // the original GPU payments, grant dates and any open-channel discount.
 func (c CreditRules) additions(index int, b, old *api.CreditBooking) []creditSlot {
 	var out []creditSlot
 	for h := b.Reservation.Start.Time; h.Before(b.Reservation.End.Time); h = h.Add(time.Hour) {
+		if kind := b.ResourceType; partial(kind) {
+			delta := quantity(kind, &b.Reservation)
+			if creditCovers(old, h, kind) {
+				delta -= quantity(kind, &old.Reservation)
+			}
+			if delta > 0 {
+				out = append(out, creditSlot{index, h, kind, partialPrice(kind, delta)})
+			}
+			continue
+		}
 		for _, kind := range []string{"gpu", "cpu"} {
 			if creditCovers(b, h, kind) && !creditCovers(old, h, kind) {
 				out = append(out, creditSlot{index, h, kind, c.price(h, kind)})
@@ -196,6 +217,14 @@ type creditQuote struct {
 	RefundUnits  int64  `json:"refundUnits"`
 	Prorated     bool   `json:"prorated,omitempty"`
 	QuoteID      string `json:"quoteId"`
+}
+
+func (q *creditQuote) selectChannel(available int64) {
+	q.Channel = "open"
+	if available >= q.CostUnits {
+		q.Channel = "priority"
+	}
+	q.ChargeUnits = min(available, q.CostUnits)
 }
 
 func (c CreditRules) charge(a *api.UserCreditSpec, slots []creditSlot, now time.Time, q *creditQuote) error {
@@ -225,13 +254,8 @@ func (c CreditRules) charge(a *api.UserCreditSpec, slots []creditSlot, now time.
 		q.CostUnits += hourPrices[i]
 	}
 	starts = append(starts, len(slots))
-	available := balance(a)
-	priority := available >= q.CostUnits
-	q.Channel = "open"
-	if priority {
-		q.Channel = "priority"
-	}
-	q.ChargeUnits = min(available, q.CostUnits)
+	q.selectChannel(balance(a))
+	priority := q.Channel == "priority"
 	var at time.Time
 	for _, s := range slots {
 		if t := c.opens(s.hour, priority); t.After(at) {
@@ -281,9 +305,30 @@ func (c CreditRules) charge(a *api.UserCreditSpec, slots []creditSlot, now time.
 func (c CreditRules) refund(a *api.UserCreditSpec, b, next *api.CreditBooking, now time.Time) int64 {
 	removed := map[int64][]api.CreditPayment{}
 	var kept []api.CreditPayment
+	// On a size reduction split each hour's actual payment before applying
+	// the refund percentage. Preserve grant provenance across partial edits.
+	var before, after int64
+	if next != nil && partial(b.ResourceType) && next.ResourceType == b.ResourceType {
+		before = quantity(b.ResourceType, &b.Reservation)
+		after = quantity(next.ResourceType, &next.Reservation)
+	}
+	paid := map[int64]int64{}
 	for _, p := range b.Payments {
 		if creditCovers(next, time.Unix(p.Slot, 0), p.Resource) {
-			kept = append(kept, p)
+			if after < before {
+				sum := paid[p.Slot]
+				cut := (sum+p.Units)*(before-after)/before - sum*(before-after)/before
+				paid[p.Slot] += p.Units
+				if cut > 0 {
+					part := p
+					part.Units = cut
+					removed[p.Slot] = append(removed[p.Slot], part)
+					p.Units -= cut
+				}
+			}
+			if p.Units > 0 {
+				kept = append(kept, p)
+			}
 		} else {
 			removed[p.Slot] = append(removed[p.Slot], p)
 		}

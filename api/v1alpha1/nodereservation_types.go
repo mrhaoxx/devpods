@@ -34,6 +34,9 @@ type NodeReservationSpec struct {
 	//
 	// +optional
 	CPU *resource.Quantity `json:"cpu,omitempty"`
+	// MemoryMiB is the memory allowance for a partial Credit booking.
+	// +optional
+	MemoryMiB int64 `json:"memoryMiB,omitempty"`
 	// Purpose: what it is for, as its holder says — one line.
 	//
 	// +optional

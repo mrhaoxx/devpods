@@ -26,20 +26,28 @@ credit rules               clusters, clock, hourly prices and opening times
 credit nodes [--gpu-model M] [--min-gpus N]    your reservable Credit nodes
 credit available [--start T] [--end T] [--hours N] [--count N] [--resource gpu|cpu|whole]
                  [--gpu-model M] [--min-gpus N] [--cluster C]
-                           find N consecutive hours within a window, or check
+                           GPU model matches a case-insensitive substring.
+                           Minimum GPUs counts all cards on each node.
+                           Find N consecutive hours within a window, or check
                            an exact --start and --end without --hours. Defaults:
                            one GPU-only node, next whole hour through the rules'
                            horizon. Estimates only; quote selected nodes together.
+credit available --resource partial-cpu|partial-gpu --quantity N [--cluster C]
+                 [--start T] [--end T] [--hours N]
+                           find 4–32 cores or 1–4 GPUs on one auto-assigned node
+                           in each accessible Credit cluster, or only in C
 credit list [--days N | --start T --end T] [--node N] [--mine]
                            calendar (default 14 days ahead)
 credit history [--active] [--node N] [--start T] [--end T] [--cursor C] [--limit N]
                            your bookings and their transactions, up to 10 per page
+credit quote|add --cluster C --resource partial-cpu|partial-gpu --quantity N --start T --for D --purpose P
+                           auto-assign a node for 4–32 cores or 1–4 GPUs
 credit quote <node>… --start T (--end T | --for D) --resource gpu|cpu|whole [--purpose P]
 credit quote <node> --id ID [--start T] [--end T] [--resource R] [--purpose P] [--release]
                            preview an order, an edit or a refund without booking
 credit add <node>… --start T (--end T | --for D) --resource gpu|cpu|whole --purpose P [--request-id ID] [--quote-id Q]
                            book all named nodes together, GPUs, CPUs or the whole machine
-credit change <id> [--start T] [--end T] [--resource gpu|cpu|whole] [--purpose P] [--quote-id Q]
+credit change <id> [--start T] [--end T] [--resource R] [--quantity N] [--purpose P] [--quote-id Q]
 credit cancel <id>…        cancel one not begun, release one under way
                            for a single id guard against changes with all four:
                            --expected-phase P --expected-start T --expected-end T --expected-resource R
@@ -62,16 +70,24 @@ func creditCommands() []*command {
 			short: "Credit reservations: check nodes, balance and history, quote, book, change or cancel",
 			long:  creditLong,
 			bools: []string{"mine", "active", "release", "live"},
-			vals: []string{"gpu-model", "min-gpus", "hours", "count", "start", "end", "for", "days", "purpose", "resource", "request-id", "quote-id", "node", "limit", "cursor", "id",
+			vals: []string{"quantity", "gpu-model", "min-gpus", "hours", "count", "start", "end", "for", "days", "purpose", "resource", "request-id", "quote-id", "node", "limit", "cursor", "id",
 				"expected-start", "expected-end", "expected-phase", "expected-resource"}, run: runCredit},
 	}
 }
 
 // creditBooking: a credit booking as the console shows it.
 type creditBooking struct {
+	Quantity int64 `json:"quantity"`
 	reservation
 	ResourceType string `json:"resourceType"`
 	PaidUnits    *int64 `json:"paidUnits"`
+}
+
+func (b creditBooking) label() string {
+	if b.Quantity > 0 {
+		return fmt.Sprintf("%s × %d", b.ResourceType, b.Quantity)
+	}
+	return b.ResourceType
 }
 
 type creditPolicy struct {
@@ -99,11 +115,30 @@ func creditResource(a *parsed, body map[string]any) error {
 	if !ok {
 		return nil
 	}
-	if kind != "gpu" && kind != "cpu" && kind != "whole" {
-		return errors.New("--resource takes gpu, cpu or whole")
+	if kind != "gpu" && kind != "cpu" && kind != "whole" && kind != "partial-cpu" && kind != "partial-gpu" {
+		return errors.New("--resource takes gpu, cpu or whole, partial-cpu or partial-gpu")
 	}
 	body["resourceType"] = kind
 	return nil
+}
+
+func creditQuantity(kind, raw string) (int, error) {
+	n, err := strconv.Atoi(raw)
+	switch kind {
+	case "partial-cpu":
+		if err == nil && n >= 4 && n <= 32 {
+			return n, nil
+		}
+	case "partial-gpu":
+		if err == nil && n >= 1 && n <= 4 {
+			return n, nil
+		}
+	case "": // An edit can inherit the booking's resource type.
+		if err == nil && n >= 1 && n <= 32 {
+			return n, nil
+		}
+	}
+	return 0, errors.New("--quantity takes 4–32 for partial-cpu or 1–4 for partial-gpu")
 }
 
 func runCredit(e *Env, a *parsed) int {
@@ -118,10 +153,10 @@ func runCredit(e *Env, a *parsed) int {
 		"list": "start end days mine node", "ls": "start end days mine node",
 		"history":   "start end node cursor limit active",
 		"nodes":     "gpu-model min-gpus",
-		"available": "start end resource hours count gpu-model min-gpus",
-		"add":       "start end for purpose resource request-id quote-id",
-		"quote":     "start end for purpose resource id release",
-		"change":    "start end purpose resource quote-id",
+		"available": "start end resource quantity hours count gpu-model min-gpus",
+		"add":       "start end for purpose resource quantity request-id quote-id",
+		"quote":     "start end for purpose resource quantity id release",
+		"change":    "start end purpose resource quantity quote-id",
 		"cancel":    "expected-phase expected-start expected-end expected-resource",
 	}
 	flags["rm"] = flags["cancel"]
@@ -153,6 +188,14 @@ func runCredit(e *Env, a *parsed) int {
 		if verb == "rules" {
 			printJSON(e, raw)
 			return ExitOK
+		}
+		if verb == "available" {
+			if kind := a.val["resource"]; kind == "partial-cpu" || kind == "partial-gpu" {
+				return creditPartialAvailable(e, a, rules)
+			}
+			if a.val["quantity"] != "" {
+				return usage(e, c, "--quantity requires --resource partial-cpu or partial-gpu")
+			}
 		}
 		return creditNodes(e, a, rules, verb == "available")
 	case "account", "balance":
@@ -216,6 +259,16 @@ func runCredit(e *Env, a *parsed) int {
 func creditOrder(e *Env, a *parsed, verb string, refs []string) int {
 	c := find("credit")
 	id, editing := a.val["id"]
+	partial := a.val["resource"] == "partial-cpu" || a.val["resource"] == "partial-gpu"
+	if partial && !editing && verb != "change" {
+		if len(refs) > 0 {
+			return usage(e, c, "a partial booking takes --cluster instead of a node")
+		}
+		if a.val["quantity"] == "" {
+			return usage(e, c, "give --quantity for a partial booking")
+		}
+		refs = []string{""}
+	}
 	if len(refs) == 0 || (editing || verb == "change") && len(refs) != 1 {
 		return usage(e, c, "give one or more nodes, or a single reference for an edit")
 	}
@@ -225,6 +278,13 @@ func creditOrder(e *Env, a *parsed, verb string, refs []string) int {
 	body := map[string]any{}
 	if err := creditResource(a, body); err != nil {
 		return usage(e, c, err.Error())
+	}
+	if raw, ok := a.val["quantity"]; ok {
+		n, err := creditQuantity(a.val["resource"], raw)
+		if err != nil {
+			return usage(e, c, err.Error())
+		}
+		body["quantity"] = n
 	}
 	if p, ok := a.val["purpose"]; ok {
 		body["purpose"] = p
@@ -251,7 +311,7 @@ func creditOrder(e *Env, a *parsed, verb string, refs []string) int {
 			}
 		}
 		if verb == "change" && len(body) == 0 {
-			return usage(e, c, "give --start, --end, --resource and/or --purpose")
+			return usage(e, c, "give --start, --end, --resource, --quantity and/or --purpose")
 		}
 		if editing {
 			body["id"] = id
@@ -281,7 +341,7 @@ func creditOrder(e *Env, a *parsed, verb string, refs []string) int {
 		if a.json {
 			printJSON(e, raw)
 		} else {
-			fmt.Fprintf(e.Out, "%s: now %s – %s, %s\n", refs[0], v.Start.In(r.loc()).Format("2006-01-02 15:04"), v.End.In(r.loc()).Format("15:04 MST"), v.ResourceType)
+			fmt.Fprintf(e.Out, "%s: now %s – %s, %s\n", refs[0], v.Start.In(r.loc()).Format("2006-01-02 15:04"), v.End.In(r.loc()).Format("15:04 MST"), v.label())
 		}
 		return ExitOK
 	}
@@ -323,7 +383,7 @@ func creditOrder(e *Env, a *parsed, verb string, refs []string) int {
 		return ExitOK
 	}
 	for _, v := range out.Items {
-		fmt.Fprintf(e.Out, "reserved %s (%s) %s – %s (id %s)\n", joinRef(v.Cluster, v.Node), v.ResourceType, v.Start.In(r.loc()).Format("2006-01-02 15:04"), v.End.In(r.loc()).Format("15:04 MST"), joinRef(v.Cluster, v.ID))
+		fmt.Fprintf(e.Out, "reserved %s (%s) %s – %s (id %s)\n", joinRef(v.Cluster, v.Node), v.label(), v.Start.In(r.loc()).Format("2006-01-02 15:04"), v.End.In(r.loc()).Format("15:04 MST"), joinRef(v.Cluster, v.ID))
 		if v.PaidUnits != nil {
 			fmt.Fprintf(e.Out, "paid: %s credits\n", credits(*v.PaidUnits))
 		}
@@ -421,7 +481,7 @@ func creditList(e *Env, a *parsed, history bool) int {
 				paid = credits(*v.PaidUnits)
 			}
 			fmt.Fprintf(w, "%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n", joinRef(v.Cluster, v.ID), joinRef(v.Cluster, v.Node), user,
-				v.Start.In(loc).Format("01-02 15:04"), v.End.In(loc).Format("01-02 15:04"), v.ResourceType, paid, v.Phase, v.Purpose)
+				v.Start.In(loc).Format("01-02 15:04"), v.End.In(loc).Format("01-02 15:04"), v.label(), paid, v.Phase, v.Purpose)
 		}
 	})
 	if list.Next != "" {

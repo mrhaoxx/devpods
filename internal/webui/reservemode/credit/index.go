@@ -216,7 +216,16 @@ func (idx *creditIndex) calendar(modes map[string]bool, now, from, to time.Time,
 func (idx *creditIndex) conflicts(req creditOrder, account *api.UserCredit) []api.NodeReservation {
 	var rows []api.NodeReservation
 	idx.mu.RLock()
-	for _, key := range req.Targets {
+	targets := req.Targets
+	if partial(req.ResourceType) && req.ID == "" {
+		targets = nil
+		for key := range idx.byNode {
+			if key.Cluster == req.Targets[0].Cluster {
+				targets = append(targets, key)
+			}
+		}
+	}
+	for _, key := range targets {
 		for _, nr := range idx.byNode[key] {
 			if nr.Spec.User != account.Name && overlaps(nr, req.Start, req.End) {
 				rows = append(rows, *nr)

@@ -26,6 +26,7 @@ export function nodeWarning(n: NodeChoice | undefined): string | null {
   if (n.access === "denied") return `${n.name}：你没有使用这台机器的权限。`;
   if (n.access === "view") return `${n.name} 对你是只读的：只能查看，不能使用。`;
   if (n.access === "reservation") return `${n.name} 需要预约才能使用：先在「节点预约」里预约它，预约开始后再选。`;
+  if (n.mine?.partial) return "部分预约下，未填写的 CPU 和内存上限将在启动时按剩余额度自动补齐。";
   if (!n.ready) return `${n.name} 目前未就绪，DevPod 会一直等待。`;
   return null;
 }

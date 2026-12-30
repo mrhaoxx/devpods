@@ -30,6 +30,7 @@ func AddFlags(fs *flag.FlagSet) func() (*Mode, error) {
 	fs.Float64Var(&f.gpu, "credit-gpu", 0.75, "working-hour price for all GPUs")
 	fs.Float64Var(&f.cpu, "credit-cpu", 0.25, "working-hour price for all CPUs")
 	fs.Float64Var(&c.OffPeakMultiplier, "credit-off-peak-multiplier", 0.25, "price multiplier at night and on weekends")
+	fs.Float64Var(&c.PartialRatio, "credit-partial-ratio", 0.8, "fraction of allocatable CPU and memory for partial bookings")
 	fs.Float64Var(&c.PartialRefundRatio, "credit-partial-refund-ratio", 0.75, "fraction refunded shortly before a reserved hour")
 	return func() (*Mode, error) {
 		if !f.enabled {
@@ -73,11 +74,11 @@ func (f *flags) validate() error {
 	if c.WorkingStart >= c.WorkingEnd || c.DailyOpen >= c.WorkingEnd {
 		return fmt.Errorf("working start and daily opening must precede working end")
 	}
-	if !(c.OffPeakMultiplier > 0 && c.OffPeakMultiplier <= 1 && c.PartialRefundRatio > 0 && c.PartialRefundRatio <= 1) {
+	if !(c.PartialRatio > 0 && c.PartialRatio <= 1 && c.OffPeakMultiplier > 0 && c.OffPeakMultiplier <= 1 && c.PartialRefundRatio > 0 && c.PartialRefundRatio <= 1) {
 		return fmt.Errorf("credit price multiplier and refund ratio must be greater than 0 and at most 1")
 	}
 	const scale = 1_000_000 // must match the precision of scaled
-	for _, ratio := range []float64{c.OffPeakMultiplier, c.PartialRefundRatio} {
+	for _, ratio := range []float64{c.PartialRatio, c.OffPeakMultiplier, c.PartialRefundRatio} {
 		if math.Round(ratio*scale)/scale != ratio {
 			return fmt.Errorf("credit ratios may have at most six decimal places")
 		}

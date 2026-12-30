@@ -36,7 +36,7 @@ export function ReservationDetails<R extends Reservation>({
   b: R;
   canManage: boolean;
   onClose: () => void;
-  onEdit: () => void;
+  onEdit?: () => void;
   onCancel: () => void;
   variant?: DetailsVariant<R>;
   children?: ReactNode;
@@ -77,7 +77,7 @@ export function ReservationDetails<R extends Reservation>({
           <div className="flex flex-wrap justify-end gap-2">
             {canManage && live && (
               <>
-                <Button onClick={onEdit}>修改…</Button>
+                {onEdit && <Button onClick={onEdit}>修改…</Button>}
                 <Button variant="danger" onClick={onCancel}>
                   {b.phase === "Active" ? "提前释放" : "取消预约"}
                 </Button>

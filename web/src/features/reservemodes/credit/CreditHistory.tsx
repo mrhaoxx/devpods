@@ -5,7 +5,7 @@ import { Badge } from "../../../design/Badge";
 import { Button } from "../../../design/Button";
 import { EmptyState } from "../../../design/EmptyState";
 import { Notice } from "../../../design/Form";
-import { fmtAmount, fmtTime } from "./lib";
+import { fmtAmount, fmtTime, isPartial } from "./lib";
 import { creditPageSize, credits, Pager } from "./Credits";
 import { live, nodeKey } from "./creditSlots";
 import { phaseLabel } from "../basic/ReservationDetails";
@@ -210,7 +210,7 @@ export function CreditHistory({
                       <td className="space-x-3 max-md:order-3 max-md:ml-auto">
                         {live(b) ? (
                           <>
-                            <button className="text-accent hover:underline" onClick={() => edit(b)}>修改</button>
+                            {(!isPartial(b.resourceType) || b.phase === "Upcoming") && <button className="text-accent hover:underline" onClick={() => edit(b)}>修改</button>}
                             <button className="text-fail hover:underline" onClick={() => release([b])}>
                               {b.phase === "Active" ? "提前释放" : "取消预约"}
                             </button>

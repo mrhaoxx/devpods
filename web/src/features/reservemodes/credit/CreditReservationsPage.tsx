@@ -20,7 +20,7 @@ import { ConfirmDialog } from "../../../design/ConfirmDialog";
 import { EmptyState } from "../../../design/EmptyState";
 import { useBulkRun } from "../../../design/BulkToast";
 import { LiveMark } from "../../../design/LiveMark";
-import { dayStart, fmtTime, slotStart } from "./lib";
+import { isPartial, dayStart, fmtTime, slotStart } from "./lib";
 import { useNow } from "../../../lib/useNow";
 import { BookingLedger, credits, CreditGrants, CreditSummary, useCreditQuote } from "./Credits";
 import { CreditGuide } from "./CreditGuide";
@@ -49,9 +49,7 @@ function RefundPreview({ row }: { row: Reservation }) {
   if (!row.resourceType) return null;
   if (q.isError) return <p className="text-warm">暂时无法预估退款，按确认时的实际金额结算。</p>;
   if (!q.data) return <p>正在核算退款…</p>;
-  return q.data.refundUnits == null ? null : (
-    <p className="mt-2 text-sm font-medium text-run">预计返还 {credits(q.data.refundUnits)} Credit</p>
-  );
+  return q.data.refundUnits == null ? null : <p className="mt-2 text-sm font-medium text-run">预计返还 {credits(q.data.refundUnits)} Credit</p>;
 }
 
 function Planner({
@@ -69,6 +67,7 @@ function Planner({
   inspect: (row: Reservation) => void;
   canManage: boolean;
 }) {
+  const [partial, setPartial] = useState(false);
   const [resource, setResource] = useState<ResourceType>("gpu");
   const hasGPU = nodes.some((n) => n.gpuTotal > 0);
   const type = hasGPU ? resource : "cpu";
@@ -101,6 +100,24 @@ function Planner({
   }
   return (
     <>
+      <div className="inline-flex gap-1 rounded-lg border border-line bg-sunk p-1 text-sm">
+        {["完整预约", "部分预约"].map((label, i) => (
+          <button
+            key={label}
+            type="button"
+            disabled={pending}
+            aria-pressed={partial === !!i}
+            className="rounded-md px-4 py-1.5 text-muted aria-pressed:bg-surface aria-pressed:font-semibold aria-pressed:text-accent aria-pressed:shadow-sm"
+            onClick={() => {
+              setPartial(!!i);
+              setSuccess("");
+              setSelected([]);
+            }}
+          >
+            {label}
+          </button>
+        ))}
+      </div>
       {success && (
         <div role="status" className="flex justify-between gap-2 rounded-md bg-run-soft px-4 py-2 text-sm text-run">
           <span>{success}</span>
@@ -109,25 +126,27 @@ function Planner({
           </button>
         </div>
       )}
-      <div className="grid min-w-0 items-start gap-4 lg:grid-cols-[minmax(0,1fr)_320px]">
-        <CreditSchedule
-          hours={hours}
-          now={now}
-          nodes={nodes}
-          type={type}
-          period={period}
-          selected={selected}
-          toggle={toggle}
-          change={change}
-          holds={holds}
-          inspect={inspect}
-          disabled={pending}
-          select={(keys, p, kind) => {
-            change(p);
-            changeResource(kind);
-            setSelected((prev) => [...new Set([...prev, ...keys])]);
-          }}
-        />
+      <div className={partial ? "mx-auto max-w-lg" : "grid min-w-0 items-start gap-4 lg:grid-cols-[minmax(0,1fr)_320px]"}>
+        {!partial && (
+          <CreditSchedule
+            hours={hours}
+            now={now}
+            nodes={nodes}
+            type={type}
+            period={period}
+            selected={selected}
+            toggle={toggle}
+            change={change}
+            holds={holds}
+            inspect={inspect}
+            disabled={pending}
+            select={(keys, p, kind) => {
+              change(p);
+              changeResource(kind);
+              setSelected((prev) => [...new Set([...prev, ...keys])]);
+            }}
+          />
+        )}
         {!!selected.length && (
           <button
             type="button"
@@ -141,6 +160,7 @@ function Planner({
           </button>
         )}
         <CreditOrderPanel
+          partialClusters={partial ? Array.from(new Set(nodes.filter(permits).map((n) => n.cluster ?? ""))).sort() : undefined}
           type={type}
           hasGPU={hasGPU}
           setType={changeResource}
@@ -158,6 +178,9 @@ function Planner({
           setPending={setPending}
           onBooked={(summary) => {
             setSuccess(summary);
+            // Return to the calendar so the new booking is visible and the
+            // form doesn't immediately quote a second, overlapping share.
+            setPartial(false);
             setSelected([]);
             setRange(undefined);
           }}
@@ -228,7 +251,12 @@ export function CreditReservationsPage({ view = "schedule" }: { view?: "schedule
     const latest = rows.find((r) => r.cluster === b.cluster && r.id === b.id);
     if (!visible(b) || now >= Date.parse(b.end) || (b.phase === "Upcoming" && now >= Date.parse(b.start))) return true;
     return (
-      latest && (latest.phase !== b.phase || latest.start !== b.start || latest.end !== b.end || latest.resourceType !== b.resourceType)
+      latest &&
+      (latest.phase !== b.phase ||
+        latest.start !== b.start ||
+        latest.end !== b.end ||
+        latest.quantity !== b.quantity ||
+        latest.resourceType !== b.resourceType)
     );
   });
   async function confirmRelease() {
@@ -307,10 +335,14 @@ export function CreditReservationsPage({ view = "schedule" }: { view?: "schedule
           variant={creditDetails}
           canManage={details.canManage ?? (details.mine || me.admin)}
           onClose={() => inspect(undefined)}
-          onEdit={() => {
-            edit(details);
-            inspect(undefined);
-          }}
+          onEdit={
+            isPartial(details.resourceType) && details.phase === "Active"
+              ? undefined
+              : () => {
+                  edit(details);
+                  inspect(undefined);
+                }
+          }
           onCancel={() => {
             release([details]);
             inspect(undefined);

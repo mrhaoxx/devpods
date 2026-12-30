@@ -21,6 +21,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	api "github.com/mrhaoxx/devpod/api/v1alpha1"
+	"github.com/mrhaoxx/devpod/internal/gatewaycli"
 	"github.com/mrhaoxx/devpod/internal/gpures"
 	"github.com/mrhaoxx/devpod/internal/webui"
 )
@@ -62,6 +63,7 @@ func TestCreditSharedAcrossClusters(t *testing.T) {
 	w.s.Reservations = &webui.ReservationRules{Granularity: 10 * time.Minute, Now: func() time.Time { return now }}
 	creditOn(t, w.s)
 	creditOff(w.s) // the clusters say credit themselves
+	w.s.CLIKey = []byte("test-credit-available")
 	w.h = w.s.Routes()
 	// Basic checks the cached cluster, which can lag a successful mode change.
 	waitForMode := func(cluster, mode string) {
@@ -107,6 +109,72 @@ func TestCreditSharedAcrossClusters(t *testing.T) {
 		}
 		return out
 	}
+	// Partial bookings share the global per-user restriction. Allocation
+	// packs CPU orders on the first node and falls back to the next one.
+	partial := func(cluster string) string {
+		return fmt.Sprintf(`{"targets":[{"cluster":%q}],"resourceType":"partial-cpu","quantity":32,"start":"2026-12-22T03:00:00Z","end":"2026-12-22T04:00:00Z","purpose":"test","requestId":"pack"}`, cluster)
+	}
+	for i := 0; i < 5; i++ {
+		user := fmt.Sprintf("pack-%d", i)
+		out := call(user, "POST", base+"/book", partial("a"), 201)
+		b := out["items"].([]any)[0].(map[string]any)
+		want := "cpu-01"
+		if i == 4 {
+			want = "gpu-01"
+		}
+		if b["node"] != want {
+			t.Fatal(b)
+		}
+		if i == 0 {
+			call(user, "POST", base+"/quote", partial("b"), 409)
+			call(user, "POST", base+"/book", strings.Replace(partial("b"), "pack", "different", 1), 409)
+			call(user, "PATCH", base+"/bookings/"+b["id"].(string), `{"resourceType":"partial-gpu","quantity":1}`, 409)
+		}
+	}
+	if err := w.a.Create(context.Background(), &api.User{ObjectMeta: metav1.ObjectMeta{Name: "alice"}}); err != nil {
+		t.Fatal(err)
+	}
+	w.until("alice", func() bool {
+		return k8sClient.Get(context.Background(), types.NamespacedName{Name: "alice"}, &api.User{}) == nil
+	})
+	const search = "/reservations/credit/available?resourceType=partial-gpu&quantity=2&start=2026-12-22T03:00:00Z&end=2026-12-22T04:00:00Z&hours=1"
+	// Exercise CLI parsing, gateway authentication and the real availability
+	// handler together, including the default search across both clusters.
+	srv := httptest.NewServer(w.h)
+	defer srv.Close()
+	cli := gatewaycli.NewAPI(srv.URL, string(w.s.CLIKey))
+	available := func(user string, args ...string) []any {
+		t.Helper()
+		var out, errs strings.Builder
+		env := &gatewaycli.Env{Ctx: t.Context(), User: user, API: cli, Out: &out, Err: &errs}
+		argv := []string{"credit", "available", "--json", "--start", "2026-12-22T11:00", "--end", "2026-12-22T12:00"}
+		var result struct {
+			Matches []any `json:"matches"`
+		}
+		if code := gatewaycli.Run(env, append(argv, args...)); code != 0 || json.Unmarshal([]byte(out.String()), &result) != nil || result.Matches == nil {
+			t.Fatalf("credit available %v: %d %s %s", args, code, out.String(), errs.String())
+		}
+		return result.Matches
+	}
+	matches := available("alice", "--resource", "partial-gpu", "--quantity", "2")
+	if len(matches) != 2 {
+		t.Fatalf("all clusters: %+v", matches)
+	}
+	for i, cluster := range []string{"a", "b"} {
+		m := matches[i].(map[string]any)
+		if m["cluster"] != cluster || m["node"] != nil || m["chargeUnits"] != float64(128) || m["channel"] != "priority" {
+			t.Fatalf("partial match: %+v", m)
+		}
+	}
+	scoped := "/api/clusters/b" + search
+	if got := available("alice", "--cluster", "b", "--resource", "partial-cpu", "--quantity", "4"); len(got) != 1 || got[0].(map[string]any)["cluster"] != "b" {
+		t.Fatalf("single cluster: %+v", got)
+	}
+	if got := available("pack-0", "--cluster", "b", "--resource", "partial-gpu", "--quantity", "2"); len(got) != 0 {
+		t.Fatalf("overlapping partial booking in cluster a: %+v", got)
+	}
+	call("alice", "GET", strings.Replace(scoped, "quantity=2", "quantity=5", 1), "", 400)
+	call("alice", "GET", strings.Replace(scoped, "hours=1", "hours=2", 1), "", 400)
 	check := func(units int) {
 		t.Helper()
 		account := call("alice", "GET", base+"/account", "", 200)
@@ -172,12 +240,6 @@ func TestCreditSharedAcrossClusters(t *testing.T) {
 	storedCreditUsage(t, w.s, "alice", 4*384)
 	check(22 * 512)
 	// A token scoped to A cannot learn about the booking on B.
-	if err := w.a.Create(context.Background(), &api.User{ObjectMeta: metav1.ObjectMeta{Name: "alice"}}); err != nil {
-		t.Fatal(err)
-	}
-	w.until("alice", func() bool {
-		return k8sClient.Get(context.Background(), types.NamespacedName{Name: "alice"}, &api.User{}) == nil
-	})
 	token := call("alice", "POST", "/api/me/tokens", `{"name":"only-a","scopes":["reservations:read"],"clusters":["a"]}`, 201)["token"].(string)
 	w.until("token and filtered upcoming reservations", func() bool {
 		req := httptest.NewRequest("GET", "/api/reservations/next?mode=credit", nil)

@@ -388,6 +388,57 @@ describe("shared reservation credit", () => {
     expect(summary.queryByText(/NaN/)).toBeNull();
   });
 
+  it("books a partial share in one cluster with no node choice and at least four CPU cores", async () => {
+    const calls = stubFetch({
+      ...stubs,
+      "POST /api/reservations/credit/book": { items: [{ ...r, cluster: "beta", resourceType: "partial-cpu", quantity: 4, cpu: 4, memoryMiB: 2048, gpu: 0 }] },
+    });
+    renderWithProviders(<CreditReservationsPage />);
+    fireEvent.click(await screen.findByRole("button", { name: "部分预约" }));
+    expect(screen.queryByRole("checkbox", { name: "alpha/n1" })).toBeNull();
+    fireEvent.change(selectTime("预约集群"), { target: { value: "beta" } });
+    expect(selectTime("GPU 数量").options).toHaveLength(4);
+    fireEvent.change(selectTime("部分预约资源"), { target: { value: "partial-cpu" } });
+    expect(Array.from(selectTime("CPU 核数").options, (o) => Number(o.value))).toEqual(Array.from({ length: 29 }, (_, i) => 4 + i));
+    expect(screen.getByText(/按剩余额度自动补齐/)).toBeTruthy();
+    fillPurpose();
+    const submit = screen.getByRole("button", { name: "确认部分预约" }) as HTMLButtonElement;
+    await waitFor(() => expect(submit.disabled).toBe(false));
+    fireEvent.click(submit);
+    confirmOrder();
+    await waitFor(() => expect(ordered(calls)).toHaveLength(1));
+    expect(JSON.parse(ordered(calls)[0].body!)).toMatchObject({
+      targets: [{ cluster: "beta", node: "" }], resourceType: "partial-cpu", quantity: 4, quoteId: "q1",
+    });
+    expect(await screen.findByText(/已分配 beta.*2048 MiB/)).toBeTruthy();
+  });
+
+  it("edits a partial booking on its assigned node and quotes the new quantity", async () => {
+    const b = { ...r, resourceType: "partial-cpu", quantity: 4, cpu: 4, gpu: 0, purpose: "test" };
+    const calls = stubCredit({
+      ...stubs,
+      "/api/reservations": { items: [b], credit },
+      "PATCH /api/clusters/alpha/reservations/credit/bookings/r1": b,
+    });
+    renderMine();
+    fireEvent.click(await screen.findByRole("button", { name: "修改" }));
+    fireEvent.change(selectTime("部分预约资源"), { target: { value: "partial-gpu" } });
+    fireEvent.change(selectTime("GPU 数量"), { target: { value: "2" } });
+    const save = screen.getByRole("button", { name: "保存" }) as HTMLButtonElement;
+    await waitFor(() => expect(save.disabled).toBe(false));
+    expect(quoted(calls)).toMatchObject({ targets: [{cluster: "alpha", node: "n1"}], id: "r1", quantity: 2, resourceType: "partial-gpu" });
+    fireEvent.click(save);
+    await waitFor(() => expect(calls.some((c) => c.method === "PATCH")).toBe(true));
+    expect(JSON.parse(calls.find((c) => c.method === "PATCH")!.body!)).toMatchObject({ quantity: 2, resourceType: "partial-gpu", quoteId: "q1" });
+  });
+
+  it("offers only release for an active partial order", async () => {
+    stubCredit({ ...stubs, "/api/reservations": { items: [{ ...r, resourceType: "partial-cpu", quantity: 4, cpu: 4, phase: "Active", start: "2026-11-12T02:00:00Z" }], credit } });
+    renderMine();
+    expect(await screen.findByRole("button", { name: "提前释放" })).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "修改" })).toBeNull();
+  });
+
   it("quotes and makes one multi-cluster order, even for identically named nodes", async () => {
     const calls = stubCredit({
       ...stubs,
@@ -689,6 +740,32 @@ describe("shared reservation credit", () => {
     renderMine();
     expect(await screen.findByText("暂无配额预约")).toBeTruthy();
     expect(screen.queryByRole("button", { name: "修改" })).toBeNull();
+  });
+
+  it("lists each partial holder and their resource in the selected node-hour, keeping single bookings directly clickable", async () => {
+    const gpu = { ...r, displayName: "小艾", resourceType: "partial-gpu", gpu: 2, cpu: 39, quantity: 2 };
+    const cpu = {
+      ...r, id: "cpu", user: "bob", mine: false, canManage: false, resourceType: "partial-cpu",
+      cpu: 8, gpu: 0, quantity: 8, end: "2026-11-12T05:00:00Z",
+    };
+    const other = { ...cpu, cluster: "beta", id: "other", user: "carol" };
+    stubCredit({ ...stubs, "/api/reservations": { items: [cpu, gpu, other], credit } });
+    renderWithProviders(<CreditReservationsPage />);
+    const cell = await screen.findByRole("button", { name: /^alpha\/n1 · 11-12 12:00 · 2人部分预约/ });
+    expect(cell.textContent).toBe("2人部分预约");
+    fireEvent.click(cell);
+    const list = within(await screen.findByRole("dialog", { name: "alpha/n1 · 2人部分预约" }));
+    expect(list.getAllByRole("listitem")).toHaveLength(2);
+    expect(list.getByRole("button", { name: /小艾（alice）.*2 张 GPU/ })).toBeTruthy();
+    fireEvent.click(list.getByRole("button", { name: /bob.*8 核 CPU/ }));
+    const details = within(await screen.findByRole("dialog", { name: /bob 的预约/ }));
+    expect(details.getByText("部分 CPU · 8 核")).toBeTruthy();
+    expect(details.queryByRole("button", { name: "修改…" })).toBeNull();
+    fireEvent.click(details.getByRole("button", { name: "关闭" }));
+    const single = screen.getByRole("button", { name: /^alpha\/n1 · 11-12 13:00 · 部分预约/ });
+    expect(single.textContent).toBe("小艾部分预约");
+    fireEvent.click(single);
+    expect(await screen.findByRole("dialog", { name: /我的预约/ })).toBeTruthy();
   });
 
   it("shows both owners in the same hour and keeps booked whole machines as one cell", async () => {

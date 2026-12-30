@@ -11,6 +11,8 @@ const qs = (q: Record<string, string | undefined>) =>
   new URLSearchParams(Object.entries(q).filter(([, v]) => v) as [string, string][]).toString();
 
 export type ResourceType = "gpu" | "cpu" | "whole";
+export type PartialType = "partial-cpu" | "partial-gpu";
+export type BookingType = ResourceType | PartialType;
 export type ReservationMode = "basic" | "credit";
 export type ReservationChannel = "priority" | "open";
 
@@ -20,7 +22,9 @@ export type Reservation = base.Reservation & {
   /** Personal history includes the ledger of this node, even after archiving. */
   entries?: CreditEntry[];
   displayName?: string;
-  resourceType?: ResourceType;
+  resourceType?: BookingType;
+  quantity?: number;
+  memoryMiB?: number;
   bookingId?: string;
   paidUnits?: number;
   channel?: ReservationChannel;
@@ -33,6 +37,7 @@ type ResRef = { cluster?: string; id: string };
 export type ReservationRules = base.ReservationRules & {
   creditGranularitySeconds?: number;
   creditPolicy?: {
+    partialRatio?: number;
     weeklyUnits: number;
     validityDays: number;
     priorityAdvanceSeconds: number;
@@ -78,7 +83,8 @@ export type CreditOrder = {
   targets: { cluster?: string; node: string }[];
   start: string;
   end: string;
-  resourceType: ResourceType;
+  resourceType: BookingType;
+  quantity?: number;
   user?: string;
   purpose?: string;
   /** Set when changing one machine of a booking. */
@@ -106,13 +112,14 @@ export const reservationsNext = (mode: ReservationMode = "credit") =>
 export const listMyReservations = (cursor?: string, limit = 50, _mode?: ReservationMode, cluster?: string) =>
   req<{ items: Reservation[]; next?: string }>("GET", `/api/reservations/credit/history?${qs({ limit: String(limit), cursor, cluster })}`);
 
-export const patchReservation = (r: ResRef, body: { start?: string; end?: string; purpose?: string; resourceType?: ResourceType; quoteId?: string }) =>
+export const patchReservation = (r: ResRef, body: { start?: string; end?: string; purpose?: string; resourceType?: BookingType; quantity?: number; quoteId?: string }) =>
   req<Reservation>("PATCH", apiIn(r.cluster, `/api/reservations/credit/bookings/${r.id}`), body);
 /** Cancel only the schedule the user confirmed, including its phase. */
 export function releaseReservation(r: Reservation) {
   const params = new URLSearchParams({
     expectedStart: r.start, expectedEnd: r.end, expectedPhase: r.phase, expectedResourceType: r.resourceType ?? "",
   });
+  if (r.quantity != null) params.set("expectedQuantity", String(r.quantity));
   return req<void>("DELETE", apiIn(r.cluster, `/api/reservations/credit/bookings/${r.id}?${params}`));
 }
 

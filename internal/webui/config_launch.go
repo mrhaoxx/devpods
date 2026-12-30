@@ -488,6 +488,12 @@ func (s *Server) launch(w http.ResponseWriter, r *http.Request, sess Session, c 
 		})
 		return
 	}
+	unlock, limitErr := s.holdShares(r.Context(), false, plan.devpods...)
+	defer unlock()
+	if limitErr != nil {
+		s.writeServerErr(w, limitErr)
+		return
+	}
 	out := map[string]any{"items": plan.Items}
 	if plan.Group != "" {
 		out["group"] = plan.Group

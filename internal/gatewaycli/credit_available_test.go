@@ -103,3 +103,30 @@ func TestCreditSearchWindow(t *testing.T) {
 		t.Fatalf("default start: %+v %v", w, err)
 	}
 }
+
+func TestCreditAvailablePartial(t *testing.T) {
+	f := newFakeAPI(t)
+	const rules = `{"clusters":["a","b"],"now":"2026-11-12T09:15:00+08:00","timezone":"Asia/Shanghai","creditHours":[{"start":"2026-11-12T11:00:00+08:00"}]}`
+	f.raw["GET /api/reservations/credit/rules"] = rules
+	f.raw["GET /api/clusters/a/reservations/credit/rules"] = rules
+	const path = "/reservations/credit/available?end=2026-11-12T04%3A00%3A00Z&hours=2&quantity="
+	const reply = `{"resourceType":"partial-gpu","quantity":2,"matches":[{"cluster":"b","start":"2026-11-12T02:00:00Z","end":"2026-11-12T04:00:00Z","channel":"priority","costUnits":256,"chargeUnits":256}]}`
+	f.raw["GET /api"+path+"2&resourceType=partial-gpu&start=2026-11-12T02%3A00%3A00Z"] = reply
+	f.raw["GET /api/clusters/a"+path+"4&resourceType=partial-cpu&start=2026-11-12T02%3A00%3A00Z"] = `{"matches":[]}`
+	const cmd = "credit available --hours 2 --resource partial-gpu --quantity 2"
+	if code, out, err := f.run(cmd + " --json"); code != 0 || strings.TrimSpace(out) != reply {
+		t.Fatalf("all clusters: %d %s %s", code, out, err)
+	}
+	if code, out, err := f.run(cmd); code != 0 || !strings.Contains(out, "CLUSTER") || !strings.Contains(out, "10:00") || !strings.Contains(out, "0.5") || strings.Contains(out, "CANDIDATES") {
+		t.Fatalf("table: %d %s %s", code, out, err)
+	}
+	if code, out, err := f.run("credit available --cluster a --start 2026-11-12T10:00 --end 2026-11-12T12:00 --resource partial-cpu --quantity 4"); code != 0 || !strings.Contains(out, "no matching") {
+		t.Fatalf("exact interval: %d %s %s", code, out, err)
+	}
+	for _, args := range []string{"partial-cpu", "partial-cpu --quantity 3", "partial-gpu --quantity 5", "gpu --quantity 2",
+		"partial-gpu --quantity 2 --count 1", "partial-gpu --quantity 2 --gpu-model h20", "partial-cpu --quantity 4 --min-gpus 8"} {
+		if code, _, _ := f.run("credit available --hours 2 --resource " + args); code == 0 {
+			t.Errorf("accepted %s", args)
+		}
+	}
+}

@@ -36,12 +36,14 @@ type creditOrder struct {
 	Start        time.Time      `json:"start"`
 	End          time.Time      `json:"end"`
 	ResourceType string         `json:"resourceType"`
-	Purpose      *string        `json:"purpose,omitempty"`
-	User         string         `json:"user,omitempty"`
-	ID           string         `json:"id,omitempty"`
-	RequestID    string         `json:"requestId,omitempty"`
-	QuoteID      string         `json:"quoteId,omitempty"`
-	Release      bool           `json:"release,omitempty"`
+	Quantity     *int64         `json:"quantity,omitempty"`
+	limits       share
+	Purpose      *string `json:"purpose,omitempty"`
+	User         string  `json:"user,omitempty"`
+	ID           string  `json:"id,omitempty"`
+	RequestID    string  `json:"requestId,omitempty"`
+	QuoteID      string  `json:"quoteId,omitempty"`
+	Release      bool    `json:"release,omitempty"`
 }
 
 func (s *Mode) handleCredits(w http.ResponseWriter, r *http.Request) {
@@ -242,6 +244,9 @@ func (s *Mode) processCredit(w http.ResponseWriter, r *http.Request, sess Sessio
 		if req.ResourceType == "" {
 			req.ResourceType = old.Annotations[creditResourceKey]
 		}
+		if partial(old.Annotations[creditResourceKey]) && req.Quantity == nil && req.ResourceType == old.Annotations[creditResourceKey] {
+			req.Quantity = ptr.To(quantity(req.ResourceType, &old.Spec))
+		}
 		if req.Purpose == nil {
 			req.Purpose = &old.Spec.Purpose
 		}
@@ -272,9 +277,16 @@ func (s *Mode) processCredit(w http.ResponseWriter, r *http.Request, sess Sessio
 		s.writeServerErr(w, err)
 		return
 	}
-	nodes, err := s.creditNodes(ctx, sess, req, old)
-	if err != nil {
-		s.writeServerErr(w, err)
+	var nodes []amount
+	if !partial(req.ResourceType) || req.Release {
+		var err *serverErr
+		nodes, err = s.creditNodes(ctx, sess, req, old)
+		if err != nil {
+			s.writeServerErr(w, err)
+			return
+		}
+	} else if !slices.Contains(s.h.Clusters(ctx, sess), req.Targets[0].Cluster) {
+		s.writeServerErr(w, badRequest("集群不可用"))
 		return
 	}
 	if !quote {
@@ -318,12 +330,14 @@ func (s *Mode) processCredit(w http.ResponseWriter, r *http.Request, sess Sessio
 			return
 		}
 		if len(existing) > 0 {
+			if partial(req.ResourceType) && req.User != sess.User && !s.h.MayManage(ctx, sess, existing[0].Reservation.Cluster, existing[0].Reservation.Node) {
+				s.writeErr(w, 403, "FORBIDDEN", "没有代预约权限", nil)
+				return
+			}
 			s.writeBookings(r.Context(), w, existing, sess, now, single, false)
 			return
 		}
-		if !s.h.RequireReservationOwner(ctx, w, req.User) {
-			return
-		}
+
 	}
 	// Request keys expire, but archived order IDs must stay unique.
 	bookingID += "-" + randSuffix(16)
@@ -336,6 +350,19 @@ func (s *Mode) processCredit(w http.ResponseWriter, r *http.Request, sess Sessio
 			s.writeServerErr(w, creditUnavailable(e))
 			return
 		}
+	}
+	if partial(req.ResourceType) {
+		if req.End.After(now.Add(max(72*time.Hour, s.rules.PriorityAdvance+time.Hour))) {
+			s.writeServerErr(w, badRequest("所选时段还未开放"))
+			return
+		}
+		if err := s.assignPartial(ctx, sess, &req, all, now); err != nil {
+			s.writeServerErr(w, err)
+			return
+		}
+	}
+	if !quote && old == nil && !s.h.RequireReservationOwner(ctx, w, req.User) {
+		return
 	}
 	result, q, err := s.priceBooking(a, req, nodes, all, now, bookingID, hash)
 	if err != nil {
@@ -433,6 +460,21 @@ func validateCreditPeriod(req creditOrder, old *api.NodeReservation, now time.Ti
 		}
 	} else if req.Start.Before(now.Truncate(time.Hour)) {
 		return badRequest("预约开始时间已过去")
+	}
+	if old != nil && partial(old.Annotations[creditResourceKey]) != partial(req.ResourceType) {
+		return badRequest("部分预约与全部预约不能互相转换")
+	}
+	if partial(req.ResourceType) {
+		if len(req.Targets) != 1 || (old == nil && req.Targets[0].Node != "") {
+			return badRequest("部分预约只能选择一个集群，节点由系统分配")
+		}
+		if old != nil && !req.Release && !now.Before(old.Spec.Start.Time) {
+			return bookingConflict("已开始的部分预约只能提前释放")
+		}
+		return validatePartialQuantity(req)
+	}
+	if req.Quantity != nil {
+		return badRequest("仅部分预约可指定数量")
 	}
 	switch req.ResourceType {
 	case "whole", "gpu", "cpu":
@@ -532,7 +574,11 @@ func (s *Mode) priceBooking(a *api.UserCredit, req creditOrder, caps []amount, a
 		if req.Purpose != nil {
 			r.Purpose = *req.Purpose
 		}
-		if old == nil || old.ResourceType != b.ResourceType {
+		if partial(b.ResourceType) {
+			r.GPU = ptr.To(int32(req.limits.gpu))
+			r.CPU = resource.NewQuantity(req.limits.cpu, resource.DecimalSI)
+			r.MemoryMiB = req.limits.memoryMiB
+		} else if old == nil || old.ResourceType != b.ResourceType {
 			r.GPU, r.CPU = nil, nil
 			switch b.ResourceType {
 			case "gpu":
@@ -549,7 +595,8 @@ func (s *Mode) priceBooking(a *api.UserCredit, req creditOrder, caps []amount, a
 			return nil, q, badRequest("所选时段还未开放")
 		}
 		if old != nil {
-			q.RefundUnits = rules.refund(spec, b, b, now)
+			q.RefundUnits = rules.refund(spec, old, b, now)
+			b.Payments, b.PaidUnits = old.Payments, old.PaidUnits
 			if q.RefundUnits > 0 {
 				entry(a, b, now, q.RefundUnits, "refund")
 			}
@@ -558,6 +605,9 @@ func (s *Mode) priceBooking(a *api.UserCredit, req creditOrder, caps []amount, a
 		slots = append(slots, rules.additions(first+j, b, old)...)
 	}
 	for _, slot := range slots {
+		if partial(slot.kind) {
+			continue
+		}
 		b := &spec.Bookings[slot.index]
 		r := &b.Reservation
 		if slot.hour.Before(now.Truncate(time.Hour)) {
@@ -568,7 +618,7 @@ func (s *Mode) priceBooking(a *api.UserCredit, req creditOrder, caps []amount, a
 			if nr.Name == req.ID || nr.Spec.Cluster != r.Cluster || nr.Spec.Node != r.Node || !overlaps(nr, later(now, slot.hour), slot.hour.Add(time.Hour)) {
 				continue
 			}
-			if kind := nr.Annotations[creditResourceKey]; kind == "whole" || kind == slot.kind {
+			if kind := nr.Annotations[creditResourceKey]; partial(kind) || kind == "whole" || kind == slot.kind {
 				return nil, q, bookingConflict(fmt.Sprintf("%s 在 %s 已有 %s 预约", r.Node, slot.hour.In(reservationTZ).Format("01-02 15:04"), strings.ToUpper(slot.kind)))
 			}
 		}
@@ -630,6 +680,11 @@ func (s *Mode) replayCredit(ctx context.Context, a *api.UserCredit, req creditOr
 	if len(byTarget) == 0 {
 		return nil, nil
 	}
+	if partial(req.ResourceType) && len(byTarget) == 1 {
+		for _, b := range byTarget {
+			return []api.CreditBooking{b}, nil
+		}
+	}
 	rows := make([]api.CreditBooking, 0, len(req.Targets))
 	for _, target := range req.Targets {
 		b, ok := byTarget[target]
@@ -639,4 +694,14 @@ func (s *Mode) replayCredit(ctx context.Context, a *api.UserCredit, req creditOr
 		rows = append(rows, b)
 	}
 	return rows, nil
+}
+
+func validatePartialQuantity(req creditOrder) *serverErr {
+	if req.ResourceType == partialCPU && (req.Quantity == nil || *req.Quantity < 4 || *req.Quantity > 32) {
+		return badRequest("部分 CPU 预约须为 4–32 核")
+	}
+	if req.ResourceType == partialGPU && (req.Quantity == nil || *req.Quantity < 1 || *req.Quantity > 4) {
+		return badRequest("部分 GPU 预约须为 1–4 张")
+	}
+	return nil
 }
