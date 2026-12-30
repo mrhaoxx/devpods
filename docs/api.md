@@ -485,8 +485,9 @@ purpose by omitting the field. The console's own (basic) reservations still allo
   only `cpu`. On a GPU machine one GPU and one CPU booking can coexist.
   A whole machine booking excludes both. Overlap on the same resource
   returns `409 RESERVATION_CONFLICT`. Access rules, end-of-reservation
-  hibernation and normal DevPod quotas still apply. Full bookings
-  impose no additional runtime CPU or GPU limit.
+  hibernation and normal DevPod quotas still apply. A user with only a
+  full CPU booking on a node cannot start a DevPod requesting GPUs there.
+  A simultaneous GPU booking by the same user on that node permits GPU use.
 - For a partial booking, use exactly one target with only a cluster, for
   example `"targets":[{"cluster":"a"}],"resourceType":"partial-cpu","quantity":4`.
   In a single-cluster console use `"targets":[{}]`. Choose an integer number

@@ -119,6 +119,28 @@ func (s *Mode) Mine(ctx context.Context, user string) ([]api.NodeReservation, er
 	return accountReservations(nil, &a), nil
 }
 
+// CPUOnlyNodes reports where a full CPU booking is the user's only
+// active booking. A separate GPU booking on that node also grants GPU use.
+func (s *Mode) CPUOnlyNodes(rows []api.NodeReservation, cluster, user string, now time.Time) map[string]bool {
+	only := map[string]bool{}
+	for i := range rows {
+		r := &rows[i]
+		if r.Spec.Cluster != cluster || r.Spec.User != user || now.Before(r.Spec.Start.Time) || !now.Before(overAt(r)) {
+			continue
+		}
+		node := r.Spec.Node
+		switch r.Annotations[creditResourceKey] {
+		case "cpu":
+			if _, seen := only[node]; !seen {
+				only[node] = true
+			}
+		case "gpu", "whole":
+			only[node] = false
+		}
+	}
+	return only
+}
+
 // Decorate: what a credit booking adds to the console's view of it —
 // its resource type; to its holder its order, channel and what was paid;
 // and the channel and holder's display name for browser sessions and

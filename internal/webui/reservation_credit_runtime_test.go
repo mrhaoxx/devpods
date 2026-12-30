@@ -18,8 +18,8 @@ import (
 	api "github.com/mrhaoxx/devpod/api/v1alpha1"
 )
 
-// The permission check and end-of-reservation handling still apply. The
-// resource selected at checkout does not cap the holder's interactive use.
+// A CPU-only Credit permit allows CPU DevPods and rejects GPU requests,
+// both with and without the queue. The permit still expires as usual.
 func TestCreditReservationPermit(t *testing.T) {
 	for _, tc := range []struct {
 		prefix string
@@ -45,8 +45,11 @@ func TestCreditReservationPermit(t *testing.T) {
 			t.Cleanup(func() {
 				_ = k8sClient.Delete(ctx, &api.UserCredit{ObjectMeta: metav1.ObjectMeta{Name: user}})
 			})
-			p.createGPU(user, "g8", 8, p.n1, http.StatusCreated)
-			name := user + "-g8"
+			if code := p.createGPU(user, "g8", 8, p.n1, http.StatusConflict); code != "RESERVATION_TOO_SMALL" {
+				t.Fatalf("GPU request with only a CPU booking: %q", code)
+			}
+			p.createGPU(user, "cpu", 0, p.n1, http.StatusCreated)
+			name := user + "-cpu"
 			p.s.EnforceReservations(ctx)
 			if dp := p.get(name); !unmarked(&dp) || queuedNow(dp) {
 				t.Fatalf("holder: running %v annotations %v", dp.Spec.Running, dp.Annotations)
@@ -62,6 +65,35 @@ func TestCreditReservationPermit(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestCreditCPUAndGPUPermits(t *testing.T) {
+	p, _ := clearRig(t, "cpu-gpu")
+	creditOn(t, p.s)
+	setRules(t, onNode(p.n1, needsReservation))
+	for _, user := range []string{"cpu-holder", "gpu-holder"} {
+		t.Cleanup(func() {
+			_ = k8sClient.Delete(context.Background(), &api.UserCredit{ObjectMeta: metav1.ObjectMeta{Name: user}})
+		})
+	}
+	book := func(user, kind, id string) string {
+		t.Helper()
+		code, r := creditBook(t, p.s, p.as(user), p.n1, p.slot, p.slot.Add(time.Hour),
+			map[string]any{"purpose": "permit test", "resourceType": kind, "requestId": id})
+		if code != http.StatusCreated {
+			t.Fatalf("book %s: %d %+v", kind, code, r)
+		}
+		return r.ID
+	}
+	book("cpu-holder", "cpu", "cpu")
+	gpu := book("gpu-holder", "gpu", "gpu")
+	p.createGPU("cpu-holder", "blocked", 1, p.n1, http.StatusConflict)
+	p.createGPU("gpu-holder", "with-cpu", 1, p.n1, http.StatusCreated)
+	if code, out := creditCall(t, p.s, p.as("gpu-holder"), "DELETE", "/api/reservations/credit/bookings/"+gpu, ""); code != http.StatusNoContent {
+		t.Fatalf("release GPU: %d %+v", code, out)
+	}
+	book("cpu-holder", "gpu", "both")
+	p.createGPU("cpu-holder", "allowed", 1, p.n1, http.StatusCreated)
 }
 
 // Switching to credits rescinds any notice to clear a DevPod for a

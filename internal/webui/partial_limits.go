@@ -8,6 +8,7 @@ import (
 	"context"
 	"fmt"
 	"net/http"
+	"time"
 
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/resource"
@@ -20,6 +21,7 @@ import (
 
 type shareMode interface {
 	reservemode.Mode
+	CPUOnlyNodes([]api.NodeReservation, string, string, time.Time) map[string]bool
 	IsPartial(*api.NodeReservation) bool
 	PartialMemoryMiB(*corev1.Node, *api.NodeReservation) int64
 	LockShares(context.Context) (func(), error)
@@ -30,6 +32,11 @@ func (s *Server) partialMode(r *api.NodeReservation) shareMode {
 		return sm
 	}
 	return nil
+}
+
+func cpuOnlyError(node string) *serverErr {
+	return &serverErr{http.StatusConflict, "RESERVATION_TOO_SMALL",
+		fmt.Sprintf("当前在 %s 仅预约了 CPU，不能申请 GPU", node), map[string]any{"node": node}}
 }
 
 // holdShares is called after placement. Hold the lease through the actual
@@ -48,7 +55,7 @@ func (s *Server) holdShares(ctx context.Context, queued bool, dps ...*api.DevPod
 		return done, nil
 	}
 	unavailable := func(err error) *serverErr { return &serverErr{503, "RESERVATION_UNAVAILABLE", err.Error(), nil} }
-	find := func(dp *api.DevPod, cached bool) (*api.NodeReservation, error) {
+	find := func(dp *api.DevPod, cached bool) (*api.NodeReservation, *serverErr) {
 		var rows []api.NodeReservation
 		var err error
 		if cached {
@@ -57,9 +64,13 @@ func (s *Server) holdShares(ctx context.Context, queued bool, dps ...*api.DevPod
 			rows, err = sm.Mine(ctx, dp.Spec.Owner)
 		}
 		if err != nil {
-			return nil, err
+			return nil, unavailable(err)
 		}
 		now := s.Reservations.Clock()
+		// The queue starts a placed DevPod without calling placeDevPod.
+		if queued && gpures.Count(QuotaCompute(&dp.Spec.Pod.Spec)) > 0 && sm.CPUOnlyNodes(rows, cc.Name, dp.Spec.Owner, now)[pinnedNode(dp)] {
+			return nil, cpuOnlyError(pinnedNode(dp))
+		}
 		for i := range rows {
 			r := &rows[i]
 			if r.Spec.Cluster == cc.Name && r.Spec.User == dp.Spec.Owner && r.Spec.Node == pinnedNode(dp) && sm.IsPartial(r) && inForce(r, now) {
@@ -75,9 +86,9 @@ func (s *Server) holdShares(ctx context.Context, queued bool, dps ...*api.DevPod
 		if dp == nil || !dp.Spec.Running || dp.Spec.Job != nil || pinnedNode(dp) == "" {
 			continue
 		}
-		r, err := find(dp, queued && !locked)
-		if err != nil {
-			return done, unavailable(err)
+		r, refusal := find(dp, queued && !locked)
+		if refusal != nil {
+			return done, refusal
 		}
 		if r == nil {
 			continue
@@ -94,9 +105,9 @@ func (s *Server) holdShares(ctx context.Context, queued bool, dps ...*api.DevPod
 				return done, unavailable(err)
 			}
 			existing = list.Items
-			r, err = find(dp, false)
-			if err != nil {
-				return done, unavailable(err)
+			r, refusal = find(dp, false)
+			if refusal != nil {
+				return done, refusal
 			}
 			if r == nil {
 				return done, shareError("部分预约已变化，请重新提交")
