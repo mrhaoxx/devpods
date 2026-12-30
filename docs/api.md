@@ -441,8 +441,10 @@ charges for the fraction left at submission, rounding each machine's added
 resources together to the nearest 1/512 Credit (half up). For example,
 booking 12:00–14:00 at 12:20 on a weekday costs 341 units for the first
 hour and 512 for the second at the default whole-machine rate. An upgrade
-from GPU to whole adds only the remaining CPU cost. An amount below half
-a unit rounds to zero. Started hours remain non-refundable.
+from GPU to whole adds only the remaining CPU cost. The prorated price
+has a minimum of one unit per machine. A priority booking pays at least
+that amount. An open booking still spends only the available balance,
+which can be zero. Started hours remain non-refundable.
 
 Send the following body to `POST /api/reservations/credit/quote` for a preview.
 Use RFC 3339 times aligned to whole hours. The end is exclusive.

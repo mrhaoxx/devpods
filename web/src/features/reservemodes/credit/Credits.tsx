@@ -8,7 +8,7 @@ import { fmtTime, resourceLabels } from "./lib";
 
 // Round only for display. Keep all calculations in 1/512 Credit units.
 // toFixed rounds ties away from zero for both charges and refunds.
-export const credits = (units: number) => String(Number((units / 512).toFixed(2)));
+export const credits = (units: number) => String(Number((units / 512).toFixed(3)));
 
 const purposeLimit = 200;
 export function validCreditPurpose(value: string) {

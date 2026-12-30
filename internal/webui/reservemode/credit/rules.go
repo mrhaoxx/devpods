@@ -94,14 +94,18 @@ func (c CreditRules) price(h time.Time, kind string) int64 {
 }
 
 // remainingPrice rounds the remaining fraction to the nearest ledger unit,
-// with ties up. Even the maximum tariff (1000 Credits) times an hour in
-// nanoseconds fits in int64.
+// with ties up and a one-unit minimum per active node-hour. The open
+// channel still caps the debit at the available balance. Even the maximum
+// tariff (1000 Credits) times an hour in nanoseconds fits in int64.
 func remainingPrice(units int64, hour, now time.Time) int64 {
 	if !now.After(hour) {
 		return units
 	}
-	remaining := max(hour.Add(time.Hour).Sub(now), 0)
-	return (units*int64(remaining) + int64(time.Hour)/2) / int64(time.Hour)
+	remaining := hour.Add(time.Hour).Sub(now)
+	if remaining <= 0 {
+		return 0
+	}
+	return max(1, (units*int64(remaining)+int64(time.Hour)/2)/int64(time.Hour))
 }
 
 func scaled(n int64, ratio float64) int64 {

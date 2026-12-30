@@ -52,8 +52,10 @@ func TestCreditRemainingPrice(t *testing.T) {
 		want    int64
 	}{
 		{-time.Minute, 512}, {0, 512}, {20 * time.Minute, 341}, {30 * time.Minute, 256},
-		{time.Hour - time.Hour/1024, 1}, // exactly half a unit
-		{time.Hour - time.Hour/1024 + time.Nanosecond, 0},
+		{time.Hour - 3*time.Hour/1024, 2}, // exactly 1.5 units
+		{time.Hour - 3*time.Hour/1024 + time.Nanosecond, 1},
+		{time.Hour - time.Nanosecond, 1},
+		{time.Hour, 0},
 	} {
 		if got := remainingPrice(512, h, h.Add(tc.elapsed)); got != tc.want {
 			t.Errorf("elapsed %v: got %d, want %d", tc.elapsed, got, tc.want)
@@ -105,6 +107,38 @@ func TestCreditProratedCharge(t *testing.T) {
 	}
 }
 
+func TestCreditMinimumCharge(t *testing.T) {
+	c := CreditRules{}.withDefaults()
+	h := time.Date(2026, 12, 21, 21, 0, 0, 0, reservationTZ)
+	now := h.Add(time.Hour - time.Second)
+	prices := c.hours(now)[h.Hour()].Remaining
+	if prices == nil || prices.WholeUnits != 1 || prices.GPUUnits != 1 || prices.CPUUnits != 1 {
+		t.Fatalf("last-second prices: %+v", prices)
+	}
+	for _, tc := range []struct {
+		available int64
+		channel   string
+	}{
+		{0, "open"}, {1, "priority"},
+	} {
+		a := api.UserCreditSpec{
+			Grants: []api.CreditGrant{{RemainingUnits: tc.available}},
+			Bookings: []api.CreditBooking{{ResourceType: "whole", Reservation: api.NodeReservationSpec{
+				Start: metav1.NewTime(h), End: metav1.NewTime(h.Add(time.Hour)),
+			}}},
+		}
+		b := &a.Bookings[0]
+		var q creditQuote
+		if err := c.charge(&a, c.additions(0, b, nil), now, &q); err != nil {
+			t.Fatal(err)
+		}
+		if q.Channel != tc.channel || q.CostUnits != 1 || q.ChargeUnits != tc.available ||
+			b.PaidUnits != tc.available || a.TotalUsedUnits != tc.available || balance(&a) != 0 {
+			t.Errorf("available %d: quote %+v, account %+v", tc.available, q, a)
+		}
+	}
+}
+
 func TestCreditProratedPerNode(t *testing.T) {
 	c := CreditRules{}.withDefaults()
 	h := time.Date(2026, 12, 21, 12, 0, 0, 0, reservationTZ)
@@ -113,7 +147,7 @@ func TestCreditProratedPerNode(t *testing.T) {
 		perNode int64
 	}{
 		{20 * time.Minute, 341}, // rounding the two nodes together would cost 683
-		{time.Hour - time.Second, 0},
+		{time.Hour - time.Second, 1},
 	} {
 		a := api.UserCreditSpec{Grants: []api.CreditGrant{{RemainingUnits: 1024}}}
 		var slots []creditSlot
