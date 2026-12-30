@@ -36,9 +36,14 @@ type creditHour struct {
 	Start      time.Time `json:"start"`
 	PriorityAt time.Time `json:"priorityAt"`
 	OpenAt     time.Time `json:"openAt"`
-	GPU        int64     `json:"gpuUnits"`
-	CPU        int64     `json:"cpuUnits"`
-	Whole      int64     `json:"wholeUnits"`
+	creditPrices
+	Remaining *creditPrices `json:"remaining,omitempty"`
+}
+
+type creditPrices struct {
+	GPU   int64 `json:"gpuUnits"`
+	CPU   int64 `json:"cpuUnits"`
+	Whole int64 `json:"wholeUnits"`
 }
 
 type creditMatch struct {
@@ -250,13 +255,17 @@ func (s *creditSearch) estimate(slots []creditHour, start, end time.Time) (credi
 		if !h.Start.Equal(start.Add(time.Duration(i) * time.Hour)) {
 			return m, false
 		}
+		prices := h.creditPrices
+		if h.Remaining != nil {
+			prices = *h.Remaining
+		}
 		switch s.Resource {
 		case "gpu":
-			m.Cost += h.GPU
+			m.Cost += prices.GPU
 		case "cpu":
-			m.Cost += h.CPU
+			m.Cost += prices.CPU
 		case "whole":
-			m.Cost += h.Whole
+			m.Cost += prices.Whole
 		}
 	}
 	m.Cost *= int64(s.Count)

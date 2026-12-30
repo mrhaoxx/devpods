@@ -26,6 +26,7 @@ export type Reservation = base.Reservation & {
   channel?: ReservationChannel;
 };
 export type JobHold = base.JobHold & { displayName?: string };
+type CreditPrices = { gpuUnits: number; cpuUnits: number; wholeUnits: number };
 type ResRef = { cluster?: string; id: string };
 
 /** The console's reservation rules with credit's (GET /api/reservations/credit/rules). */
@@ -40,15 +41,13 @@ export type ReservationRules = base.ReservationRules & {
     workingEnd: number;
     dailyOpen: number;
   };
-  creditHours?: {
+  creditHours?: (CreditPrices & {
     start: string;
     priorityAt: string;
     openAt: string;
     working?: boolean;
-    gpuUnits: number;
-    cpuUnits: number;
-    wholeUnits: number;
-  }[];
+    remaining?: CreditPrices;
+  })[];
   creditFullRefundSeconds?: number;
   creditPartialRefundRatio?: number;
   /** The credit clusters the caller reaches. */
@@ -92,6 +91,7 @@ export type CreditQuote = {
   channel?: ReservationChannel;
   balanceUnits?: number;
   costUnits: number;
+  prorated?: boolean;
   chargeUnits?: number;
   refundUnits?: number;
   quoteId: string;

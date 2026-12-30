@@ -317,6 +317,63 @@ func TestCreditTotalUsageAcrossWeeks(t *testing.T) {
 	check(384, 768)
 }
 
+func TestCreditCurrentHour(t *testing.T) {
+	s, sm, now, node := rsvRig(t, "prorated")
+	creditOn(t, s)
+	now = now.Truncate(time.Hour).Add(20 * time.Minute)
+	s.Reservations.Now = func() time.Time { return now }
+	w := &world{t: t, s: s, sm: sm, h: s.Routes()}
+	const base = "/api/reservations/credit"
+	const user = "prorated-user"
+	order := fmt.Sprintf(`{"targets":[{"node":%q}],"purpose":"test","resourceType":"whole","start":"2026-11-12T02:00:00Z","end":"2026-11-12T03:00:00Z"}`, node)
+	// A partial charge does not allow partial-hour reservation boundaries.
+	for _, invalid := range []string{
+		strings.Replace(order, "02:00:00", "02:20:00", 1),
+		strings.Replace(order, "03:00:00", "03:20:00", 1),
+		strings.Replace(order, "02:00:00", "01:00:00", 1),
+	} {
+		if code, out, _ := w.call(user, "POST", base+"/quote", invalid); code != 400 || out["code"] != "BAD_REQUEST" {
+			t.Fatalf("invalid period %s: %d %v", invalid, code, out)
+		}
+	}
+	code, rules, _ := w.call(user, "GET", base+"/rules", "")
+	if code != 200 {
+		t.Fatalf("rules: %d %v", code, rules)
+	}
+	hours := rules["creditHours"].([]any)
+	current := hours[10].(map[string]any)
+	if current["wholeUnits"] != float64(512) || current["remaining"].(map[string]any)["wholeUnits"] != float64(341) || hours[11].(map[string]any)["remaining"] != nil {
+		t.Fatalf("current hour: %+v", current)
+	}
+	code, q, _ := w.call(user, "POST", base+"/quote", order)
+	if code != 200 || q["costUnits"] != float64(341) || q["chargeUnits"] != float64(341) || q["prorated"] != true {
+		t.Fatalf("quote: %d %v", code, q)
+	}
+	body := fmt.Sprintf(`%s,"quoteId":%q,"requestId":"partial"}`, strings.TrimSuffix(order, "}"), q["quoteId"])
+	now = now.Add(10 * time.Minute)
+	if code, out, _ := w.call(user, "POST", base+"/book", strings.Replace(body, "341.", "342.", 1)); code != 409 || out["code"] != "QUOTE_CHANGED" {
+		t.Fatalf("tampered ceiling: %d %v", code, out)
+	}
+	for range 2 {
+		if code, out, _ := w.call(user, "POST", base+"/book", body); code != 201 {
+			t.Fatalf("book: %d %v", code, out)
+		}
+		now = now.Add(time.Minute) // retry after the live price changes
+	}
+	a := storedCreditUsage(t, s, user, 256)
+	if len(a.Bookings) != 1 {
+		t.Fatalf("expected one booking, got %d", len(a.Bookings))
+	}
+	b := a.Bookings[0]
+	if b.PaidUnits != 256 || !b.Reservation.Start.Time.Equal(now.Truncate(time.Hour)) || !b.Reservation.End.Time.Equal(now.Truncate(time.Hour).Add(time.Hour)) {
+		t.Fatalf("booking: %+v", b)
+	}
+	if code, out, _ := w.call(user, "DELETE", base+"/bookings/"+b.ID, ""); code != 204 {
+		t.Fatalf("release: %d %v", code, out)
+	}
+	storedCreditUsage(t, s, user, 256) // current hour stays non-refundable
+}
+
 func TestCreditSingleQuote(t *testing.T) {
 	s, sm, _, node := rsvRig(t, "quotes")
 	creditOn(t, s)

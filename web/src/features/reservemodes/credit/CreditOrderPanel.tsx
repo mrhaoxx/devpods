@@ -99,7 +99,11 @@ export function CreditOrderPanel({
   const quote = useCreditQuote(order);
   const [review, setReview] = useState<OrderReview>();
   const orderKey = JSON.stringify(order);
-  const changed = review && (orderKey !== JSON.stringify(review.order) || quote.data?.quoteId !== review.quote.quoteId);
+  // The server will revalidate the original quote and cap the debit at its price.
+  const latest = quote.data;
+  const cheaper = review?.quote.prorated && latest?.prorated && latest.costUnits < review.quote.costUnits &&
+    latest.channel === review.quote.channel && latest.balanceUnits === review.quote.balanceUnits;
+  const changed = review && (orderKey !== JSON.stringify(review.order) || (!cheaper && latest?.quoteId !== review.quote.quoteId));
   const retry = useRef<{ key: string; id: string }>();
   const submit = useMutation({
     mutationFn: bookReservation,
@@ -120,7 +124,7 @@ export function CreditOrderPanel({
   const ready =
     !!order && validCreditPurpose(order.purpose) && !!quote.data?.quoteId && !quote.isError && !quote.isFetching && !submit.isPending;
   const moveStart = (time: number) => change({ start: time, end: Math.min(last, time + duration * HOUR) });
-  const units = slots.reduce((sum, h) => sum + price(h, type), 0);
+  const units = order && latest ? latest.costUnits / selected.length : slots.reduce((sum, h) => sum + price(h, type), 0);
   return (
     <form
       id="credit-order"
@@ -133,7 +137,7 @@ export function CreditOrderPanel({
     >
       <div className="mb-3 flex items-center justify-between">
         <h2 className="text-sm font-semibold">本次预约</h2>
-        <span className="text-[11px] text-muted">每台单价 · Credit / 时</span>
+        <span className="text-[11px] text-muted">{slots[0]?.remaining ? "含当前小时折算 · Credit" : "每台单价 · Credit / 时"}</span>
       </div>
       <fieldset disabled={submit.isPending} className="min-w-0 space-y-3.5">
         <fieldset className="flex gap-1.5">

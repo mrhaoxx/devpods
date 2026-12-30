@@ -5,6 +5,7 @@ import { renderWithProviders, stubFetch, stubMe } from "../../../test/render";
 import { CreditReservationsPage } from "./CreditReservationsPage";
 import { dayStart } from "./lib";
 import { HOUR } from "./creditSlots";
+import { credits } from "./Credits";
 
 const now = "2026-11-12T02:10:00Z";
 const midnight = dayStart(Date.parse(now));
@@ -76,6 +77,14 @@ function mouseSelect(from: HTMLElement, to = from) {
   if (from === to) fireEvent.click(to, { detail: 1 });
 }
 
+it("rounds Credit amounts for display after calculating in ledger units", () => {
+  expect(credits(341)).toBe("0.67");
+  expect(credits(64)).toBe("0.13");
+  expect(credits(-64)).toBe("-0.13");
+  expect(credits(-1)).toBe("0");
+  expect(credits(341 * 2)).toBe("1.33");
+});
+
 describe("shared reservation credit", () => {
   beforeEach(() => {
     vi.useFakeTimers({ toFake: ["Date"] });
@@ -97,7 +106,7 @@ describe("shared reservation credit", () => {
       "周一至周五 10:00 至 21:00", "周一至周四 21:00 至次日 10:00", "周五 21:00 至下周一 10:00",
     ]);
     expect(within(guide).getByRole("columnheader", { name: "白天" })).toBeTruthy();
-    for (const term of ["GPU only", "CPU only", "整机", "0.75", "0.25", "3.375 Credit", "优先预约", "开放预约", "余额为零", "已过期"]) {
+    for (const term of ["GPU only", "CPU only", "整机", "0.75", "0.25", "3.38 Credit", "优先预约", "开放预约", "余额为零", "已过期"]) {
       expect(guide.textContent).toContain(term);
     }
     for (const term of ["意向", "集中分配", "提前挂单", "工作时段", "可跨集群多选", "填写用途"]) expect(guide.textContent).not.toContain(term);
@@ -171,7 +180,7 @@ describe("shared reservation credit", () => {
       "周一至周五 09:00 至 20:00", "周一至周四 20:00 至次日 09:00", "周五 20:00 至下周一 09:00",
     ]);
     const gpu = within(guide).getByRole("row", { name: /GPU only/ });
-    expect(within(gpu).getAllByRole("cell").map((cell) => cell.textContent)).toEqual(["1.5", "0.375"]);
+    expect(within(gpu).getAllByRole("cell").map((cell) => cell.textContent)).toEqual(["1.5", "0.38"]);
   });
 
   it("shows the shared balance and cumulative usage without a details dialog on the booking page", async () => {
@@ -179,7 +188,7 @@ describe("shared reservation credit", () => {
     renderWithProviders(<CreditReservationsPage />);
     const summary = within(await screen.findByRole("region", { name: "机时额度" }));
     expect(screen.getByRole("heading", { level: 1, name: "节点预约（Credit）" })).toBeTruthy();
-    expect(summary.getByText("25.001953125")).toBeTruthy();
+    expect(summary.getByText("25")).toBeTruthy();
     expect(summary.getByText("累计已使用")).toBeTruthy();
     expect(summary.getByText("9.25")).toBeTruthy();
     expect(summary.queryByText("本周已使用")).toBeNull();
@@ -218,9 +227,9 @@ describe("shared reservation credit", () => {
     expect(screen.queryByRole("slider", { name: "浏览预约时段" })).toBeNull();
     expect(screen.queryByRole("dialog")).toBeNull();
     const summary = within(await screen.findByRole("region", { name: "机时额度" }));
-    expect(summary.getByText("25.001953125")).toBeTruthy();
+    expect(summary.getByText("25")).toBeTruthy();
     const details = within(await screen.findByRole("region", { name: "Credit 详情" }));
-    expect(details.getByText("0.001953125")).toBeTruthy();
+    expect(details.getByText("0")).toBeTruthy();
     expect(details.queryByRole("navigation")).toBeNull();
     expect(screen.queryByText("近期收支")).toBeNull();
     expect(screen.queryByText("-0.5 Credit")).toBeNull();
@@ -423,10 +432,12 @@ describe("shared reservation credit", () => {
     fireEvent.click(submit);
     expect(ordered(calls)).toHaveLength(0);
     const review = orderDialog();
-    for (const text of ["GPU only", "alpha/n1", "beta/n1", "跑基准 测试吞吐量", "开放预约", "1.5 Credit", "0.001953125 Credit", "0 Credit"]) {
+    for (const text of ["GPU only", "alpha/n1", "beta/n1", "跑基准 测试吞吐量", "开放预约", "1.5 Credit"]) {
       expect(review.getByText(text)).toBeTruthy();
     }
     expect(review.getByText(/11\/12 四 10:00 – 11:00/)).toBeTruthy();
+    // The one-unit charge and the zero remaining balance both round to zero.
+    expect(review.getAllByText("0 Credit")).toHaveLength(2);
     expect(review.getByText(/2 台 × 1 小时/)).toBeTruthy();
     confirmOrder();
     await waitFor(() => expect(ordered(calls)).toHaveLength(1));
@@ -760,6 +771,30 @@ describe("shared reservation credit", () => {
     expect(slot("alpha", 11, "整机").getAttribute("aria-pressed")).toBe("true");
   });
 
+  it("shows the remaining price and accepts a cheaper current hour during review", async () => {
+    const hours = creditHours.map((h, i) => i === 10 ? { ...h, remaining: { gpuUnits: 320, cpuUnits: 107, wholeUnits: 427 } } : h);
+    let current = { ...quote, prorated: true, costUnits: 320, chargeUnits: 320 };
+    const calls = stubCredit({
+      ...stubs, "/api/reservations/credit/rules": { ...rules, creditHours: hours },
+      "POST /api/reservations/credit/quote": () => current,
+    });
+    const { client } = renderWithProviders(<CreditReservationsPage />);
+    await selectNode("alpha/n1");
+    expect(slot("alpha", 10).getAttribute("aria-label")).toContain("0.63 Credit");
+    expect(slot("alpha", 11).getAttribute("aria-label")).toContain("0.75 Credit");
+    fillPurpose();
+    const submit = screen.getByRole("button", { name: "确认预约 · 1 台" }) as HTMLButtonElement;
+    await waitFor(() => expect(submit.disabled).toBe(false));
+    fireEvent.click(submit);
+    expect(orderDialog().getByText(/按提交时的剩余时间计费/)).toBeTruthy();
+    current = { ...current, quoteId: "q2", chargeUnits: 318, costUnits: 318 };
+    await client.invalidateQueries({ queryKey: ["reservations", "quote"] });
+    await waitFor(() => expect((orderDialog().getByRole("button", { name: "确认提交" }) as HTMLButtonElement).disabled).toBe(false));
+    confirmOrder();
+    await waitFor(() => expect(ordered(calls)).toHaveLength(1));
+    expect(JSON.parse(ordered(calls)[0].body!).quoteId).toBe("q1");
+  });
+
   it("requires a fresh confirmation when the quote changes during review", async () => {
     let current = quote;
     const calls = stubCredit({ ...stubs, "POST /api/reservations/credit/quote": () => current });
@@ -828,7 +863,7 @@ describe("shared reservation credit", () => {
     fireEvent.click(await screen.findByRole("button", { name: "取消预约" }));
     const d = within(await screen.findByRole("dialog"));
     await d.findByText(/预计返还/);
-    expect(await d.findByText(/1\.3125 Credit/)).toBeTruthy();
+    expect(await d.findByText(/1\.31 Credit/)).toBeTruthy();
     const request = calls.find((c) => c.url.pathname === "/api/reservations/credit/quote");
     expect(JSON.parse(request!.body!)).toMatchObject({
       id: "r1", targets: [{ cluster: "alpha", node: "n1" }], release: true,
@@ -866,7 +901,7 @@ describe("shared reservation credit", () => {
     fireEvent.click(dialog.getByRole("button", { name: "提前释放" }));
     expect(await history.findByText("已取消")).toBeTruthy();
     expect(calls.find((c) => c.method === "DELETE")?.url.searchParams.get("expectedPhase")).toBe("Active");
-    expect(await within(screen.getByRole("region", { name: "机时额度" })).findByText("26.001953125")).toBeTruthy();
+    expect(await within(screen.getByRole("region", { name: "机时额度" })).findByText("26")).toBeTruthy();
     fireEvent.click(history.getByRole("button", { name: "详情" }));
     const ledger = within(await screen.findByRole("region", { name: "收支明细" }));
     expect(ledger.getAllByRole("listitem").map((item) => item.textContent)).toEqual([

@@ -6,8 +6,9 @@ import { Button } from "../../../design/Button";
 import { Field, Notice, Textarea } from "../../../design/Form";
 import { fmtTime, resourceLabels } from "./lib";
 
-// 512 units per Credit. The conversion is exact; the server calculates all charges.
-export const credits = (units: number) => String(units / 512);
+// Round only for display. Keep all calculations in 1/512 Credit units.
+// toFixed rounds ties away from zero for both charges and refunds.
+export const credits = (units: number) => String(Number((units / 512).toFixed(2)));
 
 const purposeLimit = 200;
 export function validCreditPurpose(value: string) {
@@ -293,6 +294,7 @@ export function QuoteSummary({
         <dt className="font-medium">预计余额</dt>
         <dd className="font-medium">{credits(balanceUnits + refundUnits - chargeUnits)} Credit</dd>
       </dl>
+      {quote.prorated && <p className="text-muted">当前小时按提交时的剩余时间计费，实际扣除可能更少。</p>}
       {channel === "open" && costUnits > chargeUnits && (
         <p className="text-warm">余额不足，开放预约将扣除剩余额度。取消或提前释放最多返还实际扣费。</p>
       )}

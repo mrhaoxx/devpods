@@ -67,7 +67,7 @@ describe("Credit 管理", () => {
     expect(params.has("cursor")).toBe(false);
     fireEvent.click(details.getByText("消费流水"));
     expect(await details.findByText("-0.75 Credit")).toBeTruthy();
-    expect(details.getByText("+0.0625 Credit")).toBeTruthy();
+    expect(details.getByText("+0.06 Credit")).toBeTruthy();
     expect(calls.every((c) => c.method === "GET")).toBe(true);
   });
 });

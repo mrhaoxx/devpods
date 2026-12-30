@@ -23,9 +23,14 @@ type creditHour struct {
 	Working    bool      `json:"working"`
 	PriorityAt time.Time `json:"priorityAt"`
 	OpenAt     time.Time `json:"openAt"`
-	GPUUnits   int64     `json:"gpuUnits"`
-	CPUUnits   int64     `json:"cpuUnits"`
-	WholeUnits int64     `json:"wholeUnits"`
+	creditPrices
+	Remaining *creditPrices `json:"remaining,omitempty"`
+}
+
+type creditPrices struct {
+	GPUUnits   int64 `json:"gpuUnits"`
+	CPUUnits   int64 `json:"cpuUnits"`
+	WholeUnits int64 `json:"wholeUnits"`
 }
 
 // hours: the calendar's hours from today's midnight — the weekly
@@ -39,7 +44,14 @@ func (c CreditRules) hours(now time.Time) []creditHour {
 		h := midnight.Add(time.Duration(i) * time.Hour)
 		gpu, cpu := c.price(h, "gpu"), c.price(h, "cpu")
 		hours[i] = creditHour{Start: h, Working: c.working(h), PriorityAt: c.opens(h, true), OpenAt: c.opens(h, false),
-			GPUUnits: gpu, CPUUnits: cpu, WholeUnits: gpu + cpu}
+			creditPrices: creditPrices{GPUUnits: gpu, CPUUnits: cpu, WholeUnits: gpu + cpu}}
+		if now.After(h) && now.Before(h.Add(time.Hour)) {
+			hours[i].Remaining = &creditPrices{
+				GPUUnits:   remainingPrice(gpu, h, now),
+				CPUUnits:   remainingPrice(cpu, h, now),
+				WholeUnits: remainingPrice(gpu+cpu, h, now),
+			}
+		}
 	}
 	return hours
 }

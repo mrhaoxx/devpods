@@ -29,7 +29,7 @@ function BookingWindows({ policy }: { policy: ReservationRules["creditPolicy"] }
         <div className="space-y-1.5 rounded-lg bg-accent-soft/60 p-3">
           <h4 className="font-semibold text-accent">优先预约 · 余额足够</h4>
           <p>
-            预约成功后按原价扣费。
+            预约成功后扣除整单费用。
             {policy && (
               <>
                 每个时段通常提前 <span className="whitespace-nowrap">{lead(policy.priorityAdvanceSeconds)}</span> 开放。
@@ -93,6 +93,7 @@ function Pricing({ rules }: { rules: ReservationRules }) {
         )}
         所有 Credit 集群共享余额，优先使用最早发放的额度。额度到期不影响已确认的预约。
       </p>
+      <p>预约起止时间仍须是整点。如果首个小时已经开始，仅该小时按提交时的剩余时间折算，每台按 1/512 Credit 四舍五入计费。页面金额四舍五入到 0.01 Credit。</p>
       {peak && offPeak && (
         <>
           <table className="w-full text-right text-[13px] [&_th]:font-medium [&_th]:px-2 [&_td]:px-2 [&_th]:py-1">

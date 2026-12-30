@@ -78,6 +78,16 @@ func TestCreditAvailable(t *testing.T) {
 	}
 }
 
+func TestCreditAvailableCurrentHour(t *testing.T) {
+	h := time.Date(2026, 11, 12, 2, 0, 0, 0, time.UTC)
+	s := creditSearch{AsOf: h.Add(20 * time.Minute), Resource: "whole", Count: 2, Balance: 682}
+	slots := []creditHour{{Start: h, PriorityAt: h, creditPrices: creditPrices{Whole: 512}, Remaining: &creditPrices{Whole: 341}}}
+	m, ok := s.estimate(slots, h, h.Add(time.Hour))
+	if !ok || m.Cost != 682 || m.Charge != 682 || m.Channel != "priority" {
+		t.Fatalf("current hour: %+v, ok %v", m, ok)
+	}
+}
+
 func TestCreditSearchWindow(t *testing.T) {
 	now := time.Date(2026, 11, 12, 2, 10, 0, 0, time.UTC)
 	r := &creditPolicy{reserveRules: reserveRules{Now: now, Timezone: "Asia/Shanghai"}, Hours: []creditHour{{Start: now.Truncate(time.Hour).Add(10 * time.Hour)}}}

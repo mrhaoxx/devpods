@@ -13,6 +13,7 @@ import (
 	"net/http"
 	"slices"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 
@@ -352,21 +353,38 @@ func (s *Mode) processCredit(w http.ResponseWriter, r *http.Request, sess Sessio
 		return
 	}
 	normalized.RequestID = ""
-	// Quote IDs bind the authorized state and money amounts to the user's
-	// requested changes. A quote never reserves a slot or changes an account.
-	signature, _ := json.Marshal([]any{normalized, q, a.ResourceVersion})
-	q.QuoteID = s.h.Sign("booking:" + string(signature))
+	// A current-hour quote can get cheaper while the user confirms it.
+	// Bind the quoted ceiling and all other state, but debit the live price.
+	signQuote := func(preview creditQuote) string {
+		signature, _ := json.Marshal([]any{normalized, preview, a.ResourceVersion})
+		id := s.h.Sign("booking:" + string(signature))
+		if preview.Prorated {
+			return strconv.FormatInt(preview.CostUnits, 10) + "." + id
+		}
+		return id
+	}
 	if quote {
+		q.QuoteID = signQuote(q)
 		if req.User != sess.User && !sess.Admin {
-			s.writeJSON(w, 200, map[string]any{"quoteId": q.QuoteID, "costUnits": q.CostUnits})
+			s.writeJSON(w, 200, map[string]any{"quoteId": q.QuoteID, "costUnits": q.CostUnits, "prorated": q.Prorated})
 			return
 		}
 		s.writeJSON(w, 200, q)
 		return
 	}
-	if req.QuoteID != "" && req.QuoteID != q.QuoteID {
-		s.writeErr(w, 409, "QUOTE_CHANGED", "余额或预约已变化，请重新确认", nil)
-		return
+	if req.QuoteID != "" {
+		preview := q
+		if q.Prorated {
+			raw, _, _ := strings.Cut(req.QuoteID, ".")
+			if ceiling, err := strconv.ParseInt(raw, 10, 64); err == nil && ceiling > q.CostUnits {
+				preview.CostUnits = ceiling
+				preview.ChargeUnits = min(ceiling, q.BalanceUnits+q.RefundUnits)
+			}
+		}
+		if req.QuoteID != signQuote(preview) {
+			s.writeErr(w, 409, "QUOTE_CHANGED", "余额或预约已变化，请重新确认", nil)
+			return
+		}
 	}
 	if e := s.saveCredit(ctx, a); e != nil {
 		s.writeServerErr(w, creditUnavailable(e))

@@ -92,6 +92,18 @@ func (c CreditRules) price(h time.Time, kind string) int64 {
 	}
 	return units
 }
+
+// remainingPrice rounds the remaining fraction to the nearest ledger unit,
+// with ties up. Even the maximum tariff (1000 Credits) times an hour in
+// nanoseconds fits in int64.
+func remainingPrice(units int64, hour, now time.Time) int64 {
+	if !now.After(hour) {
+		return units
+	}
+	remaining := max(hour.Add(time.Hour).Sub(now), 0)
+	return (units*int64(remaining) + int64(time.Hour)/2) / int64(time.Hour)
+}
+
 func scaled(n int64, ratio float64) int64 {
 	const scale = 1000000
 	return n * int64(math.Round(ratio*scale)) / scale
@@ -178,6 +190,7 @@ type creditQuote struct {
 	CostUnits    int64  `json:"costUnits"`
 	ChargeUnits  int64  `json:"chargeUnits"`
 	RefundUnits  int64  `json:"refundUnits"`
+	Prorated     bool   `json:"prorated,omitempty"`
 	QuoteID      string `json:"quoteId"`
 }
 
@@ -186,11 +199,28 @@ func (c CreditRules) charge(a *api.UserCreditSpec, slots []creditSlot, now time.
 		return nil
 	}
 	sort.SliceStable(slots, func(i, j int) bool { return slots[i].hour.Before(slots[j].hour) })
+	// Price the new resources of each node-hour together. Round once for
+	// a whole machine, then split its payment using the full GPU/CPU rates.
 	prices := make([]int64, len(slots))
+	var hourPrices []int64
+	var starts []int
 	for i, s := range slots {
 		prices[i] = s.cost
-		q.CostUnits += s.cost
+		if i == 0 || slots[i-1].index != s.index || !slots[i-1].hour.Equal(s.hour) {
+			starts = append(starts, i)
+			hourPrices = append(hourPrices, 0)
+		}
+		hourPrices[len(hourPrices)-1] += s.cost
 	}
+	for i, first := range starts {
+		hour := slots[first].hour
+		if now.After(hour) {
+			q.Prorated = true
+			hourPrices[i] = remainingPrice(hourPrices[i], hour, now)
+		}
+		q.CostUnits += hourPrices[i]
+	}
+	starts = append(starts, len(slots))
 	available := balance(a)
 	priority := available >= q.CostUnits
 	q.Channel = "open"
@@ -216,18 +246,6 @@ func (c CreditRules) charge(a *api.UserCreditSpec, slots []creditSlot, now time.
 	}
 	// The open channel may charge less than the full order price.
 	a.TotalUsedUnits += q.ChargeUnits
-	// First apportion by node-hour, then by GPU/CPU within that hour.
-	// Otherwise splitting whole into two parts could bias tiny balances.
-	var hourPrices []int64
-	var starts []int
-	for i, s := range slots {
-		if i == 0 || slots[i-1].index != s.index || !slots[i-1].hour.Equal(s.hour) {
-			starts = append(starts, i)
-			hourPrices = append(hourPrices, 0)
-		}
-		hourPrices[len(hourPrices)-1] += s.cost
-	}
-	starts = append(starts, len(slots))
 	grant := 0
 	for k, payment := range distributeUnits(q.ChargeUnits, hourPrices) {
 		first, last := starts[k], starts[k+1]

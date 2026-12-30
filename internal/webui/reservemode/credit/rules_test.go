@@ -45,6 +45,95 @@ func TestCreditWindowsAndPrices(t *testing.T) {
 	}
 }
 
+func TestCreditRemainingPrice(t *testing.T) {
+	h := time.Date(2026, 12, 21, 12, 0, 0, 0, reservationTZ)
+	for _, tc := range []struct {
+		elapsed time.Duration
+		want    int64
+	}{
+		{-time.Minute, 512}, {0, 512}, {20 * time.Minute, 341}, {30 * time.Minute, 256},
+		{time.Hour - time.Hour/1024, 1}, // exactly half a unit
+		{time.Hour - time.Hour/1024 + time.Nanosecond, 0},
+	} {
+		if got := remainingPrice(512, h, h.Add(tc.elapsed)); got != tc.want {
+			t.Errorf("elapsed %v: got %d, want %d", tc.elapsed, got, tc.want)
+		}
+	}
+}
+
+func TestCreditProratedCharge(t *testing.T) {
+	c := CreditRules{}.withDefaults()
+	for _, tc := range []struct {
+		kind, old            string
+		hour, minutes, hours int
+		balance, cost        int64
+	}{
+		{"whole", "", 12, 48, 1, 102, 102}, // GPU and CPU rounded separately would cost 103
+		{"whole", "", 12, 20, 2, 900, 341 + 512},
+		{"whole", "", 12, 20, 2, 600, 341 + 512},
+		{"gpu", "", 12, 30, 1, 512, 192},
+		{"cpu", "", 12, 30, 1, 512, 64},
+		{"whole", "gpu", 12, 30, 1, 512, 64}, // only the new CPU
+		{"whole", "", 21, 20, 1, 512, 85},
+		{"cpu", "", 21, 59, 1, 512, 1},
+	} {
+		h := time.Date(2026, 12, 21, tc.hour, 0, 0, 0, reservationTZ)
+		now := h.Add(time.Duration(tc.minutes) * time.Minute)
+		r := api.NodeReservationSpec{Start: metav1.NewTime(h), End: metav1.NewTime(h.Add(time.Duration(tc.hours) * time.Hour))}
+		a := api.UserCreditSpec{
+			Grants:   []api.CreditGrant{{RemainingUnits: tc.balance}},
+			Bookings: []api.CreditBooking{{ResourceType: tc.kind, Reservation: r}},
+		}
+		b := &a.Bookings[0]
+		var old *api.CreditBooking
+		if tc.old != "" {
+			old = &api.CreditBooking{ResourceType: tc.old, Reservation: r}
+		}
+		var q creditQuote
+		if err := c.charge(&a, c.additions(0, b, old), now, &q); err != nil {
+			t.Fatal(err)
+		}
+		want := min(tc.balance, tc.cost)
+		var paid int64
+		for _, p := range b.Payments {
+			paid += p.Units
+		}
+		if !q.Prorated || q.CostUnits != tc.cost || q.ChargeUnits != want || (q.Channel == "priority") != (tc.balance >= tc.cost) ||
+			paid != want || b.PaidUnits != want || a.TotalUsedUnits != want || balance(&a) != tc.balance-want {
+			t.Errorf("%+v: quote %+v, account %+v", tc, q, a)
+		}
+	}
+}
+
+func TestCreditProratedPerNode(t *testing.T) {
+	c := CreditRules{}.withDefaults()
+	h := time.Date(2026, 12, 21, 12, 0, 0, 0, reservationTZ)
+	for _, tc := range []struct {
+		elapsed time.Duration
+		perNode int64
+	}{
+		{20 * time.Minute, 341}, // rounding the two nodes together would cost 683
+		{time.Hour - time.Second, 0},
+	} {
+		a := api.UserCreditSpec{Grants: []api.CreditGrant{{RemainingUnits: 1024}}}
+		var slots []creditSlot
+		for i := range 2 {
+			b := api.CreditBooking{ResourceType: "whole", Reservation: api.NodeReservationSpec{
+				Start: metav1.NewTime(h), End: metav1.NewTime(h.Add(time.Hour)),
+			}}
+			a.Bookings = append(a.Bookings, b)
+			slots = append(slots, c.additions(i, &b, nil)...)
+		}
+		var q creditQuote
+		if err := c.charge(&a, slots, h.Add(tc.elapsed), &q); err != nil {
+			t.Fatal(err)
+		}
+		if q.ChargeUnits != 2*tc.perNode || a.Bookings[0].PaidUnits != tc.perNode || a.Bookings[1].PaidUnits != tc.perNode {
+			t.Errorf("elapsed %v: quote %+v, bookings %+v", tc.elapsed, q, a.Bookings)
+		}
+	}
+}
+
 func TestCreditGrantsAndRefunds(t *testing.T) {
 	c := CreditRules{}.withDefaults()
 	now := time.Date(2026, 12, 21, 0, 0, 0, 0, reservationTZ)

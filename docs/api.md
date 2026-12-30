@@ -412,7 +412,9 @@ The `creditPolicy` object reports the deployed `weeklyUnits`, `validityDays`,
 `priorityAdvanceSeconds`, `openAdvanceSeconds` and Shanghai clock hours
 (0–23) for `workingStart`, `workingEnd` and `dailyOpen`.
 Each hour lists its start, a `working` boolean, priority and open booking
-times and the prices in units for GPU, CPU and whole-machine reservations.
+times and the full hourly prices in units for GPU, CPU and whole-machine
+reservations. An hour in progress also includes a `remaining` object with
+`gpuUnits`, `cpuUnits` and `wholeUnits` estimated at the server's `now`.
 The calendar covers at least four Shanghai calendar days and extends
 through the configured priority window.
 
@@ -434,6 +436,14 @@ Prices per hour on weekdays from 10:00 to 21:00 are 1 Credit for a whole
 machine, 0.75 for all GPUs and 0.25 for all CPUs. Other hours cost a quarter
 of those prices. See `reservation.modes.credit` in the chart for the settings.
 
+You can book the current hour using its original start and end. The server
+charges for the fraction left at submission, rounding each machine's added
+resources together to the nearest 1/512 Credit (half up). For example,
+booking 12:00–14:00 at 12:20 on a weekday costs 341 units for the first
+hour and 512 for the second at the default whole-machine rate. An upgrade
+from GPU to whole adds only the remaining CPU cost. An amount below half
+a unit rounds to zero. Started hours remain non-refundable.
+
 Send the following body to `POST /api/reservations/credit/quote` for a preview.
 Use RFC 3339 times aligned to whole hours. The end is exclusive.
 Credit reservations require a nonblank `purpose` of up to 200 characters
@@ -453,7 +463,9 @@ purpose by omitting the field. The console's own (basic) reservations still allo
 
 - Submit the same body to `POST /api/reservations/credit/book` with a fresh
   `requestId` and the returned `quoteId`. Reuse the request ID on retry.
-  If the quote changes, refresh it and confirm the new price. Quotes
+  For a quote with `prorated: true`, the server accepts a lower cost at
+  submission if the order, account version, balance, channel and refund
+  are unchanged. On `QUOTE_CHANGED`, refresh and confirm again. Quotes
   hold no capacity. The server checks all nodes again and commits the
   entire order and debit in one update to the user's `UserCredit` object.
 - The resource type is `gpu`, `cpu` or `whole`. CPU-only machines accept
