@@ -7,8 +7,8 @@
 // their cards, all their cores, or the whole machine — paying from weekly
 // grants of credits that every cluster in this mode shares. Bookings,
 // grants and the ledger are kept per user in a UserCredit (settled ones
-// archived into UserCreditHistory shards); a booking is a permit to use
-// the machine, not a cap on interactive DevPods.
+// archived into UserCreditHistory shards); full bookings grant access,
+// partial bookings also cap the holder’s interactive resource usage.
 package credit
 
 import (
@@ -61,6 +61,7 @@ func (s *Mode) Start(ctx context.Context, h reservemode.Host) error {
 func (s *Mode) Routes(r reservemode.Router) {
 	r.HandleFunc("GET /api/reservations/credit/account", s.handleCredits)
 	r.HandleFunc("GET /api/reservations/credit/rules", s.handleRules)
+	r.HandleFunc("GET /api/reservations/credit/available", s.handleAvailable)
 	r.HandleFunc("POST /api/reservations/credit/quote", s.handleQuote)
 	r.HandleFunc("POST /api/reservations/credit/book", s.handleBook)
 	r.HandleFunc("PATCH /api/reservations/credit/bookings/{id}", s.handlePatch)
@@ -74,9 +75,10 @@ func (s *Mode) APIRoutes() []reservemode.APIRoute {
 	return []reservemode.APIRoute{
 		{Pattern: "GET /api/reservations/credit/account", Scope: "reservations:read", Summary: "Your credit balance, grants and transactions (512 units per credit, ?entries=live skips archived transactions)"},
 		{Pattern: "GET /api/reservations/credit/rules", Scope: "", Summary: "Credit rules: grants, booking windows, the next days' hourly prices, refunds, the credit clusters you reach"},
+		{Pattern: "GET /api/reservations/credit/available", Scope: "reservations:read", Summary: "Available partial Credit bookings by cluster and time (?resourceType=&quantity=&start=&end=&hours=)"},
 		{Pattern: "POST /api/reservations/credit/quote", Scope: "reservations:write", Summary: "Quote a credit booking or edit without reserving"},
-		{Pattern: "POST /api/reservations/credit/book", Scope: "reservations:write", Summary: "Book all targets atomically: {targets:[{cluster,node}], start, end, resourceType, purpose, requestId, quoteId?}"},
-		{Pattern: "PATCH /api/reservations/credit/bookings/{id}", Scope: "reservations:write", Summary: "Change a credit booking: {start?, end?, resourceType?, purpose?, quoteId?}"},
+		{Pattern: "POST /api/reservations/credit/book", Scope: "reservations:write", Summary: "Book all targets atomically: {targets:[{cluster,node?}], start, end, resourceType, quantity?, purpose, requestId, quoteId?}"},
+		{Pattern: "PATCH /api/reservations/credit/bookings/{id}", Scope: "reservations:write", Summary: "Change a credit booking: {start?, end?, resourceType?, quantity?, purpose?, quoteId?}"},
 		{Pattern: "DELETE /api/reservations/credit/bookings/{id}", Scope: "reservations:write", Summary: "Cancel (not begun) or release (under way) a credit booking, refunding what the rules return"},
 		{Pattern: "GET /api/reservations/credit/history", Scope: "reservations:read", Summary: "Your credit bookings with per-node transactions, newest first, paged (?limit=&cursor=)"},
 		{Pattern: "GET /api/admin/reservations/credit/accounts", Scope: "admin:read", Summary: "Credit balances, cumulative usage and current grants by user"},
@@ -117,6 +119,28 @@ func (s *Mode) Mine(ctx context.Context, user string) ([]api.NodeReservation, er
 	return accountReservations(nil, &a), nil
 }
 
+// CPUOnlyNodes reports where a full CPU booking is the user's only
+// active booking. A separate GPU booking on that node also grants GPU use.
+func (s *Mode) CPUOnlyNodes(rows []api.NodeReservation, cluster, user string, now time.Time) map[string]bool {
+	only := map[string]bool{}
+	for i := range rows {
+		r := &rows[i]
+		if r.Spec.Cluster != cluster || r.Spec.User != user || now.Before(r.Spec.Start.Time) || !now.Before(overAt(r)) {
+			continue
+		}
+		node := r.Spec.Node
+		switch r.Annotations[creditResourceKey] {
+		case "cpu":
+			if _, seen := only[node]; !seen {
+				only[node] = true
+			}
+		case "gpu", "whole":
+			only[node] = false
+		}
+	}
+	return only
+}
+
 // Decorate: what a credit booking adds to the console's view of it —
 // its resource type; to its holder its order, channel and what was paid;
 // and the channel and holder's display name for browser sessions and
@@ -129,6 +153,14 @@ func (s *Mode) Decorate(ctx context.Context, row *api.NodeReservation, sess rese
 	kind := row.Annotations[creditResourceKey]
 	if kind != "" {
 		out["resourceType"] = kind
+		if partial(kind) {
+			out["quantity"] = quantity(kind, &row.Spec)
+			if s.now().Before(overAt(row)) {
+				if mib := s.displayMemoryMiB(ctx, row); mib > 0 {
+					out["memoryMiB"] = mib
+				}
+			}
+		}
 	}
 	showDetails := sess.Via == "" || sess.CalendarDetails
 	switch {

@@ -57,6 +57,25 @@ func TestCreditCommands(t *testing.T) {
 	}
 }
 
+func TestCreditPartial(t *testing.T) {
+	f := newFakeAPI(t)
+	f.raw["GET /api/clusters/a/reservations/credit/rules"] = `{"timezone":"Asia/Shanghai"}`
+	f.raw["POST /api/reservations/credit/quote"] = `{"quoteId":"q","chargeUnits":4}`
+	cmd := "credit quote --cluster a --start 2026-11-12T10:00 --for 1h --resource partial-cpu --quantity "
+	if code, _, err := f.run(cmd + "4"); code != 0 {
+		t.Fatal(err)
+	}
+	call := f.calls[len(f.calls)-1]
+	if !strings.Contains(call, `"targets":[{"cluster":"a","node":""}]`) || !strings.Contains(call, `"quantity":4`) {
+		t.Fatal(call)
+	}
+	for _, arg := range []string{"3", "4 node1", "33"} {
+		if code, _, _ := f.run(cmd + arg); code == 0 {
+			t.Errorf("accepted %s", arg)
+		}
+	}
+}
+
 func TestCreditQueries(t *testing.T) {
 	f := newFakeAPI(t)
 	const rules = `{"timezone":"Asia/Shanghai","clusters":["a"],"creditHours":[{"gpuUnits":384}]}`

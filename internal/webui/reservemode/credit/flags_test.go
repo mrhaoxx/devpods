@@ -29,7 +29,7 @@ func TestCreditFlags(t *testing.T) {
 		t.Fatal(err)
 	}
 	c := m.Rules()
-	if c.WeeklyGrant != 25 || c.ValidityDays != 28 || c.PriorityAdvance != 24*time.Hour || c.OpenAdvance != 2*time.Hour ||
+	if c.PartialRatio != 0.8 || c.WeeklyGrant != 25 || c.ValidityDays != 28 || c.PriorityAdvance != 24*time.Hour || c.OpenAdvance != 2*time.Hour ||
 		c.WorkingStart != 10 || c.WorkingEnd != 21 || c.DailyOpen != 18 || c.WholeUnits != 512 || c.GPUUnits != 384 || c.CPUUnits != 128 || c.OffPeakMultiplier != 0.25 || c.PartialRefundRatio != 0.75 {
 		t.Fatalf("defaults: %+v", c)
 	}
@@ -37,7 +37,7 @@ func TestCreditFlags(t *testing.T) {
 	if err != nil || m.Rules().GPUUnits != 896 || m.Rules().DailyOpen != 17 {
 		t.Fatalf("custom rules: %+v %v", m, err)
 	}
-	for _, invalid := range []string{"--credit-weekly-grant=0", "--credit-validity-days=366", "--credit-whole=1.5",
+	for _, invalid := range []string{"--credit-partial-ratio=0", "--credit-partial-ratio=1.01", "--credit-weekly-grant=0", "--credit-validity-days=366", "--credit-whole=1.5",
 		"--credit-gpu=NaN", "--credit-working-start=11:30", "--credit-daily-open=21:00", "--credit-working-end=08:00",
 		"--credit-priority-advance=1h", "--credit-open-advance=0", "--credit-full-refund-advance=-1s",
 		"--credit-off-peak-multiplier=0.1", "--credit-partial-refund-ratio=1.1", "--credit-partial-refund-ratio=0.00000001"} {

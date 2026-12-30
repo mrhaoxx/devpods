@@ -552,6 +552,11 @@ func (s *Server) startQueuedDevPod(ctx context.Context, cc *clusters.ClusterClie
 	} else {
 		delete(dp.Annotations, devpodv1alpha1.ExpectClearAnnotation)
 	}
+	unlock, limitErr := s.holdShares(s.in(ctx, cc), true, &dp)
+	defer unlock()
+	if limitErr != nil {
+		return false
+	}
 	if err := cc.Client.Update(ctx, &dp); err != nil {
 		if !apierrors.IsConflict(err) {
 			slog.Warn("queue_devpod_start", "devpod", dp.Name, "err", err)

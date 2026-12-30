@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"slices"
+	"strconv"
 	"time"
 
 	api "github.com/mrhaoxx/devpod/api/v1alpha1"
@@ -23,9 +24,14 @@ type creditHour struct {
 	Working    bool      `json:"working"`
 	PriorityAt time.Time `json:"priorityAt"`
 	OpenAt     time.Time `json:"openAt"`
-	GPUUnits   int64     `json:"gpuUnits"`
-	CPUUnits   int64     `json:"cpuUnits"`
-	WholeUnits int64     `json:"wholeUnits"`
+	creditPrices
+	Remaining *creditPrices `json:"remaining,omitempty"`
+}
+
+type creditPrices struct {
+	GPUUnits   int64 `json:"gpuUnits"`
+	CPUUnits   int64 `json:"cpuUnits"`
+	WholeUnits int64 `json:"wholeUnits"`
 }
 
 // hours: the calendar's hours from today's midnight — the weekly
@@ -39,7 +45,14 @@ func (c CreditRules) hours(now time.Time) []creditHour {
 		h := midnight.Add(time.Duration(i) * time.Hour)
 		gpu, cpu := c.price(h, "gpu"), c.price(h, "cpu")
 		hours[i] = creditHour{Start: h, Working: c.working(h), PriorityAt: c.opens(h, true), OpenAt: c.opens(h, false),
-			GPUUnits: gpu, CPUUnits: cpu, WholeUnits: gpu + cpu}
+			creditPrices: creditPrices{GPUUnits: gpu, CPUUnits: cpu, WholeUnits: gpu + cpu}}
+		if now.After(h) && now.Before(h.Add(time.Hour)) {
+			hours[i].Remaining = &creditPrices{
+				GPUUnits:   remainingPrice(gpu, h, now),
+				CPUUnits:   remainingPrice(cpu, h, now),
+				WholeUnits: remainingPrice(gpu+cpu, h, now),
+			}
+		}
 	}
 	return hours
 }
@@ -73,6 +86,7 @@ func (s *Mode) handleRules(w http.ResponseWriter, r *http.Request) {
 	now, credit := s.now(), s.rules
 	s.writeJSON(w, http.StatusOK, map[string]any{
 		"creditPolicy": map[string]any{
+			"partialRatio":           credit.PartialRatio,
 			"weeklyUnits":            credit.WeeklyGrant * creditScale,
 			"validityDays":           credit.ValidityDays,
 			"priorityAdvanceSeconds": int64(credit.PriorityAdvance / time.Second),
@@ -129,7 +143,7 @@ func (s *Mode) ownBooking(w http.ResponseWriter, r *http.Request, sess Session, 
 }
 
 // handlePatch serves PATCH /api/reservations/credit/bookings/{id}
-// {start?, end?, resourceType?, purpose?, quoteId?}.
+// {start?, end?, resourceType?, quantity?, purpose?, quoteId?}.
 func (s *Mode) handlePatch(w http.ResponseWriter, r *http.Request) {
 	sess, ok := s.session(w, r)
 	if !ok {
@@ -143,10 +157,13 @@ func (s *Mode) handlePatch(w http.ResponseWriter, r *http.Request) {
 		CPU          *float64   `json:"cpu"`
 		Whole        *bool      `json:"whole"`
 		ResourceType string     `json:"resourceType"`
+		Quantity     *int64     `json:"quantity,omitempty"`
 		QuoteID      string     `json:"quoteId"`
 	}
-	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 128<<10)).Decode(&req); err != nil || (req.Start == nil && req.End == nil && req.Purpose == nil && req.GPU == nil && req.CPU == nil && req.Whole == nil && req.ResourceType == "") {
-		s.writeErr(w, http.StatusBadRequest, "BAD_REQUEST", "send start, end, purpose and / or the resource type", nil)
+	dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, 128<<10))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(&req); err != nil || (req.Quantity == nil && req.Start == nil && req.End == nil && req.Purpose == nil && req.GPU == nil && req.CPU == nil && req.Whole == nil && req.ResourceType == "") {
+		s.writeErr(w, http.StatusBadRequest, "BAD_REQUEST", "send start, end, purpose, quantity and / or the resource type", nil)
 		return
 	}
 	if req.GPU != nil || req.CPU != nil || req.Whole != nil {
@@ -168,7 +185,7 @@ func (s *Mode) handlePatch(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	order := creditOrder{Targets: []creditTarget{{nr.Spec.Cluster, nr.Spec.Node}}, ID: nr.Name, User: nr.Spec.User, ResourceType: req.ResourceType, Purpose: req.Purpose, QuoteID: req.QuoteID}
+	order := creditOrder{Targets: []creditTarget{{nr.Spec.Cluster, nr.Spec.Node}}, ID: nr.Name, User: nr.Spec.User, ResourceType: req.ResourceType, Quantity: req.Quantity, Purpose: req.Purpose, QuoteID: req.QuoteID}
 	if req.Start != nil {
 		order.Start = *req.Start
 	}
@@ -203,7 +220,8 @@ func (s *Mode) handleDelete(w http.ResponseWriter, r *http.Request) {
 		start, startErr := time.Parse(time.RFC3339, q.Get("expectedStart"))
 		end, endErr := time.Parse(time.RFC3339, q.Get("expectedEnd"))
 		phase, _ := s.h.View(nr, sess.User)["phase"].(string)
-		if startErr != nil || endErr != nil || !nr.Spec.Start.Time.Equal(start) || !overAt(nr).Equal(end) ||
+		qtyChanged := q.Has("expectedQuantity") && q.Get("expectedQuantity") != strconv.FormatInt(quantity(nr.Annotations[creditResourceKey], &nr.Spec), 10)
+		if qtyChanged || startErr != nil || endErr != nil || !nr.Spec.Start.Time.Equal(start) || !overAt(nr).Equal(end) ||
 			phase != q.Get("expectedPhase") || nr.Annotations[creditResourceKey] != q.Get("expectedResourceType") {
 			s.writeErr(w, http.StatusConflict, "RESERVATION_CHANGED", "预约时段、资源或状态已变化，请重新确认", nil)
 			return

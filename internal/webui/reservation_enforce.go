@@ -15,6 +15,7 @@ import (
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
+	"k8s.io/apimachinery/pkg/api/equality"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
@@ -466,6 +467,48 @@ func covered(all []devpodv1alpha1.NodeReservation, cluster, node, user string, t
 	return false
 }
 
+// continued keeps the oldest running DevPods that fit a following
+// partial booking. A smaller or CPU-only booking must not extend an
+// earlier permit for resources it no longer covers.
+func (s *Server) continued(node *corev1.Node, all []devpodv1alpha1.NodeReservation, previous *devpodv1alpha1.NodeReservation, on []placed, now time.Time) func(string) bool {
+	old := previous.Spec
+	for i := range all {
+		r := &all[i]
+		if r.Spec.User != old.User || r.Spec.Node != old.Node || r.Spec.Cluster != old.Cluster || !inForce(r, now) {
+			continue
+		}
+		sm := s.partialMode(r)
+		if sm == nil {
+			return func(string) bool { return true }
+		}
+		memoryMiB := sm.PartialMemoryMiB(node, r)
+		keep := map[string]bool{}
+		var others []devpodv1alpha1.DevPod
+		ordered := slices.Clone(on)
+		slices.SortFunc(ordered, func(a, b placed) int {
+			if cmp := a.Since.Compare(b.Since); cmp != 0 {
+				return cmp
+			}
+			return strings.Compare(a.DP.Name, b.DP.Name)
+		})
+		for _, p := range ordered {
+			dp := p.DP
+			if p.Job != nil || dp.Spec.Owner != old.User || dp.Spec.Pod == nil {
+				continue
+			}
+			// A running container without limits cannot be capped without a restart.
+			candidate := dp.DeepCopy()
+			if limitToShare(&r.Spec, memoryMiB, candidate, others, nil) != nil || !equality.Semantic.DeepEqual(candidate.Spec.Pod, dp.Spec.Pod) {
+				continue
+			}
+			keep[dp.Name] = true
+			others = append(others, *dp)
+		}
+		return func(name string) bool { return keep[name] }
+	}
+	return func(string) bool { return false }
+}
+
 // endInWith carries out the end of cluster's reservations rs (all: the
 // others, that may still cover their holder), recording each end through
 // record (the mode's End). An end not carried out in full — the machine,
@@ -490,11 +533,12 @@ func (s *Server) endInWith(ctx context.Context, cluster string, rs []*devpodv1al
 				slog.Warn("reservation_end", "reservation", nr.Name, "err", err)
 				continue
 			}
+			keep := s.continued(&node, all, nr, on[nr.Spec.Node], now)
 			for _, p := range on[nr.Spec.Node] {
 				dp := p.DP
 				// a queue job's rank runs outside reservations: their end is
 				// nothing to it
-				if p.Job != nil || dp.Spec.Owner != nr.Spec.User || covered(all, cluster, nr.Spec.Node, nr.Spec.User, now) {
+				if p.Job != nil || dp.Spec.Owner != nr.Spec.User || keep(dp.Name) {
 					continue
 				}
 				d, admin, err := s.decide(boundCtx(ctx, dp), dp.Spec.Owner, cluster, access.Node{Name: nr.Spec.Node, Labels: node.Labels})

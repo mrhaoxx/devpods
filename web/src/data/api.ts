@@ -655,7 +655,7 @@ export type NodeChoice = {
   access: "ok" | "reservation" | "view" | "denied";
   pending: number;
   /** my reservation of it that covers now */
-  mine: { user: string; until: string } | null;
+  mine: { user: string; until: string; partial?: boolean } | null;
   /** my DevPods may be pinned here now */
   selectable: boolean;
   reason?: string;

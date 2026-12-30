@@ -514,8 +514,9 @@ func pendingOn(all []devpodv1alpha1.NodeReservation, cluster, node string, now t
 
 // nodeHold: a reservation of the caller's that covers now, until when.
 type nodeHold struct {
-	User  string    `json:"user"`
-	Until time.Time `json:"until"`
+	Partial bool      `json:"partial,omitempty"`
+	User    string    `json:"user"`
+	Until   time.Time `json:"until"`
 }
 
 // nodeChoice is one node in GET /api/nodes.
@@ -642,7 +643,7 @@ func (s *Server) nodeChoicesIn(ctx context.Context, sess Session) ([]nodeChoice,
 		for i := range all {
 			nr := &all[i]
 			if nr.Spec.Cluster == cluster && nr.Spec.Node == v.Name && nr.Spec.User == sess.User && !now.Before(nr.Spec.Start.Time) && now.Before(overAt(nr)) {
-				c.Mine = &nodeHold{User: sess.User, Until: overAt(nr).UTC()}
+				c.Mine = &nodeHold{Partial: s.partialMode(nr) != nil, User: sess.User, Until: overAt(nr).UTC()}
 			}
 		}
 		var d access.Decision

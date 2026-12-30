@@ -668,6 +668,12 @@ func (s *Server) handleCreateDevPod(w http.ResponseWriter, r *http.Request) {
 		s.writeErr(w, apiErr.status, apiErr.Code, apiErr.Message, apiErr.Detail)
 		return
 	}
+	unlock, limitErr := s.holdShares(r.Context(), false, dp)
+	defer unlock()
+	if limitErr != nil {
+		s.writeServerErr(w, limitErr)
+		return
+	}
 	if err := s.k(r).Client.Create(r.Context(), dp); err != nil {
 		// k8s Status errors (CEL rejections etc.) pass through verbatim.
 		s.writeErr(w, http.StatusBadRequest, "BAD_REQUEST", rejected("create", err), err.Error())
@@ -1194,6 +1200,13 @@ func (s *Server) patchDevPod(r *http.Request, sess Session, dp *devpodv1alpha1.D
 			return PatchResponse{}, apiErr
 		}
 	}
+	if dp.Spec.Running && (!before.Spec.Running || remakesPod(before, dp)) {
+		unlock, limitErr := s.holdShares(r.Context(), false, dp)
+		defer unlock()
+		if limitErr != nil {
+			return PatchResponse{}, limitErr
+		}
+	}
 	// the Pod is recreated when its rendered spec changes while running
 	rebuild := before.Spec.Running && dp.Spec.Running && remakesPod(before, dp)
 	if err := s.k(r).Client.Update(r.Context(), dp); err != nil {
@@ -1257,6 +1270,12 @@ func (s *Server) handleRedeployDevPod(w http.ResponseWriter, r *http.Request) {
 	}
 	// made anew: where it may run is decided again, as for a start
 	placed := dp.DeepCopy()
+	unlock, limitErr := s.holdShares(r.Context(), false, placed)
+	defer unlock()
+	if limitErr != nil {
+		s.writeServerErr(w, limitErr)
+		return
+	}
 	if apiErr := s.placeDevPod(r.Context(), placed); apiErr != nil {
 		s.writeServerErr(w, apiErr)
 		return

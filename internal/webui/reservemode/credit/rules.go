@@ -28,18 +28,22 @@ const (
 // balances are integer units. Configuration ratios are converted once
 // before multiplication, never applied to balances as floats.
 type CreditRules struct {
-	WeeklyGrant                                     int64
-	ValidityDays                                    int
-	PriorityAdvance, OpenAdvance, FullRefundAdvance time.Duration
-	WorkingStart, WorkingEnd, DailyOpen             int
-	WholeUnits, GPUUnits, CPUUnits                  int64
-	OffPeakMultiplier, PartialRefundRatio           float64
+	WeeklyGrant                                         int64
+	ValidityDays                                        int
+	PriorityAdvance, OpenAdvance, FullRefundAdvance     time.Duration
+	WorkingStart, WorkingEnd, DailyOpen                 int
+	WholeUnits, GPUUnits, CPUUnits                      int64
+	OffPeakMultiplier, PartialRefundRatio, PartialRatio float64
 }
 
 // withDefaults: c, or the default rules where c says none (no grant).
 func (c CreditRules) withDefaults() CreditRules {
 	if c.WeeklyGrant == 0 {
-		c = CreditRules{WeeklyGrant: 25, ValidityDays: 28, PriorityAdvance: 24 * time.Hour, OpenAdvance: 2 * time.Hour, FullRefundAdvance: 2 * time.Hour, WorkingStart: 10, WorkingEnd: 21, DailyOpen: 18, WholeUnits: 512, GPUUnits: 384, CPUUnits: 128, OffPeakMultiplier: 0.25, PartialRefundRatio: 0.75}
+		ratio := c.PartialRatio
+		c = CreditRules{WeeklyGrant: 25, ValidityDays: 28, PriorityAdvance: 24 * time.Hour, OpenAdvance: 2 * time.Hour, FullRefundAdvance: 2 * time.Hour, WorkingStart: 10, WorkingEnd: 21, DailyOpen: 18, WholeUnits: 512, GPUUnits: 384, CPUUnits: 128, OffPeakMultiplier: 0.25, PartialRefundRatio: 0.75, PartialRatio: ratio}
+	}
+	if c.PartialRatio == 0 {
+		c.PartialRatio = 0.8
 	}
 	return c
 }
@@ -92,6 +96,22 @@ func (c CreditRules) price(h time.Time, kind string) int64 {
 	}
 	return units
 }
+
+// remainingPrice rounds the remaining fraction to the nearest ledger unit,
+// with ties up and a one-unit minimum per active node-hour. The open
+// channel still caps the debit at the available balance. Even the maximum
+// tariff (1000 Credits) times an hour in nanoseconds fits in int64.
+func remainingPrice(units int64, hour, now time.Time) int64 {
+	if !now.After(hour) {
+		return units
+	}
+	remaining := hour.Add(time.Hour).Sub(now)
+	if remaining <= 0 {
+		return 0
+	}
+	return max(1, (units*int64(remaining)+int64(time.Hour)/2)/int64(time.Hour))
+}
+
 func scaled(n int64, ratio float64) int64 {
 	const scale = 1000000
 	return n * int64(math.Round(ratio*scale)) / scale
@@ -158,11 +178,28 @@ func creditCovers(b *api.CreditBooking, h time.Time, kind string) bool {
 	return b != nil && !h.Before(b.Reservation.Start.Time) && h.Before(b.Reservation.End.Time) && (b.ResourceType == "whole" || b.ResourceType == kind)
 }
 
+func partialPrice(kind string, quantity int64) int64 {
+	if kind == partialGPU {
+		return quantity * (creditScale / 8)
+	}
+	return quantity
+}
+
 // Additions alone are charged. A conversion from GPU to whole retains
 // the original GPU payments, grant dates and any open-channel discount.
 func (c CreditRules) additions(index int, b, old *api.CreditBooking) []creditSlot {
 	var out []creditSlot
 	for h := b.Reservation.Start.Time; h.Before(b.Reservation.End.Time); h = h.Add(time.Hour) {
+		if kind := b.ResourceType; partial(kind) {
+			delta := quantity(kind, &b.Reservation)
+			if creditCovers(old, h, kind) {
+				delta -= quantity(kind, &old.Reservation)
+			}
+			if delta > 0 {
+				out = append(out, creditSlot{index, h, kind, partialPrice(kind, delta)})
+			}
+			continue
+		}
 		for _, kind := range []string{"gpu", "cpu"} {
 			if creditCovers(b, h, kind) && !creditCovers(old, h, kind) {
 				out = append(out, creditSlot{index, h, kind, c.price(h, kind)})
@@ -178,7 +215,16 @@ type creditQuote struct {
 	CostUnits    int64  `json:"costUnits"`
 	ChargeUnits  int64  `json:"chargeUnits"`
 	RefundUnits  int64  `json:"refundUnits"`
+	Prorated     bool   `json:"prorated,omitempty"`
 	QuoteID      string `json:"quoteId"`
+}
+
+func (q *creditQuote) selectChannel(available int64) {
+	q.Channel = "open"
+	if available >= q.CostUnits {
+		q.Channel = "priority"
+	}
+	q.ChargeUnits = min(available, q.CostUnits)
 }
 
 func (c CreditRules) charge(a *api.UserCreditSpec, slots []creditSlot, now time.Time, q *creditQuote) error {
@@ -186,18 +232,30 @@ func (c CreditRules) charge(a *api.UserCreditSpec, slots []creditSlot, now time.
 		return nil
 	}
 	sort.SliceStable(slots, func(i, j int) bool { return slots[i].hour.Before(slots[j].hour) })
+	// Price the new resources of each node-hour together. Round once for
+	// a whole machine, then split its payment using the full GPU/CPU rates.
 	prices := make([]int64, len(slots))
+	var hourPrices []int64
+	var starts []int
 	for i, s := range slots {
 		prices[i] = s.cost
-		q.CostUnits += s.cost
+		if i == 0 || slots[i-1].index != s.index || !slots[i-1].hour.Equal(s.hour) {
+			starts = append(starts, i)
+			hourPrices = append(hourPrices, 0)
+		}
+		hourPrices[len(hourPrices)-1] += s.cost
 	}
-	available := balance(a)
-	priority := available >= q.CostUnits
-	q.Channel = "open"
-	if priority {
-		q.Channel = "priority"
+	for i, first := range starts {
+		hour := slots[first].hour
+		if now.After(hour) {
+			q.Prorated = true
+			hourPrices[i] = remainingPrice(hourPrices[i], hour, now)
+		}
+		q.CostUnits += hourPrices[i]
 	}
-	q.ChargeUnits = min(available, q.CostUnits)
+	starts = append(starts, len(slots))
+	q.selectChannel(balance(a))
+	priority := q.Channel == "priority"
 	var at time.Time
 	for _, s := range slots {
 		if t := c.opens(s.hour, priority); t.After(at) {
@@ -216,18 +274,6 @@ func (c CreditRules) charge(a *api.UserCreditSpec, slots []creditSlot, now time.
 	}
 	// The open channel may charge less than the full order price.
 	a.TotalUsedUnits += q.ChargeUnits
-	// First apportion by node-hour, then by GPU/CPU within that hour.
-	// Otherwise splitting whole into two parts could bias tiny balances.
-	var hourPrices []int64
-	var starts []int
-	for i, s := range slots {
-		if i == 0 || slots[i-1].index != s.index || !slots[i-1].hour.Equal(s.hour) {
-			starts = append(starts, i)
-			hourPrices = append(hourPrices, 0)
-		}
-		hourPrices[len(hourPrices)-1] += s.cost
-	}
-	starts = append(starts, len(slots))
 	grant := 0
 	for k, payment := range distributeUnits(q.ChargeUnits, hourPrices) {
 		first, last := starts[k], starts[k+1]
@@ -259,9 +305,30 @@ func (c CreditRules) charge(a *api.UserCreditSpec, slots []creditSlot, now time.
 func (c CreditRules) refund(a *api.UserCreditSpec, b, next *api.CreditBooking, now time.Time) int64 {
 	removed := map[int64][]api.CreditPayment{}
 	var kept []api.CreditPayment
+	// On a size reduction split each hour's actual payment before applying
+	// the refund percentage. Preserve grant provenance across partial edits.
+	var before, after int64
+	if next != nil && partial(b.ResourceType) && next.ResourceType == b.ResourceType {
+		before = quantity(b.ResourceType, &b.Reservation)
+		after = quantity(next.ResourceType, &next.Reservation)
+	}
+	paid := map[int64]int64{}
 	for _, p := range b.Payments {
 		if creditCovers(next, time.Unix(p.Slot, 0), p.Resource) {
-			kept = append(kept, p)
+			if after < before {
+				sum := paid[p.Slot]
+				cut := (sum+p.Units)*(before-after)/before - sum*(before-after)/before
+				paid[p.Slot] += p.Units
+				if cut > 0 {
+					part := p
+					part.Units = cut
+					removed[p.Slot] = append(removed[p.Slot], part)
+					p.Units -= cut
+				}
+			}
+			if p.Units > 0 {
+				kept = append(kept, p)
+			}
 		} else {
 			removed[p.Slot] = append(removed[p.Slot], p)
 		}

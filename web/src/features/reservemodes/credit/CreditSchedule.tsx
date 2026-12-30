@@ -1,9 +1,10 @@
 import { useLayoutEffect, useRef, useState, type CSSProperties, type PointerEvent } from "react";
+import * as Dialog from "@radix-ui/react-dialog";
 import type { NodeChoice, Reservation, ResourceType } from "./api";
 import { keyOf } from "../../../data/cluster";
 import { Button } from "../../../design/Button";
 import { EmptyState } from "../../../design/EmptyState";
-import { dayStart, fmtDay, fmtTime, isWhole, reservationAccount, reservationName } from "./lib";
+import { dayStart, fmtDay, fmtTime, fmtAmount, isPartial, isWhole, reservationAccount, reservationName } from "./lib";
 import { clock, DAY, HOUR, periodText, permits, price, windowAt, type Hour, type Period, type holdsFor } from "./creditSlots";
 import { credits } from "./Credits";
 
@@ -21,7 +22,7 @@ const otherHour = "bg-indigo-100 text-indigo-900 dark:bg-indigo-950 dark:text-in
 
 function bookingHint(b: Reservation): string {
   const channel = b.channel === "priority" ? "优先预约" : b.channel === "open" ? "开放预约" : "预约方式未知";
-  return `${channel} · ${b.purpose?.trim() || "未填写用途"}`;
+  return `${isPartial(b.resourceType) ? fmtAmount(b) + " · " : ""}${channel} · ${b.purpose?.trim() || "未填写用途"}`;
 }
 
 const hourLabel = (h: Hour, now: number) => {
@@ -76,6 +77,7 @@ export function CreditSchedule({
   const [drag, setDrag] = useState<{ first: number; last: number; from: number; to: number; kind: ResourceType }>();
   const touch = useRef(false);
   const [hint, setHint] = useState("");
+  const [sharedSlot, setSharedSlot] = useState<{ node: string; start: number }>();
   const [search, setSearch] = useState("");
   const lastOffset = Math.max(0, hours.length - columns);
   const first = Math.min(offset, lastOffset);
@@ -274,6 +276,7 @@ export function CreditSchedule({
                       chosen={chosen ? activeType : undefined}
                       disabled={disabled}
                       inspect={inspect}
+                      showShared={() => setSharedSlot({ node: key, start: h.time })}
                       hint={setHint}
                       enter={() => {
                         if (drag) setDrag({ ...drag, last: i, to: h.time });
@@ -327,12 +330,60 @@ export function CreditSchedule({
           </button>
         )}
       </div>
+      {sharedSlot && (
+        <SharedBookings
+          node={sharedSlot.node}
+          start={sharedSlot.start}
+          bookings={holds(sharedSlot.node, Math.max(now, sharedSlot.start), sharedSlot.start + HOUR, "whole").filter((b) => isPartial(b.resourceType))}
+          close={() => setSharedSlot(undefined)}
+          inspect={inspect}
+        />
+      )}
     </section>
   );
 }
 
-// Both halves share an hour, but have independent holders and actions.
-// Only a whole-machine booking occupies one button across both halves.
+function SharedBookings({ node, start, bookings, close, inspect }: {
+  node: string;
+  start: number;
+  bookings: Reservation[];
+  close: () => void;
+  inspect: (b: Reservation) => void;
+}) {
+  return (
+    <Dialog.Root open onOpenChange={(open) => !open && close()}>
+      <Dialog.Portal>
+        <Dialog.Overlay className="fixed inset-0 z-40 bg-black/30" />
+        <Dialog.Content className="fixed left-1/2 top-1/2 z-50 flex max-h-[85dvh] w-[min(92vw,440px)] -translate-x-1/2 -translate-y-1/2 flex-col rounded-xl border border-line bg-surface shadow-xl">
+          <header className="flex items-start justify-between gap-3 border-b border-line p-4">
+            <div className="min-w-0">
+              <Dialog.Title className="break-all text-sm font-semibold">{node} · {bookings.length}人部分预约</Dialog.Title>
+              <Dialog.Description className="mt-1 text-xs text-muted">{periodText({ start, end: start + HOUR })} · 北京时间</Dialog.Description>
+            </div>
+            <Dialog.Close asChild><Button>关闭</Button></Dialog.Close>
+          </header>
+          <ul className="relative divide-y divide-line overflow-y-auto p-2">
+            {bookings.map((b) => (
+              <li key={b.id}>
+                <button
+                  type="button"
+                  className="flex w-full items-center gap-3 rounded-md px-2 py-3 text-left text-sm hover:bg-sunk focus-visible:ring-2 focus-visible:ring-accent"
+                  onClick={() => { close(); inspect(b); }}
+                >
+                  <span className="min-w-0 flex-1 break-all">{reservationAccount(b)}{b.mine && <span className="ml-1 text-xs text-accent">我</span>}</span>
+                  <span className="shrink-0 font-medium tabular-nums">{b.resourceType === "partial-gpu" ? `${b.gpu} 张 GPU` : `${b.cpu} 核 CPU`}</span>
+                  <span aria-hidden="true" className="text-muted">›</span>
+                </button>
+              </li>
+            ))}
+          </ul>
+        </Dialog.Content>
+      </Dialog.Portal>
+    </Dialog.Root>
+  );
+}
+
+// Whole and partial reservations span both halves of the hour.
 function HourCell({
   node,
   hour,
@@ -342,6 +393,7 @@ function HourCell({
   chosen,
   disabled,
   inspect,
+  showShared,
   hint,
   enter,
   begin,
@@ -355,6 +407,7 @@ function HourCell({
   chosen?: ResourceType;
   disabled: boolean;
   inspect: (b: Reservation) => void;
+  showShared: () => void;
   hint: (value: string) => void;
   enter: () => void;
   begin: (event: PointerEvent, kind: ResourceType) => void;
@@ -373,10 +426,15 @@ function HourCell({
     const selected = chosen === kind || chosen === "whole";
     const state = holder ? (holder.mine ? "mine" : "held") : selected ? "selected" : windowAt(hour, now);
     const target = wholeAvailable ? "whole" : kind;
-    const label = kind === "whole" ? "整机" : kind.toUpperCase();
+    const partial = isPartial(holder?.resourceType);
+    const shared = partial && busy.length > 1;
+    const label = partial ? "部分预约" : kind === "whole" ? "整机" : kind.toUpperCase();
     const status = holder ? busy.map(reservationAccount).join("、") + " 已预约" : hourLabel(hour, now);
     const action = wholeAvailable && kind !== "whole" ? `${label} · 点选整机` : label;
-    const cellLabel = `${key} · ${fmtTime(hour.time).slice(0, 11)} · ${action} · ${credits(price(hour, target))} Credit · ${status}`;
+    const slot = `${key} · ${fmtTime(hour.time).slice(0, 11)}`;
+    const cellLabel = partial
+      ? `${slot} · ${shared ? busy.length + "人" : ""}部分预约 · ${status}`
+      : `${slot} · ${action} · ${credits(price(hour, target))} Credit · ${status}`;
     const note = holder ? busy.map(bookingHint).join("；") : cellLabel;
     return (
       <button
@@ -393,13 +451,10 @@ function HourCell({
         onPointerDown={(e) => !holder && begin(e, target)}
         onFocus={() => hint(note)}
         onBlur={() => hint("")}
-        onClick={(e) => (holder ? inspect(holder) : activate(target, e.detail))}
+        onClick={(e) => (shared ? showShared() : holder ? inspect(holder) : activate(target, e.detail))}
       >
         {holder ? (
-          <span className="truncate">
-            {reservationName(holder)}
-            {busy.length > 1 && `+${busy.length - 1}`}
-          </span>
+          <span className="max-w-full truncate">{shared ? `${busy.length}人` : reservationName(holder)}</span>
         ) : selected ? (
           "✓"
         ) : state === "closed" ? (
@@ -407,13 +462,15 @@ function HourCell({
         ) : (
           ""
         )}
-        {kind === "whole" && <span className="text-[10px]">整机</span>}
+        {kind === "whole" && <span className="text-[10px]">{label}</span>}
       </button>
     );
   };
   return (
     <div className="m-[2px] flex h-[49px] min-w-0 flex-col gap-px overflow-hidden rounded-[4px]">
-      {full || (chosen === "whole" && empty) ? (
+      {gpu.some((b) => isPartial(b.resourceType)) ? (
+        part("whole", gpu)
+      ) : full || (chosen === "whole" && empty) ? (
         part("whole", full ? [full] : [])
       ) : (
         <>

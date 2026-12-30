@@ -329,6 +329,8 @@ reservation:
       enabled: false
       # Granted once per user every Monday across all participating clusters.
       weeklyGrant: 25
+      # Fraction of allocatable CPU and memory for partial bookings.
+      partialRatio: 0.8
       validityDays: 28
       # Credit reservations use whole hours in Asia/Shanghai.
       workingHours:

@@ -11,7 +11,7 @@ export const live = (b: Reservation) => b.phase === "Active" || b.phase === "Upc
 export const clock = (at: number | string) => fmtClock(at).slice(0, 5);
 export const periodText = ({ start, end }: Period) =>
   `${fmtDay(start)} ${clock(start)} – ${dayStart(start) === dayStart(end) ? "" : fmtDay(end) + " "}${clock(end)}`;
-export const price = (h: Hour, type: ResourceType) => h[`${type}Units` as const];
+export const price = (h: Hour, type: ResourceType) => (h.remaining ?? h)[`${type}Units` as const];
 export const windowAt = (h: Hour, now: number) =>
   Date.parse(h.openAt) <= now ? "open" : Date.parse(h.priorityAt) <= now ? "priority" : "closed";
 export const permits = (n: NodeChoice) => (n.access !== "view" && n.access !== "denied") || !!n.manageReservations;

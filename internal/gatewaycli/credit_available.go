@@ -36,12 +36,18 @@ type creditHour struct {
 	Start      time.Time `json:"start"`
 	PriorityAt time.Time `json:"priorityAt"`
 	OpenAt     time.Time `json:"openAt"`
-	GPU        int64     `json:"gpuUnits"`
-	CPU        int64     `json:"cpuUnits"`
-	Whole      int64     `json:"wholeUnits"`
+	creditPrices
+	Remaining *creditPrices `json:"remaining,omitempty"`
+}
+
+type creditPrices struct {
+	GPU   int64 `json:"gpuUnits"`
+	CPU   int64 `json:"cpuUnits"`
+	Whole int64 `json:"wholeUnits"`
 }
 
 type creditMatch struct {
+	Cluster    string    `json:"cluster,omitempty"`
 	Start      time.Time `json:"start"`
 	End        time.Time `json:"end"`
 	Channel    string    `json:"channel"`
@@ -153,6 +159,51 @@ func searchWindow(a *parsed, r *creditPolicy) (creditWindow, error) {
 	return w, nil
 }
 
+func creditPartialAvailable(e *Env, a *parsed, r *creditPolicy) int {
+	c := find("credit")
+	for _, key := range []string{"count", "gpu-model", "min-gpus"} {
+		if _, ok := a.val[key]; ok {
+			return usage(e, c, "--"+key+" cannot be used for partial bookings")
+		}
+	}
+	if e.Cluster != "" && !slices.Contains(r.Clusters, e.Cluster) {
+		return fail(e, errors.New("not a visible Credit cluster"))
+	}
+	kind := a.val["resource"]
+	quantity, err := creditQuantity(kind, a.val["quantity"])
+	if err != nil {
+		return usage(e, c, err.Error())
+	}
+	window, err := searchWindow(a, r)
+	if err != nil {
+		return usage(e, c, err.Error())
+	}
+	q := url.Values{
+		"resourceType": {kind}, "quantity": {strconv.Itoa(quantity)}, "hours": {strconv.Itoa(window.hours)},
+		"start": {window.start.UTC().Format(time.RFC3339)}, "end": {window.end.UTC().Format(time.RFC3339)},
+	}
+	var result creditSearch
+	raw, err := call(e, "GET", scoped(e, "", "/api/reservations/credit/available")+"?"+q.Encode(), nil, &result)
+	if err != nil {
+		return fail(e, err)
+	}
+	if a.json {
+		printJSON(e, raw)
+		return ExitOK
+	}
+	if len(result.Matches) == 0 {
+		fmt.Fprintln(e.Out, "no matching Credit slots")
+		return ExitOK
+	}
+	loc := r.loc()
+	table(e, "CLUSTER\tSTART\tEND\tCHANNEL\tCOST\tCHARGE", func(w io.Writer) {
+		for _, m := range result.Matches {
+			fmt.Fprintf(w, "%s\t%s\t%s\t%s\t%s\t%s\n", dash(m.Cluster), m.Start.In(loc).Format("01-02 15:04"), m.End.In(loc).Format("01-02 15:04"), m.Channel, credits(m.Cost), credits(m.Charge))
+		}
+	})
+	return ExitOK
+}
+
 func creditAvailable(e *Env, a *parsed, r *creditPolicy, nodes []creditNode) int {
 	c := find("credit")
 	kind := a.val["resource"]
@@ -160,7 +211,7 @@ func creditAvailable(e *Env, a *parsed, r *creditPolicy, nodes []creditNode) int
 		kind = "gpu"
 	}
 	if kind != "gpu" && kind != "cpu" && kind != "whole" {
-		return usage(e, c, "--resource takes gpu, cpu or whole")
+		return usage(e, c, "--resource takes gpu, cpu, whole, partial-cpu or partial-gpu")
 	}
 	count, err := creditNumber(a, "count", 1)
 	if err != nil {
@@ -250,13 +301,17 @@ func (s *creditSearch) estimate(slots []creditHour, start, end time.Time) (credi
 		if !h.Start.Equal(start.Add(time.Duration(i) * time.Hour)) {
 			return m, false
 		}
+		prices := h.creditPrices
+		if h.Remaining != nil {
+			prices = *h.Remaining
+		}
 		switch s.Resource {
 		case "gpu":
-			m.Cost += h.GPU
+			m.Cost += prices.GPU
 		case "cpu":
-			m.Cost += h.CPU
+			m.Cost += prices.CPU
 		case "whole":
-			m.Cost += h.Whole
+			m.Cost += prices.Whole
 		}
 	}
 	m.Cost *= int64(s.Count)

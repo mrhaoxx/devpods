@@ -196,6 +196,13 @@ func (s *Server) replaceDevPodSpec(r *http.Request, sess Session, dp *devpodv1al
 			return PatchResponse{}, apiErr
 		}
 	}
+	if dp.Spec.Running && (!before.Spec.Running || remakesPod(before, dp)) {
+		unlock, limitErr := s.holdShares(r.Context(), false, dp)
+		defer unlock()
+		if limitErr != nil {
+			return PatchResponse{}, limitErr
+		}
+	}
 	// the Pod is recreated when its rendered spec changes while running
 	rebuild := before.Spec.Running && dp.Spec.Running && remakesPod(before, dp)
 	if err := s.k(r).Client.Update(r.Context(), dp); err != nil {

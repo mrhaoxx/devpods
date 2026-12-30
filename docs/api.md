@@ -297,8 +297,7 @@ one cluster uses the default.
 
 ### Credit
 
-Users book whole hours of all of a node's GPUs, all its CPUs or the whole
-machine, paid from weekly credits that every credit cluster shares. Enable
+Users book whole hours of CPU cores, GPUs or a whole machine, paid from weekly credits that every credit cluster shares. Enable
 it with `reservation.modes.credit.enabled: true` (and `reservation.enabled`)
 in the console's chart, then choose `credit` for clusters on the 集群 page
 or as `reservation.defaultMode`. For a new installation, apply the CRDs before starting the release
@@ -412,9 +411,23 @@ The `creditPolicy` object reports the deployed `weeklyUnits`, `validityDays`,
 `priorityAdvanceSeconds`, `openAdvanceSeconds` and Shanghai clock hours
 (0–23) for `workingStart`, `workingEnd` and `dailyOpen`.
 Each hour lists its start, a `working` boolean, priority and open booking
-times and the prices in units for GPU, CPU and whole-machine reservations.
+times and the full hourly prices in units for GPU, CPU and whole-machine
+reservations. An hour in progress also includes a `remaining` object with
+`gpuUnits`, `cpuUnits` and `wholeUnits` estimated at the server's `now`.
 The calendar covers at least four Shanghai calendar days and extends
 through the configured priority window.
+
+`GET /api/reservations/credit/available` requires `reservations:read` and
+searches for partial bookings in all accessible Credit clusters. Use
+`GET /api/clusters/{cluster}/reservations/credit/available` for one cluster.
+Pass `resourceType` (`partial-cpu` or `partial-gpu`), `quantity` (4–32 cores or
+1–4 GPUs), `start` and `end` (RFC 3339 whole hours) and `hours` (positive
+integer duration within that interval). Each match requires a single node
+for the entire duration and excludes the caller's overlapping partial
+bookings across clusters. The response includes `asOf`, `timezone`,
+`balanceUnits`, `resourceType`, `quantity` and `matches`. Each match contains
+`cluster`, `start`, `end`, `channel`, `costUnits` and `chargeUnits`. The query
+estimates charges at the server clock and holds no capacity.
 
 Use `GET /api/reservations/credit/account?entries=live` for the current
 balance, grants and unarchived transactions without reading history shards.
@@ -433,6 +446,16 @@ every Monday at 00:00 in Asia/Shanghai. Each grant expires after 28 days.
 Prices per hour on weekdays from 10:00 to 21:00 are 1 Credit for a whole
 machine, 0.75 for all GPUs and 0.25 for all CPUs. Other hours cost a quarter
 of those prices. See `reservation.modes.credit` in the chart for the settings.
+
+You can book the current hour using its original start and end. The server
+charges for the fraction left at submission, rounding each machine's added
+resources together to the nearest 1/512 Credit (half up). For example,
+booking 12:00–14:00 at 12:20 on a weekday costs 341 units for the first
+hour and 512 for the second at the default whole-machine rate. An upgrade
+from GPU to whole adds only the remaining CPU cost. The prorated price
+has a minimum of one unit per machine. A priority booking pays at least
+that amount. An open booking still spends only the available balance,
+which can be zero. Started hours remain non-refundable.
 
 Send the following body to `POST /api/reservations/credit/quote` for a preview.
 Use RFC 3339 times aligned to whole hours. The end is exclusive.
@@ -453,15 +476,55 @@ purpose by omitting the field. The console's own (basic) reservations still allo
 
 - Submit the same body to `POST /api/reservations/credit/book` with a fresh
   `requestId` and the returned `quoteId`. Reuse the request ID on retry.
-  If the quote changes, refresh it and confirm the new price. Quotes
+  For a quote with `prorated: true`, the server accepts a lower cost at
+  submission if the order, account version, balance, channel and refund
+  are unchanged. On `QUOTE_CHANGED`, refresh and confirm again. Quotes
   hold no capacity. The server checks all nodes again and commits the
   entire order and debit in one update to the user's `UserCredit` object.
-- The resource type is `gpu`, `cpu` or `whole`. CPU-only machines accept
+- For full bookings, the resource type is `gpu`, `cpu` or `whole`. CPU-only machines accept
   only `cpu`. On a GPU machine one GPU and one CPU booking can coexist.
   A whole machine booking excludes both. Overlap on the same resource
   returns `409 RESERVATION_CONFLICT`. Access rules, end-of-reservation
-  hibernation and normal DevPod quotas still apply. Credit reservations
-  impose no additional runtime CPU or GPU limit.
+  hibernation and normal DevPod quotas still apply. A user with only a
+  full CPU booking on a node cannot start a DevPod requesting GPUs there.
+  A simultaneous GPU booking by the same user on that node permits GPU use.
+- For a partial booking, use exactly one target with only a cluster, for
+  example `"targets":[{"cluster":"a"}],"resourceType":"partial-cpu","quantity":4`.
+  In a single-cluster console use `"targets":[{}]`. Choose an integer number
+  of CPU cores (4–32 at one unit per core-hour) or GPUs (`partial-gpu`,
+  1–4 at 64 units per GPU-hour). Both use the same hourly rate all week.
+  Current-hour proration, booking windows and refund percentages still apply.
+- The server tries accessible reservable nodes in name order, selecting the
+  first one that fits every hour. A partial booking excludes any full
+  booking on that node. Users may hold one partial booking at a time
+  across Credit clusters and full bookings on other nodes.
+  The response includes the assigned node, quantity, `cpu` and `gpu`.
+  For active and upcoming bookings, `memoryMiB` is calculated from the
+  node's current allocatable resources and the booked quantity. It is
+  omitted when the node's resources are unavailable. Neither the ledger
+  nor the archive stores this value. No CRD update is needed for partial
+  bookings.
+- The chart setting `reservation.modes.credit.partialRatio` (server flag
+  `--credit-partial-ratio`, default 0.8) sets the share of allocatable
+  CPU and memory available for partial bookings. Round the CPU pool
+  down to whole cores. CPU orders receive proportional memory based on
+  the node's total allocatable cores, with no GPU access. GPU orders get
+  the fraction of both pools corresponding to their share of all GPUs.
+  Admission counts exact GPU fractions. Individual limits round up to
+  whole cores and MiB.
+- Running DevPods on the assigned node share the owner's booking limits.
+  The server recalculates the memory allowance when checking a DevPod
+  or carrying it over to the next booking. Starts require current node
+  resources. Existing container limits do not change automatically.
+  Missing CPU and memory limits are filled at startup from the remaining
+  booking and cluster quotas and stored on the DevPod. Explicit limits
+  above the remaining share return `409 PARTIAL_QUOTA_EXCEEDED`.
+  The four-core minimum applies only to the booking.
+- Before a partial booking begins, edit its hours, purpose, partial
+  resource type or quantity on the assigned node. Added quantities cost
+  the difference and removed quantities follow the refund rules. Once
+  started, only early release is allowed. Include `expectedQuantity` with
+  the other DELETE guards to detect a size change.
 - A sufficient balance pays full price in the priority window, normally
   24 hours ahead of each hour. At 18:00 on Thursday, Friday and Saturday,
   priority booking extends to Saturday 21:00, Sunday 21:00 and Monday

@@ -15,6 +15,7 @@ import (
 
 	devpodv1alpha1 "github.com/mrhaoxx/devpod/api/v1alpha1"
 	"github.com/mrhaoxx/devpod/internal/access"
+	"github.com/mrhaoxx/devpod/internal/gpures"
 )
 
 // Where a DevPod may run (access control design §5–§7), judged for its
@@ -33,6 +34,7 @@ type judge struct {
 	groups   map[string]bool
 	cluster  string
 	reserved map[string]bool // machines the owner holds a reservation of now
+	cpuOnly  map[string]bool // machines with only a full CPU booking in Credit mode
 }
 
 // judgeFor: owner's judge for a start on a request — in a cluster of a
@@ -169,6 +171,7 @@ func (s *Server) placeDevPod(ctx context.Context, dp *devpodv1alpha1.DevPod) *se
 	}
 	needs := needsOf(dp)
 	ask := askOfPod(&dp.Spec.Pod.Spec)
+	checkGPU := dp.Spec.Job == nil && len(j.cpuOnly) > 0 && gpures.Count(QuotaCompute(&dp.Spec.Pod.Spec)) > 0
 	if node := pinnedNode(dp); node != "" {
 		access.SetAllowed(dp, nil)
 		var n corev1.Node
@@ -177,6 +180,9 @@ func (s *Server) placeDevPod(ctx context.Context, dp *devpodv1alpha1.DevPod) *se
 		}
 		if e := j.refusal(&n, &needs, true); e != nil {
 			return e
+		}
+		if checkGPU && j.cpuOnly[node] {
+			return cpuOnlyError(node)
 		}
 		if operatorPin(dp, j.admin) {
 			return nil
@@ -200,6 +206,9 @@ func (s *Server) placeDevPod(ctx context.Context, dp *devpodv1alpha1.DevPod) *se
 	// full: a reservable machine whose reservations now leave no room for
 	// it (one nobody holds is left to the scheduler, as before)
 	full := func(n *corev1.Node) *serverErr {
+		if checkGPU && j.cpuOnly[n.Name] {
+			return cpuOnlyError(n.Name)
+		}
 		if !rm.reservedNow(n.Name) {
 			return nil
 		}

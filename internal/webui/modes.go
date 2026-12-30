@@ -696,6 +696,9 @@ func (s *Server) ownPermits(ctx context.Context, j *judge, now time.Time) error 
 	if err != nil {
 		return err
 	}
+	if sm, ok := m.(shareMode); ok {
+		j.cpuOnly = sm.CPUOnlyNodes(mine, j.cluster, j.owner, now)
+	}
 	for i := range mine {
 		nr := &mine[i]
 		if nr.Spec.Cluster == j.cluster && nr.Spec.User == j.owner && !now.Before(nr.Spec.Start.Time) && now.Before(overAt(nr)) {

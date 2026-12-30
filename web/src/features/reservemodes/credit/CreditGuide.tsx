@@ -29,7 +29,7 @@ function BookingWindows({ policy }: { policy: ReservationRules["creditPolicy"] }
         <div className="space-y-1.5 rounded-lg bg-accent-soft/60 p-3">
           <h4 className="font-semibold text-accent">优先预约 · 余额足够</h4>
           <p>
-            预约成功后按原价扣费。
+            预约成功后扣除整单费用。
             {policy && (
               <>
                 每个时段通常提前 <span className="whitespace-nowrap">{lead(policy.priorityAdvanceSeconds)}</span> 开放。
@@ -93,6 +93,7 @@ function Pricing({ rules }: { rules: ReservationRules }) {
         )}
         所有 Credit 集群共享余额，优先使用最早发放的额度。额度到期不影响已确认的预约。
       </p>
+      <p>若首小时已开始，完整预约和部分预约均按剩余时间折算首小时费用。</p>
       {peak && offPeak && (
         <>
           <table className="w-full text-right text-[13px] [&_th]:font-medium [&_th]:px-2 [&_td]:px-2 [&_th]:py-1">
@@ -181,6 +182,12 @@ export function CreditGuide({ rules }: { rules: ReservationRules }) {
                   </dd>
                 </dl>
               )}
+            </section>
+            <section className="space-y-2">
+              <h3 className="font-semibold">部分预约怎么用？</h3>
+              <p>选集群、时间和资源数量，由系统分配一台节点。CPU 可订 4–32 核，每核每小时 1/512 Credit，不能申请 GPU。GPU 可订 1–4 张，每张每小时 1/8 Credit。夜间和周末同价。</p>
+              <p>节点可分配的 CPU 和内存中有 {Number(((policy?.partialRatio ?? 0.8) * 100).toFixed(4))}% 用于部分预约。CPU 订单按所订核数占节点总核数的比例分配内存，GPU 订单按卡数占比分配可部分预约的 CPU 和内存。</p>
+              <p>同一时间跨集群只能有一份部分预约，仍可对其他节点进行完整预约。</p>
             </section>
             <BookingWindows policy={policy} />
             <Pricing rules={rules} />
