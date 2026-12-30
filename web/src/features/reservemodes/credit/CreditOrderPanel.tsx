@@ -144,9 +144,8 @@ export function CreditOrderPanel({
       const booked = { start: Date.parse(sent.start), end: Date.parse(sent.end) };
       if (sent.quantity) {
         const b = result.items[0];
-        onBooked(
-          `已分配 ${keyOf({ cluster: b.cluster, name: b.node })} · ${b.gpu} 张 GPU · ${b.cpu} 核 CPU · ${b.memoryMiB} MiB 内存 · ${periodText(booked)}`,
-        );
+        const memory = b.memoryMiB == null ? "" : ` · ${b.memoryMiB} MiB 内存`;
+        onBooked(`已分配 ${keyOf({ cluster: b.cluster, name: b.node })} · ${b.gpu} 张 GPU · ${b.cpu} 核 CPU${memory} · ${periodText(booked)}`);
         return;
       }
       onBooked(`已预约 ${result.items.length} 台 · ${resourceLabels[sent.resourceType]} · ${periodText(booked)}`);

@@ -133,7 +133,11 @@ func (s *Mode) Decorate(ctx context.Context, row *api.NodeReservation, sess rese
 		out["resourceType"] = kind
 		if partial(kind) {
 			out["quantity"] = quantity(kind, &row.Spec)
-			out["memoryMiB"] = row.Spec.MemoryMiB
+			if s.now().Before(overAt(row)) {
+				if mib := s.displayMemoryMiB(ctx, row); mib > 0 {
+					out["memoryMiB"] = mib
+				}
+			}
 		}
 	}
 	showDetails := sess.Via == "" || sess.CalendarDetails

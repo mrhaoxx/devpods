@@ -470,16 +470,18 @@ func covered(all []devpodv1alpha1.NodeReservation, cluster, node, user string, t
 // continued keeps the oldest running DevPods that fit a following
 // partial booking. A smaller or CPU-only booking must not extend an
 // earlier permit for resources it no longer covers.
-func continued(all []devpodv1alpha1.NodeReservation, previous *devpodv1alpha1.NodeReservation, on []placed, now time.Time) func(string) bool {
+func (s *Server) continued(node *corev1.Node, all []devpodv1alpha1.NodeReservation, previous *devpodv1alpha1.NodeReservation, on []placed, now time.Time) func(string) bool {
 	old := previous.Spec
 	for i := range all {
 		r := &all[i]
 		if r.Spec.User != old.User || r.Spec.Node != old.Node || r.Spec.Cluster != old.Cluster || !inForce(r, now) {
 			continue
 		}
-		if r.Spec.MemoryMiB == 0 {
+		sm := s.partialMode(r)
+		if sm == nil {
 			return func(string) bool { return true }
 		}
+		memoryMiB := sm.PartialMemoryMiB(node, r)
 		keep := map[string]bool{}
 		var others []devpodv1alpha1.DevPod
 		ordered := slices.Clone(on)
@@ -496,7 +498,7 @@ func continued(all []devpodv1alpha1.NodeReservation, previous *devpodv1alpha1.No
 			}
 			// A running container without limits cannot be capped without a restart.
 			candidate := dp.DeepCopy()
-			if limitToShare(&r.Spec, candidate, others, nil) != nil || !equality.Semantic.DeepEqual(candidate.Spec.Pod, dp.Spec.Pod) {
+			if limitToShare(&r.Spec, memoryMiB, candidate, others, nil) != nil || !equality.Semantic.DeepEqual(candidate.Spec.Pod, dp.Spec.Pod) {
 				continue
 			}
 			keep[dp.Name] = true
@@ -531,7 +533,7 @@ func (s *Server) endInWith(ctx context.Context, cluster string, rs []*devpodv1al
 				slog.Warn("reservation_end", "reservation", nr.Name, "err", err)
 				continue
 			}
-			keep := continued(all, nr, on[nr.Spec.Node], now)
+			keep := s.continued(&node, all, nr, on[nr.Spec.Node], now)
 			for _, p := range on[nr.Spec.Node] {
 				dp := p.DP
 				// a queue job's rank runs outside reservations: their end is

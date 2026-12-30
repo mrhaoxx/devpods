@@ -21,7 +21,15 @@ import (
 type shareMode interface {
 	reservemode.Mode
 	IsPartial(*api.NodeReservation) bool
+	PartialMemoryMiB(*corev1.Node, *api.NodeReservation) int64
 	LockShares(context.Context) (func(), error)
+}
+
+func (s *Server) partialMode(r *api.NodeReservation) shareMode {
+	if sm, ok := s.rowMode(r).(shareMode); ok && sm.IsPartial(r) {
+		return sm
+	}
+	return nil
 }
 
 // holdShares is called after placement. Hold the lease through the actual
@@ -40,7 +48,7 @@ func (s *Server) holdShares(ctx context.Context, queued bool, dps ...*api.DevPod
 		return done, nil
 	}
 	unavailable := func(err error) *serverErr { return &serverErr{503, "RESERVATION_UNAVAILABLE", err.Error(), nil} }
-	find := func(dp *api.DevPod, cached bool) (*api.NodeReservationSpec, error) {
+	find := func(dp *api.DevPod, cached bool) (*api.NodeReservation, error) {
 		var rows []api.NodeReservation
 		var err error
 		if cached {
@@ -55,11 +63,12 @@ func (s *Server) holdShares(ctx context.Context, queued bool, dps ...*api.DevPod
 		for i := range rows {
 			r := &rows[i]
 			if r.Spec.Cluster == cc.Name && r.Spec.User == dp.Spec.Owner && r.Spec.Node == pinnedNode(dp) && sm.IsPartial(r) && inForce(r, now) {
-				return &r.Spec, nil
+				return r, nil
 			}
 		}
 		return nil, nil
 	}
+	nodes := make(map[string]*corev1.Node)
 	var existing []api.DevPod
 	locked := false
 	for i, dp := range dps {
@@ -109,7 +118,15 @@ func (s *Server) holdShares(ctx context.Context, queued bool, dps ...*api.DevPod
 		if !s.ownerIsAdmin(ctx, dp.Spec.Owner) {
 			quota = s.quotaOf(ctx, cc, dp.Spec.Owner)
 		}
-		if e := limitToShare(r, dp, others, quota.Compute); e != nil {
+		node := nodes[r.Spec.Node]
+		if node == nil {
+			node = &corev1.Node{}
+			if err := cc.Reader.Get(ctx, client.ObjectKey{Name: r.Spec.Node}, node); err != nil {
+				return done, unavailable(err)
+			}
+			nodes[r.Spec.Node] = node
+		}
+		if e := limitToShare(&r.Spec, sm.PartialMemoryMiB(node, r), dp, others, quota.Compute); e != nil {
 			return done, e
 		}
 		if e := CheckQuota(quota, others, dp); e != nil {
@@ -125,11 +142,11 @@ func shareError(message string) *serverErr {
 
 // Count resource declarations, not instantaneous utilization. A wake or
 // resize replaces the DevPod's prior contribution (excluded by the caller).
-func limitToShare(r *api.NodeReservationSpec, dp *api.DevPod, others []api.DevPod, compute corev1.ResourceList) *serverErr {
-	if r.CPU == nil || r.GPU == nil || r.MemoryMiB <= 0 {
+func limitToShare(r *api.NodeReservationSpec, memoryMiB int64, dp *api.DevPod, others []api.DevPod, compute corev1.ResourceList) *serverErr {
+	if r.CPU == nil || r.GPU == nil || memoryMiB <= 0 {
 		return shareError("部分预约资源信息不完整")
 	}
-	cpu, mem, gpu := r.CPU.MilliValue(), r.MemoryMiB<<20, int64(*r.GPU)
+	cpu, mem, gpu := r.CPU.MilliValue(), memoryMiB<<20, int64(*r.GPU)
 	// Auto-filled limits must also fit the owner's cluster-wide quota.
 	remaining := compute.DeepCopy()
 	for i := range others {

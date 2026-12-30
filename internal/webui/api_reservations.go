@@ -643,7 +643,7 @@ func (s *Server) nodeChoicesIn(ctx context.Context, sess Session) ([]nodeChoice,
 		for i := range all {
 			nr := &all[i]
 			if nr.Spec.Cluster == cluster && nr.Spec.Node == v.Name && nr.Spec.User == sess.User && !now.Before(nr.Spec.Start.Time) && now.Before(overAt(nr)) {
-				c.Mine = &nodeHold{Partial: nr.Spec.MemoryMiB > 0, User: sess.User, Until: overAt(nr).UTC()}
+				c.Mine = &nodeHold{Partial: s.partialMode(nr) != nil, User: sess.User, Until: overAt(nr).UTC()}
 			}
 		}
 		var d access.Decision

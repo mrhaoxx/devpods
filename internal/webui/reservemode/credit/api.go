@@ -577,7 +577,6 @@ func (s *Mode) priceBooking(a *api.UserCredit, req creditOrder, caps []amount, a
 		if partial(b.ResourceType) {
 			r.GPU = ptr.To(int32(req.limits.gpu))
 			r.CPU = resource.NewQuantity(req.limits.cpu, resource.DecimalSI)
-			r.MemoryMiB = req.limits.memoryMiB
 		} else if old == nil || old.ResourceType != b.ResourceType {
 			r.GPU, r.CPU = nil, nil
 			switch b.ResourceType {

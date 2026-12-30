@@ -101,7 +101,8 @@ export const creditDetails: DetailsVariant<Reservation> = {
         row(
           "可申请",
           <>
-            {b.cpu} 核 CPU · {b.memoryMiB} MiB 内存 · {b.gpu} 张 GPU<p className="mt-1 text-muted">{limitHint}</p>
+            {b.cpu} 核 CPU · {b.memoryMiB != null && `${b.memoryMiB} MiB 内存 · `}{b.gpu} 张 GPU
+            <p className="mt-1 text-muted">{limitHint}</p>
           </>,
         )}
       {b.channel && row("预约方式", b.channel === "priority" ? "优先预约" : "开放预约")}

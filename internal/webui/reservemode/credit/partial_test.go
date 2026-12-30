@@ -30,7 +30,7 @@ func TestCreditPartialCapacity(t *testing.T) {
 	// 102 cores in the pool. Each GPU accounts for 12.75 cores, even
 	// though the holder gets a 13-core limit. Adjacent orders don't add.
 	rows := []api.NodeReservation{row(partialGPU, 39, 3, h), row(partialGPU, 51, 4, h), row(partialGPU, 51, 4, h.Add(time.Hour))}
-	if got, ok := c.fitsPartial(&n, req, rows, h); !ok || got != (share{13, 1, 104858}) {
+	if got, ok := c.fitsPartial(&n, req, rows, h); !ok || got != (share{13, 1}) {
 		t.Fatalf("limits: %+v %v", got, ok)
 	}
 	for _, other := range []api.NodeReservation{row("gpu", 0, 8, h.Add(time.Hour)), row("cpu", 128, 0, h), row("whole", 0, 0, h), row(partialCPU, 4, 0, h), row(partialGPU, 13, 1, h)} {
@@ -38,14 +38,38 @@ func TestCreditPartialCapacity(t *testing.T) {
 			t.Errorf("should conflict: %+v", other)
 		}
 	}
+	mode := New(c)
+	gpu := row(partialGPU, 13, 1, h)
+	if got := mode.PartialMemoryMiB(&n, &gpu); got != 104858 {
+		t.Fatalf("GPU memory: %d MiB", got)
+	}
+	n.Status.Allocatable[gpures.NVIDIA] = resource.MustParse("4")
+	if got := mode.PartialMemoryMiB(&n, &gpu); got != 209716 {
+		t.Fatalf("after GPU count changed: %d MiB", got)
+	}
 	delete(n.Status.Allocatable, gpures.NVIDIA)
+	if got := mode.PartialMemoryMiB(&n, &gpu); got != 0 {
+		t.Fatalf("missing GPUs: %d MiB", got)
+	}
 	if _, ok := c.fitsPartial(&n, req, nil, h); ok {
 		t.Fatal("CPU node allocated for GPU")
 	}
 	req.ResourceType = partialCPU
 	req.Quantity = ptr.To(int64(4))
-	if got, ok := c.fitsPartial(&n, req, nil, h); !ok || got != (share{4, 0, 32768}) {
+	if got, ok := c.fitsPartial(&n, req, nil, h); !ok || got != (share{4, 0}) {
 		t.Fatalf("CPU-only node: %+v %v", got, ok)
+	}
+	cpu := row(partialCPU, 4, 0, h)
+	if got := mode.PartialMemoryMiB(&n, &cpu); got != 32768 {
+		t.Fatalf("CPU memory: %d MiB", got)
+	}
+	n.Status.Allocatable[corev1.ResourceCPU] = resource.MustParse("96")
+	if got := mode.PartialMemoryMiB(&n, &cpu); got != 43691 {
+		t.Fatalf("after CPU count changed: %d MiB", got)
+	}
+	delete(n.Status.Allocatable, corev1.ResourceMemory)
+	if got := mode.PartialMemoryMiB(&n, &cpu); got != 0 {
+		t.Fatalf("missing memory: %d MiB", got)
 	}
 }
 

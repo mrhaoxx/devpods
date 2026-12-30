@@ -21,15 +21,19 @@ func TestCreditPartial(t *testing.T) {
 	p, clock := clearRig(t, "partial")
 	ctx := context.Background()
 	creditOn(t, p.s)
-	var n corev1.Node
-	if err := p.s.Reader.Get(ctx, client_key_cluster(p.n1), &n); err != nil {
-		t.Fatal(err)
+	setMemory := func(size string) {
+		t.Helper()
+		var n corev1.Node
+		if err := p.s.Reader.Get(ctx, client_key_cluster(p.n1), &n); err != nil {
+			t.Fatal(err)
+		}
+		n.Status.Allocatable[corev1.ResourceMemory] = resource.MustParse(size)
+		n.Status.Capacity = n.Status.Allocatable
+		if err := k8sClient.Status().Update(ctx, &n); err != nil {
+			t.Fatal(err)
+		}
 	}
-	n.Status.Allocatable[corev1.ResourceMemory] = resource.MustParse("768Gi")
-	n.Status.Capacity = n.Status.Allocatable
-	if err := k8sClient.Status().Update(ctx, &n); err != nil {
-		t.Fatal(err)
-	}
+	setMemory("768Gi")
 	setRules(t, onNode(p.n1, needsReservation))
 	const user = "partial-test"
 	const base = "/api/reservations/credit/"
@@ -83,6 +87,14 @@ func TestCreditPartial(t *testing.T) {
 	if code, _ := creditBook(t, p.s, p.as("partial-other"), p.n1, *clock, clock.Add(time.Hour), map[string]any{"resourceType": "cpu", "requestId": "full", "purpose": "test"}); code != 409 {
 		t.Fatalf("mixed orders: %d", code)
 	}
+	// The same booking now grants 40 GiB * 80% * 2/8 = 8 GiB.
+	// The calendar and DevPod admission should both see the change.
+	setMemory("40Gi")
+	waitFor(t, func() bool {
+		status, calendar := creditCall(t, p.s, p.as(user), "GET", "/api/reservations?mode=credit", "")
+		items, _ := calendar["items"].([]any)
+		return status == 200 && len(items) == 1 && items[0].(map[string]any)["memoryMiB"] == float64(8192)
+	})
 	p.createGPU(user, "one", 1, p.n1, 201)
 	p.createGPU(user, "two", 2, p.n1, 409)
 	create := func(name string, want int) {
@@ -97,12 +109,14 @@ func TestCreditPartial(t *testing.T) {
 	waitDevPod(t, user+"-auto")
 	dp := p.get(user + "-auto")
 	limits := dp.Spec.Pod.Spec.Containers[0].Resources.Limits
-	if limits.Cpu().Value() != 6 || limits.Memory().Value() != 12<<30 {
+	if limits.Cpu().Value() != 6 || limits.Memory().Value() != 4<<30 {
 		t.Fatal(limits)
 	}
 	// The next CPU booking alone cannot keep GPU or oversized pods running.
 	next := `{"targets":[{}],"resourceType":"partial-cpu","quantity":4,"start":"2026-11-12T06:00:00Z","end":"2026-11-12T07:00:00Z","purpose":"cpu","requestId":"next"}`
 	nextRow := call(201, "POST", "book", next)["items"].([]any)[0].(map[string]any)
+	// Restore the node after booking. Four cores now grant 16 GiB.
+	setMemory("768Gi")
 	*clock = clock.Add(time.Hour)
 	enforceKeepingAccounts(ctx, p.s)
 	for _, suffix := range []string{"-one", "-auto"} {

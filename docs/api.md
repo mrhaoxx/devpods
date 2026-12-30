@@ -497,9 +497,12 @@ purpose by omitting the field. The console's own (basic) reservations still allo
   first one that fits every hour. A partial booking excludes any full
   booking on that node. Users may hold one partial booking at a time
   across Credit clusters and full bookings on other nodes.
-  The response includes the assigned node, quantity and limits in
-  `cpu`, `gpu` and `memoryMiB`. Update the UserCredit and UserCreditHistory
-  CRDs to retain the memory limit.
+  The response includes the assigned node, quantity, `cpu` and `gpu`.
+  For active and upcoming bookings, `memoryMiB` is calculated from the
+  node's current allocatable resources and the booked quantity. It is
+  omitted when the node's resources are unavailable. Neither the ledger
+  nor the archive stores this value. No CRD update is needed for partial
+  bookings.
 - The chart setting `reservation.modes.credit.partialRatio` (server flag
   `--credit-partial-ratio`, default 0.8) sets the share of allocatable
   CPU and memory available for partial bookings. Round the CPU pool
@@ -509,6 +512,9 @@ purpose by omitting the field. The console's own (basic) reservations still allo
   Admission counts exact GPU fractions. Individual limits round up to
   whole cores and MiB.
 - Running DevPods on the assigned node share the owner's booking limits.
+  The server recalculates the memory allowance when checking a DevPod
+  or carrying it over to the next booking. Starts require current node
+  resources. Existing container limits do not change automatically.
   Missing CPU and memory limits are filled at startup from the remaining
   booking and cluster quotas and stored on the DevPod. Explicit limits
   above the remaining share return `409 PARTIAL_QUOTA_EXCEEDED`.

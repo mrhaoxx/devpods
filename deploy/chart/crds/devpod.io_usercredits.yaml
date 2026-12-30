@@ -149,10 +149,6 @@ spec:
                                 format: int32
                                 minimum: 0
                                 type: integer
-                              memoryMiB:
-                                description: MemoryMiB is the memory allowance for a partial Credit booking.
-                                format: int64
-                                type: integer
                               node:
                                 minLength: 1
                                 type: string
@@ -262,10 +258,6 @@ spec:
                           description: 'GPU: the cards reserved.'
                           format: int32
                           minimum: 0
-                          type: integer
-                        memoryMiB:
-                          description: MemoryMiB is the memory allowance for a partial Credit booking.
-                          format: int64
                           type: integer
                         node:
                           minLength: 1

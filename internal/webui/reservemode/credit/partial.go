@@ -15,6 +15,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	api "github.com/mrhaoxx/devpod/api/v1alpha1"
+	"github.com/mrhaoxx/devpod/internal/webui/reservemode"
 )
 
 const (
@@ -34,15 +35,57 @@ func quantity(kind string, r *api.NodeReservationSpec) int64 {
 	return 0
 }
 
-type share struct{ cpu, gpu, memoryMiB int64 }
+type share struct{ cpu, gpu int64 }
+
+// PartialMemoryMiB derives the allowance from the current node. Zero
+// means the booking cannot be served with the reported resources.
+func (s *Mode) PartialMemoryMiB(n *corev1.Node, r *api.NodeReservation) int64 {
+	kind := r.Annotations[creditResourceKey]
+	qty := quantity(kind, &r.Spec)
+	cap := capacityOf(n)
+	mem := float64(n.Status.Allocatable.Memory().Value()) / (1 << 20)
+	if qty <= 0 || mem <= 0 || cap.CPU <= 0 {
+		return 0
+	}
+	switch kind {
+	case partialCPU:
+		if qty <= cap.CPU/1000 {
+			return int64(math.Ceil(mem * float64(qty*1000) / float64(cap.CPU)))
+		}
+	case partialGPU:
+		if qty <= cap.GPU {
+			return int64(math.Ceil(mem * s.rules.PartialRatio * float64(qty) / float64(cap.GPU)))
+		}
+	}
+	return 0
+}
+
+// A calendar can contain many bookings on the same node. Share the
+// lookup within one request and never persist the computed allowance.
+func (s *Mode) displayMemoryMiB(ctx context.Context, r *api.NodeReservation) int64 {
+	type nodeKey struct{ cluster, name string }
+	key := nodeKey{r.Spec.Cluster, r.Spec.Node}
+	node, err := reservemode.Once(ctx, key, func() (*corev1.Node, error) {
+		rd, ok := s.h.ClusterReader(key.cluster)
+		if !ok {
+			return nil, nil
+		}
+		var n corev1.Node
+		err := rd.Get(ctx, client.ObjectKey{Name: key.name}, &n)
+		return &n, err
+	})
+	if err != nil || node == nil {
+		return 0
+	}
+	return s.PartialMemoryMiB(node, r)
+}
 
 // fitsPartial checks each hour independently, using exact GPU fractions for
 // admission. Round up only the limits granted to the individual holder.
 func (c CreditRules) fitsPartial(n *corev1.Node, req creditOrder, rows []api.NodeReservation, now time.Time) (share, bool) {
 	cap := capacityOf(n)
 	cores := scaled(cap.CPU, c.PartialRatio) / 1000
-	mem := float64(n.Status.Allocatable.Memory().Value()) / (1 << 20)
-	if cores <= 0 || mem <= 0 {
+	if cores <= 0 || n.Status.Allocatable.Memory().Sign() <= 0 {
 		return share{}, false
 	}
 	var ask struct{ CPU, GPU int64 } // whole cores and cards
@@ -73,9 +116,9 @@ func (c CreditRules) fitsPartial(n *corev1.Node, req creditOrder, rows []api.Nod
 		}
 	}
 	if ask.GPU == 0 {
-		return share{cpu: ask.CPU, memoryMiB: int64(math.Ceil(mem * float64(ask.CPU*1000) / float64(cap.CPU)))}, true
+		return share{cpu: ask.CPU}, true
 	}
-	return share{gpu: ask.GPU, cpu: (cores*ask.GPU + cap.GPU - 1) / cap.GPU, memoryMiB: int64(math.Ceil(mem * c.PartialRatio * float64(ask.GPU) / float64(cap.GPU)))}, true
+	return share{gpu: ask.GPU, cpu: (cores*ask.GPU + cap.GPU - 1) / cap.GPU}, true
 }
 
 func (s *Mode) partialNodes(ctx context.Context, cluster string) ([]corev1.Node, *serverErr) {
@@ -169,8 +212,7 @@ func (s *Mode) assignPartial(ctx context.Context, sess Session, req *creditOrder
 	return bookingConflict("所选时段没有满足部分预约要求的节点")
 }
 
-// IsPartial also recognizes a partial booking if a stale CRD pruned
-// memoryMiB. Such a booking must never grant unlimited access.
+// IsPartial identifies partial bookings by the resource type in the ledger.
 func (s *Mode) IsPartial(r *api.NodeReservation) bool {
 	return partial(r.Annotations[creditResourceKey])
 }
