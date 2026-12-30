@@ -362,7 +362,7 @@ function SharedBookings({ node, start, bookings, close, inspect }: {
             </div>
             <Dialog.Close asChild><Button>关闭</Button></Dialog.Close>
           </header>
-          <ul className="divide-y divide-line overflow-y-auto p-2">
+          <ul className="relative divide-y divide-line overflow-y-auto p-2">
             {bookings.map((b) => (
               <li key={b.id}>
                 <button
